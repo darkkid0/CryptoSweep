@@ -1,0 +1,5 @@
+# Swift Package Manager 构建产物
+.build/
+
+# build.sh 打包产物
+CryptoSweep.app/

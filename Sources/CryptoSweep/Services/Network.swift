@@ -1,0 +1,186 @@
+import Foundation
+
+/// Per-host request pacing and cooldown tracker shared across all chain and price API clients.
+/// Serializes request slots per host so concurrent tasks cannot burst free-tier public endpoints.
+actor HostRateLimiter {
+    static let shared = HostRateLimiter()
+
+    private var nextAllowedAt: [String: Date] = [:]
+    private var cooldownUntil: [String: Date] = [:]
+
+    func acquire(url: URL, headers: [String: String]) async throws {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return }
+        let minInterval = Self.minInterval(forHost: host, headers: headers)
+        let now = Date()
+        let earliest = max(now, max(nextAllowedAt[host] ?? .distantPast, cooldownUntil[host] ?? .distantPast))
+        nextAllowedAt[host] = earliest.addingTimeInterval(minInterval)
+        let delay = earliest.timeIntervalSince(now)
+        if delay > 0 {
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
+    }
+
+    func backoff(url: URL, wait: TimeInterval) {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return }
+        let clampedWait = min(max(wait, 0.5), 60.0)
+        let until = Date().addingTimeInterval(clampedWait)
+        if until > (cooldownUntil[host] ?? .distantPast) {
+            cooldownUntil[host] = until
+        }
+        if until > (nextAllowedAt[host] ?? .distantPast) {
+            nextAllowedAt[host] = until
+        }
+    }
+
+    static func minInterval(forHost host: String, headers: [String: String]) -> TimeInterval {
+        let lower = host.lowercased()
+        let hasKey: (String) -> Bool = { name in
+            headers.contains { $0.key.caseInsensitiveCompare(name) == .orderedSame && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+        if lower.contains("trongrid") {
+            return hasKey("TRON-PRO-API-KEY") ? 0.35 : 1.2
+        }
+        if lower.contains("coingecko") {
+            return (hasKey("x-cg-pro-api-key") || hasKey("x-cg-demo-api-key")) ? 0.5 : 2.0
+        }
+        if lower.contains("mempool.space") || lower.contains("blockstream.info") {
+            return 0.5
+        }
+        if lower.contains("blockscout") {
+            return 0.8
+        }
+        if lower.contains("etherscan") {
+            return 0.35
+        }
+        return 0.25
+    }
+
+    /// Parses numeric `Retry-After` header seconds (clamped to `1...12`s for interactive responsiveness).
+    static func parseRetryAfter(_ raw: String?) -> TimeInterval? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let secs = Double(raw), secs.isFinite, secs > 0 {
+            return min(max(secs, 1.0), 12.0)
+        }
+        return nil
+    }
+}
+
+/// Small HTTP/JSON-RPC helpers shared by the chain services.
+enum HTTP {
+    static let userAgent = "CryptoSweep/1.0"
+    private static let retryableStatusCodes: Set<Int> = [429, 502, 503, 504]
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 35
+        config.httpAdditionalHeaders = ["User-Agent": userAgent, "Accept": "application/json"]
+        return URLSession(configuration: config)
+    }()
+
+    static func getJSON(_ url: URL, headers: [String: String] = [:], maxRetries: Int = 2) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        return try await execute(request: request, url: url, headers: headers, maxRetries: maxRetries)
+    }
+
+    /// Sends a POST request. Only pass `retryable: true` for idempotent read-only calls (never broadcasts!).
+    static func postJSON(_ url: URL, body: Data, headers: [String: String] = [:], retryable: Bool = false, maxRetries: Int = 2) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        return try await execute(request: request, url: url, headers: headers, maxRetries: retryable ? maxRetries : 0)
+    }
+
+    private static func execute(request: URLRequest, url: URL, headers: [String: String], maxRetries: Int) async throws -> Data {
+        var attempt = 0
+        while true {
+            try await HostRateLimiter.shared.acquire(url: url, headers: headers)
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw NSError(domain: "HTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效响应"])
+            }
+            if (200..<300).contains(http.statusCode) {
+                return data
+            }
+
+            if http.statusCode == 429 || retryableStatusCodes.contains(http.statusCode) {
+                let retryAfter = HostRateLimiter.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                let fallbackDelay: TimeInterval = (http.statusCode == 429)
+                    ? (1.6 * pow(2.0, Double(attempt)))
+                    : (0.8 * pow(2.0, Double(attempt)))
+                let wait = retryAfter ?? min(fallbackDelay, 8.0)
+                await HostRateLimiter.shared.backoff(url: url, wait: wait)
+
+                if attempt < maxRetries {
+                    attempt += 1
+                    try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    continue
+                }
+            }
+
+            let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
+            let message: String
+            if http.statusCode == 429 {
+                message = "HTTP 429: 请求过于频繁（已自动重试），请调大检查频率或配置 API Key"
+            } else {
+                message = "HTTP \(http.statusCode): \(snippet)"
+            }
+            throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+}
+
+/// Minimal JSON-RPC 2.0 client (Ethereum JSON-RPC).
+struct JsonRpc {
+    private static let nonRetryableMethods: Set<String> = ["eth_sendRawTransaction"]
+
+    static func call(_ url: URL, method: String, params: [Any] = [], headers: [String: String] = [:]) async throws -> Any {
+        let body: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let isReadOnly = !nonRetryableMethods.contains(method)
+        let response = try await HTTP.postJSON(url, body: data, headers: headers, retryable: isReadOnly)
+        guard let json = try JSONSerialization.jsonObject(with: response) as? [String: Any] else {
+            throw NSError(domain: "JsonRpc", code: -1, userInfo: [NSLocalizedDescriptionKey: "RPC 响应解析失败"])
+        }
+        if let error = json["error"] as? [String: Any] {
+            let message = error["message"] as? String ?? "未知错误"
+            throw NSError(domain: "JsonRpc", code: error["code"] as? Int ?? -1,
+                          userInfo: [NSLocalizedDescriptionKey: "RPC 错误: \(message)"])
+        }
+        return json["result"] as Any
+    }
+}
+
+/// Hex helpers for JSON-RPC / explorer payloads.
+enum HexUtil {
+    static func uintFromHex(_ any: Any) -> UInt64? {
+        guard let s = any as? String else { return nil }
+        var t = s
+        if t.hasPrefix("0x") || t.hasPrefix("0X") { t.removeFirst(2) }
+        return UInt64(t, radix: 16)
+    }
+
+    static func u256FromHex(_ any: Any) -> U256? {
+        guard let s = any as? String else { return nil }
+        var t = s
+        if t.hasPrefix("0x") || t.hasPrefix("0X") { t.removeFirst(2) }
+        if t.isEmpty { return .zero }
+        return U256(hex: t)
+    }
+
+    static func bytesFromHex(_ any: Any) -> [UInt8]? {
+        guard let s = any as? String else { return nil }
+        var t = s
+        if t.hasPrefix("0x") || t.hasPrefix("0X") { t.removeFirst(2) }
+        return Hex.decode(t)
+    }
+}

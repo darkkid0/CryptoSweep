@@ -1,0 +1,123 @@
+{
+  "settings": {
+    "checkIntervalSeconds": 60,
+    "autoSweepMaster": false,
+    "sweepDryRun": false,
+    "notifyEnabled": true,
+    "showValueInMenuBar": true,
+    "launchAtLogin": false,
+    "totalValueTriggerCNY": null,
+    "minConsecutiveTriggers": 1,
+    "feeSafetyFactor": 1.15,
+    "feeRateSatPerVByte": 2,
+    "testnet": false,
+    "soundAlertEnabled": true,
+    "soundAlertName": "Ping",
+    "tronFeeLimitSun": 30000000
+  },
+  "providers": {
+    "btcApiBase": "https://mempool.space/api",
+    "ethRpc": "https://ethereum-rpc.publicnode.com",
+    "ethChainId": null,
+    "explorerApiKey": "",
+    "priceApiBase": "https://api.coingecko.com/api/v3",
+    "priceApiKey": "",
+    "priceCacheSeconds": 60,
+    "tronApiBase": "https://api.trongrid.io",
+    "tronApiKey": ""
+  },
+  "wallets": [
+    {
+      "id": "example-btc-mnemonic",
+      "name": "BTC 热钱包（助记词）",
+      "chain": "btc",
+      "mnemonic": "your twelve or twenty-four word mnemonic here",
+      "mnemonicPassphrase": "",
+      "derivationPath": "",
+      "btcAddressType": "",
+      "threshold": 0.01,
+      "targetAddress": "bc1q你的冷钱包地址",
+      "sweepEnabled": false,
+      "sweepMode": "all",
+      "priceId": "",
+      "enabled": true
+    },
+    {
+      "id": "example-eth-xprv",
+      "name": "ETH 钱包（xprv）",
+      "chain": "eth",
+      "xprv": "xprv你的扩展私钥",
+      "derivationPath": "0/0",
+      "threshold": 0.05,
+      "targetAddress": "0x你的冷钱包地址",
+      "sweepEnabled": false,
+      "sweepMode": "excess",
+      "enabled": true
+    },
+    {
+      "id": "example-usdt-eth",
+      "name": "USDT (ERC20) 归集钱包",
+      "chain": "erc20",
+      "privateKey": "你的64位hex私钥",
+      "token": {
+        "symbol": "USDT",
+        "contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+        "decimals": 6,
+        "priceId": "tether"
+      },
+      "threshold": 100,
+      "targetAddress": "0x你的冷钱包地址",
+      "sweepEnabled": false,
+      "sweepMode": "all",
+      "enabled": true
+    },
+    {
+      "id": "example-trx",
+      "name": "TRX 钱包（助记词，BIP44 coin type 195）",
+      "chain": "tron",
+      "mnemonic": "your twelve or twenty-four word mnemonic here",
+      "derivationPath": "",
+      "threshold": 50,
+      "targetAddress": "T你的冷钱包地址",
+      "sweepEnabled": false,
+      "sweepMode": "all",
+      "enabled": true
+    },
+    {
+      "id": "example-usdt-tron",
+      "name": "USDT (TRC20) 归集钱包",
+      "chain": "trc20",
+      "privateKey": "你的64位hex私钥",
+      "token": {
+        "symbol": "USDT",
+        "contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        "decimals": 6,
+        "priceId": "tether"
+      },
+      "threshold": 100,
+      "targetAddress": "T你的冷钱包地址",
+      "sweepEnabled": false,
+      "sweepMode": "all",
+      "enabled": true
+    },
+    {
+      "id": "example-eth-autocold",
+      "name": "ETH 钱包（自动生成冷钱包归集）",
+      "chain": "eth",
+      "mnemonic": "your twelve or twenty-four word mnemonic here",
+      "threshold": 0.05,
+      "targetAddress": "",
+      "autoGenerateTarget": true,
+      "sweepEnabled": true,
+      "sweepMode": "excess",
+      "enabled": true
+    },
+    {
+      "id": "example-query-only",
+      "name": "仅查询钱包（无密钥）",
+      "chain": "btc",
+      "addressOverride": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+      "enabled": true
+    }
+  ]
+}

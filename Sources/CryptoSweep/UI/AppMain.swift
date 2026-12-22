@@ -1,0 +1,189 @@
+import AppKit
+import SwiftUI
+
+/// Menu bar (status item) application delegate.
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    var tickMode = false
+    var sweepWalletID: String?
+    private var statusItem: NSStatusItem?
+    private var popover: NSPopover!
+    private var model: AppModel!
+    private var globalClickMonitor: Any?
+
+    deinit {
+        removeGlobalClickMonitor()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory) // background agent, no Dock icon
+
+        model = AppModel()
+        model.onSync = { [weak self] in
+            Task { @MainActor in
+                self?.updateStatusTitle()
+            }
+        }
+
+        setupMainMenu()
+
+        if tickMode {
+            // Headless single-tick mode: run one monitor pass, print, exit.
+            Task {
+                if let loadErr = model.configLoadError {
+                    print("⚠️ \(loadErr)")
+                    fflush(stdout)
+                    exit(1)
+                }
+                await model.engine.refreshNow()
+                if let id = sweepWalletID {
+                    await model.engine.manualSweep(walletID: id)
+                }
+                for rt in model.runtimes {
+                    var line = "\(rt.displayName): \(rt.balanceText)"
+                    if let v = rt.valueCNY {
+                        line += String(format: " ≈ ¥%.2f", v)
+                    }
+                    if let err = rt.lastError {
+                        line += " [错误: \(err)]"
+                    }
+                    print(line)
+                    for h in rt.extraHoldings {
+                        let hv = h.valueCNY.map { String(format: " ≈ ¥%.2f", $0) } ?? " (暂无报价)"
+                        print("  + \(h.balanceText)\(hv)")
+                    }
+                    if rt.unpricedTokenCount > 0 {
+                        print("  （另含 \(rt.unpricedTokenCount) 个未识别/未定价代币）")
+                    }
+                }
+                print(String(format: "总计 ≈ ¥%.2f", model.totalCNY))
+                NSApp.terminate(nil)
+            }
+            return
+        }
+
+        popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+        popover.contentViewController = NSHostingController(rootView: PopoverRootView(model: model))
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = item
+        if let button = item.button {
+            let image = NSImage(systemSymbolName: "bitcoinsign.circle", accessibilityDescription: "CryptoSweep")
+            image?.isTemplate = true
+            button.image = image
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            button.toolTip = "CryptoSweep — 点击打开钱包面板"
+            button.action = #selector(statusItemClicked(_:))
+            button.target = self
+        }
+
+        model.start()
+        updateStatusTitle()
+    }
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App menu (gives Cmd+Q and standard responder structure).
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "退出 CryptoSweep", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Edit menu (enables Cmd+Z/X/C/V/A in TextFields inside LSUIElement popovers and sheets).
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func statusItemClicked(_ sender: Any?) {
+        guard let button = statusItem?.button else { return }
+        if popover.isShown {
+            popover.performClose(sender)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+    }
+
+    @MainActor
+    private func updateStatusTitle() {
+        guard let button = statusItem?.button else { return }
+        if model.config.settings.showValueInMenuBar && model.totalCNY > 0 {
+            button.title = " " + Format.cnyCompact(model.totalCNY)
+            button.imagePosition = .imageLeading
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        closePopoverIfAllowed()
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        installGlobalClickMonitor()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        removeGlobalClickMonitor()
+    }
+
+    private func installGlobalClickMonitor() {
+        removeGlobalClickMonitor()
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.closePopoverIfAllowed()
+            }
+        }
+    }
+
+    private func removeGlobalClickMonitor() {
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalClickMonitor = nil
+        }
+    }
+
+    private func hasOpenSheetOrModal() -> Bool {
+        if NSApp.modalWindow != nil { return true }
+        if let popWindow = popover?.contentViewController?.view.window {
+            if popWindow.attachedSheet != nil || !popWindow.sheets.isEmpty {
+                return true
+            }
+        }
+        return NSApp.windows.contains { ($0.isSheet || $0.sheetParent != nil) && $0.isVisible }
+    }
+
+    private func closePopoverIfAllowed() {
+        guard popover != nil, popover.isShown, !hasOpenSheetOrModal() else { return }
+        popover.performClose(nil)
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+}
+
+func runApp(tickMode: Bool = false, sweepWalletID: String? = nil) {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    delegate.tickMode = tickMode
+    delegate.sweepWalletID = sweepWalletID
+    app.delegate = delegate
+    app.run()
+}

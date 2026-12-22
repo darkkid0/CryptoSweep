@@ -1,0 +1,484 @@
+import Foundation
+
+// MARK: - Chain / policy enums
+
+enum Chain: String, Codable, CaseIterable {
+    case btc
+    case eth
+    case erc20 // ETH-based token (USDT etc.)
+    case tron  // TRX native
+    case trc20 // TRON-based token (USDT-TRC20 etc.)
+}
+
+enum SweepMode: String, Codable, CaseIterable {
+    case all    // sweep the entire balance
+    case excess // sweep everything above the threshold, keep the threshold
+}
+
+// MARK: - Secure file helper (0600 from creation, atomic replace)
+
+enum SecureFile {
+    /// Writes `data` to `url` via a sibling temp file created with mode `0600`,
+    /// `fchmod(0600)` (ignoring umask), `fsync`, and atomic `rename`.
+    static func writeAtomic(_ data: Data, to url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else {
+            let err = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
+                          userInfo: [NSLocalizedDescriptionKey: "无法创建临时文件: \(String(cString: strerror(err)))"])
+        }
+        fchmod(fd, 0o600)
+        var writeError: Error?
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var written = 0
+            while written < rawBuf.count {
+                let n = Darwin.write(fd, base.advanced(by: written), rawBuf.count - written)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    let err = errno
+                    writeError = NSError(domain: NSPOSIXErrorDomain, code: Int(err),
+                                         userInfo: [NSLocalizedDescriptionKey: "写入文件失败: \(String(cString: strerror(err)))"])
+                    break
+                }
+                written += n
+            }
+        }
+        let fsyncRC = fsync(fd)
+        let closeRC = close(fd)
+        if let writeError {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw writeError
+        }
+        if fsyncRC != 0 || closeRC != 0 {
+            let err = errno
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
+                          userInfo: [NSLocalizedDescriptionKey: "刷盘/关闭文件失败: \(String(cString: strerror(err)))"])
+        }
+        if rename(tmpURL.path, url.path) != 0 {
+            let err = errno
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
+                          userInfo: [NSLocalizedDescriptionKey: "替换文件失败: \(String(cString: strerror(err)))"])
+        }
+    }
+}
+
+// MARK: - Codable defaults helper
+
+extension KeyedDecodingContainer {
+    /// Returns the decoded value, or `fallback` when the key is missing or null.
+    /// Wrongly-typed values throw so callers can report and preserve the config file.
+    func orDefault<T: Decodable>(_ type: T.Type, _ key: Key, _ fallback: @autoclosure () -> T) throws -> T {
+        try self.decodeIfPresent(type, forKey: key) ?? fallback()
+    }
+}
+
+// MARK: - Token (ERC-20)
+
+struct TokenConfig: Codable, Equatable {
+    var symbol: String = "USDT"
+    var contract: String = "" // 0x...
+    var decimals: Int = 6
+    var priceId: String = ""  // CoinGecko id override
+
+    static let usdt = TokenConfig(symbol: "USDT", contract: "0xdac17f958d2ee523a2206206994597c13d831ec7", decimals: 6, priceId: "tether")
+    static let usdc = TokenConfig(symbol: "USDC", contract: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", decimals: 6, priceId: "usd-coin")
+    /// USDT on TRON (TRC-20). Contract stored as base58 "TR…" (hex "41…" also accepted).
+    static let tronUsdt = TokenConfig(symbol: "USDT", contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", decimals: 6, priceId: "tether")
+
+    private enum CodingKeys: String, CodingKey { case symbol, contract, decimals, priceId }
+
+    init(symbol: String = "USDT", contract: String = "", decimals: Int = 6, priceId: String = "") {
+        self.symbol = symbol
+        self.contract = contract
+       self.decimals = decimals
+        self.priceId = priceId
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        symbol = try c.orDefault(String.self, .symbol, "TOKEN")
+        contract = try c.orDefault(String.self, .contract, "")
+        decimals = try c.orDefault(Int.self, .decimals, 6)
+        priceId = try c.orDefault(String.self, .priceId, "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(symbol, forKey: .symbol)
+        try c.encode(contract, forKey: .contract)
+        try c.encode(decimals, forKey: .decimals)
+        try c.encode(priceId, forKey: .priceId)
+    }
+}
+
+// MARK: - Wallet
+
+struct WalletConfig: Codable, Equatable, Identifiable {
+    var id: String = UUID().uuidString
+    var name: String = ""
+    var chain: Chain = .btc
+
+    // Secret inputs (priority: mnemonic > xprv > privateKey; all empty = query-only).
+    var mnemonic: String = ""
+    var mnemonicPassphrase: String = ""
+    var xprv: String = ""
+    var privateKey: String = ""
+    var derivationPath: String = ""
+    var addressOverride: String = "" // query-only wallet (no secret needed)
+
+    // BTC-specific.
+    var btcAddressType: String = "" // "" auto | p2pkh | p2shP2wpkh | p2wpkh
+
+    // ERC-20 token (chain == .erc20).
+    var token: TokenConfig? = nil
+
+    // Policy.
+    var threshold: Double = 0        // display units; 0 = disabled
+    var targetAddress: String = ""
+    var sweepEnabled: Bool = false
+    var sweepMode: SweepMode = .all
+    var autoGenerateTarget: Bool = false // generate a new cold wallet as sweep target
+    var priceId: String = ""         // CoinGecko id override
+    var enabled: Bool = true
+
+    // Auto-generated wallet metadata.
+    var generated: Bool = false
+    var generatedBy: String = ""     // source wallet id (for auto-generated wallets)
+    var generatedAt: String = ""     // ISO-8601 timestamp
+
+    var isQueryOnly: Bool {
+        mnemonic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && xprv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && privateKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, chain, mnemonic, mnemonicPassphrase, xprv, privateKey
+        case derivationPath, addressOverride, btcAddressType, token
+        case threshold, targetAddress, sweepEnabled, sweepMode, autoGenerateTarget, priceId, enabled
+        case generated, generatedBy, generatedAt
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.orDefault(String.self, .id, UUID().uuidString)
+        name = try c.orDefault(String.self, .name, "")
+        chain = try c.orDefault(Chain.self, .chain, .btc)
+        mnemonic = try c.orDefault(String.self, .mnemonic, "")
+        mnemonicPassphrase = try c.orDefault(String.self, .mnemonicPassphrase, "")
+        xprv = try c.orDefault(String.self, .xprv, "")
+        privateKey = try c.orDefault(String.self, .privateKey, "")
+        derivationPath = try c.orDefault(String.self, .derivationPath, "")
+        addressOverride = try c.orDefault(String.self, .addressOverride, "")
+        btcAddressType = try c.orDefault(String.self, .btcAddressType, "")
+        token = try c.decodeIfPresent(TokenConfig.self, forKey: .token)
+        threshold = try c.orDefault(Double.self, .threshold, 0)
+        targetAddress = try c.orDefault(String.self, .targetAddress, "")
+        sweepEnabled = try c.orDefault(Bool.self, .sweepEnabled, false)
+        sweepMode = try c.orDefault(SweepMode.self, .sweepMode, .all)
+        autoGenerateTarget = try c.orDefault(Bool.self, .autoGenerateTarget, false)
+        priceId = try c.orDefault(String.self, .priceId, "")
+        enabled = try c.orDefault(Bool.self, .enabled, true)
+        generated = try c.orDefault(Bool.self, .generated, false)
+        generatedBy = try c.orDefault(String.self, .generatedBy, "")
+        generatedAt = try c.orDefault(String.self, .generatedAt, "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(chain, forKey: .chain)
+        try c.encode(mnemonic, forKey: .mnemonic)
+        try c.encode(mnemonicPassphrase, forKey: .mnemonicPassphrase)
+        try c.encode(xprv, forKey: .xprv)
+        try c.encode(privateKey, forKey: .privateKey)
+        try c.encode(derivationPath, forKey: .derivationPath)
+        try c.encode(addressOverride, forKey: .addressOverride)
+        try c.encode(btcAddressType, forKey: .btcAddressType)
+        try c.encodeIfPresent(token, forKey: .token)
+        try c.encode(threshold, forKey: .threshold)
+        try c.encode(targetAddress, forKey: .targetAddress)
+        try c.encode(sweepEnabled, forKey: .sweepEnabled)
+        try c.encode(sweepMode, forKey: .sweepMode)
+        try c.encode(autoGenerateTarget, forKey: .autoGenerateTarget)
+        try c.encode(priceId, forKey: .priceId)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(generated, forKey: .generated)
+        try c.encode(generatedBy, forKey: .generatedBy)
+        try c.encode(generatedAt, forKey: .generatedAt)
+    }
+}
+
+// MARK: - Providers
+
+struct ProviderConfig: Codable, Equatable {
+    static let minPriceCacheSeconds = 60
+    static let maxPriceCacheSeconds = 600
+    static let defaultPriceCacheSeconds = 120
+
+    var btcApiBase: String = "https://mempool.space/api"
+    var ethRpc: String = "https://ethereum-rpc.publicnode.com"
+    var ethChainId: Int? = nil // override auto-detection
+    var explorerApiKey: String = "" // Etherscan-style API key (optional)
+    var priceApiBase: String = "https://api.coingecko.com/api/v3"
+    var priceApiKey: String = "" // CoinGecko demo/pro API key (optional)
+    var priceCacheSeconds: Int = defaultPriceCacheSeconds
+    var tronApiBase: String = "https://api.trongrid.io"
+    var tronApiKey: String = "" // TRON-PRO-API-KEY (optional)
+
+    private enum CodingKeys: String, CodingKey {
+        case btcApiBase, ethRpc, ethChainId, explorerApiKey, priceApiBase, priceApiKey, priceCacheSeconds
+        case tronApiBase, tronApiKey
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        btcApiBase = try c.orDefault(String.self, .btcApiBase, "https://mempool.space/api")
+        ethRpc = try c.orDefault(String.self, .ethRpc, "https://ethereum-rpc.publicnode.com")
+        ethChainId = try c.decodeIfPresent(Int.self, forKey: .ethChainId)
+        explorerApiKey = try c.orDefault(String.self, .explorerApiKey, "")
+        priceApiBase = try c.orDefault(String.self, .priceApiBase, "https://api.coingecko.com/api/v3")
+        priceApiKey = try c.orDefault(String.self, .priceApiKey, "")
+        priceCacheSeconds = try c.orDefault(Int.self, .priceCacheSeconds, Self.defaultPriceCacheSeconds)
+        tronApiBase = try c.orDefault(String.self, .tronApiBase, "https://api.trongrid.io")
+        tronApiKey = try c.orDefault(String.self, .tronApiKey, "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(btcApiBase, forKey: .btcApiBase)
+        try c.encode(ethRpc, forKey: .ethRpc)
+        try c.encodeIfPresent(ethChainId, forKey: .ethChainId)
+        try c.encode(explorerApiKey, forKey: .explorerApiKey)
+        try c.encode(priceApiBase, forKey: .priceApiBase)
+        try c.encode(priceApiKey, forKey: .priceApiKey)
+        try c.encode(priceCacheSeconds, forKey: .priceCacheSeconds)
+        try c.encode(tronApiBase, forKey: .tronApiBase)
+        try c.encode(tronApiKey, forKey: .tronApiKey)
+    }
+}
+
+// MARK: - Settings
+
+struct Settings: Codable, Equatable {
+    static let minCheckInterval = 60
+    static let maxCheckInterval = 3600
+    static let defaultCheckInterval = 120
+    static let manualRefreshCooldownSeconds: TimeInterval = 15
+
+    var checkIntervalSeconds: Int = defaultCheckInterval
+    var autoSweepMaster: Bool = false
+    var sweepDryRun: Bool = false
+    var notifyEnabled: Bool = true
+    var showValueInMenuBar: Bool = true
+    var launchAtLogin: Bool = false
+    var totalValueTriggerCNY: Double? = nil // portfolio-wide alert (CNY), optional
+    var minConsecutiveTriggers: Int = 1
+    var feeSafetyFactor: Double = 1.15
+    var feeRateSatPerVByte: Int = 2 // fallback when the fee API is unavailable
+    var testnet: Bool = false
+    var soundAlertEnabled: Bool = true // play a sound when a monitored balance changes
+    var soundAlertName: String = "Ping" // macOS system sound name
+    var tronFeeLimitSun: Int = 30_000_000 // TRON TRC20 fee limit in sun (30 TRX; 0 = staked energy only)
+
+    private enum CodingKeys: String, CodingKey {
+        case checkIntervalSeconds, autoSweepMaster, sweepDryRun, notifyEnabled, showValueInMenuBar
+        case launchAtLogin, totalValueTriggerCNY, minConsecutiveTriggers
+        case feeSafetyFactor, feeRateSatPerVByte, testnet
+        case soundAlertEnabled, soundAlertName, tronFeeLimitSun
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        checkIntervalSeconds = try c.orDefault(Int.self, .checkIntervalSeconds, Self.defaultCheckInterval)
+        autoSweepMaster = try c.orDefault(Bool.self, .autoSweepMaster, false)
+        sweepDryRun = try c.orDefault(Bool.self, .sweepDryRun, false)
+        notifyEnabled = try c.orDefault(Bool.self, .notifyEnabled, true)
+        showValueInMenuBar = try c.orDefault(Bool.self, .showValueInMenuBar, true)
+        launchAtLogin = try c.orDefault(Bool.self, .launchAtLogin, false)
+        totalValueTriggerCNY = try c.decodeIfPresent(Double.self, forKey: .totalValueTriggerCNY)
+        minConsecutiveTriggers = try c.orDefault(Int.self, .minConsecutiveTriggers, 1)
+        feeSafetyFactor = try c.orDefault(Double.self, .feeSafetyFactor, 1.15)
+        feeRateSatPerVByte = try c.orDefault(Int.self, .feeRateSatPerVByte, 2)
+        testnet = try c.orDefault(Bool.self, .testnet, false)
+        soundAlertEnabled = try c.orDefault(Bool.self, .soundAlertEnabled, true)
+        soundAlertName = try c.orDefault(String.self, .soundAlertName, "Ping")
+        tronFeeLimitSun = try c.orDefault(Int.self, .tronFeeLimitSun, 30_000_000)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(checkIntervalSeconds, forKey: .checkIntervalSeconds)
+        try c.encode(autoSweepMaster, forKey: .autoSweepMaster)
+        try c.encode(sweepDryRun, forKey: .sweepDryRun)
+        try c.encode(notifyEnabled, forKey: .notifyEnabled)
+        try c.encode(showValueInMenuBar, forKey: .showValueInMenuBar)
+        try c.encode(launchAtLogin, forKey: .launchAtLogin)
+        try c.encodeIfPresent(totalValueTriggerCNY, forKey: .totalValueTriggerCNY)
+        try c.encode(minConsecutiveTriggers, forKey: .minConsecutiveTriggers)
+        try c.encode(feeSafetyFactor, forKey: .feeSafetyFactor)
+        try c.encode(feeRateSatPerVByte, forKey: .feeRateSatPerVByte)
+        try c.encode(testnet, forKey: .testnet)
+        try c.encode(soundAlertEnabled, forKey: .soundAlertEnabled)
+        try c.encode(soundAlertName, forKey: .soundAlertName)
+        try c.encode(tronFeeLimitSun, forKey: .tronFeeLimitSun)
+    }
+
+    var clampedInterval: Int { min(max(checkIntervalSeconds, Self.minCheckInterval), Self.maxCheckInterval) }
+}
+
+// MARK: - App config
+
+struct AppConfig: Codable, Equatable {
+    var settings = Settings()
+    var providers = ProviderConfig()
+    var wallets: [WalletConfig] = []
+
+    private enum CodingKeys: String, CodingKey { case settings, providers, wallets }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        settings = try c.orDefault(Settings.self, .settings, Settings())
+        providers = try c.orDefault(ProviderConfig.self, .providers, ProviderConfig())
+        wallets = try c.orDefault([WalletConfig].self, .wallets, [])
+    }
+
+    // MARK: Paths
+
+    static var appSupportDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        let dir = base.appendingPathComponent("CryptoSweep", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static var configURL: URL {
+        // Test/scripting override.
+        if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return appSupportDirectory.appendingPathComponent("config.json")
+    }
+    static var eventsLogURL: URL {
+        if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
+            return URL(fileURLWithPath: override).deletingLastPathComponent().appendingPathComponent("events.log")
+        }
+        return appSupportDirectory.appendingPathComponent("events.log")
+    }
+
+    // MARK: Persistence
+
+    private static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return e
+    }()
+
+    private static let decoder = JSONDecoder()
+
+    /// Content hash of the last save (used by the file watcher to ignore self-writes).
+    static var lastSavedHash: String?
+    /// Non-nil when an existing config file failed to load/parse; original file is preserved.
+    static var lastLoadError: String?
+
+    private static let backupStampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
+
+    /// Preserves the raw existing config file at a 0600 backup sibling before returning.
+    @discardableResult
+    static func backupCorruptFile(at url: URL = configURL) -> URL? {
+        guard let raw = try? Data(contentsOf: url) else { return nil }
+        let stamp = backupStampFormatter.string(from: Date())
+        let backupURL = url.deletingLastPathComponent()
+            .appendingPathComponent("\(url.lastPathComponent).corrupt-\(stamp).bak")
+        do {
+            try SecureFile.writeAtomic(raw, to: backupURL)
+            return backupURL
+        } catch {
+            return nil
+        }
+    }
+
+    static func loadOrCreate() -> AppConfig {
+        let url = configURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            lastLoadError = nil
+            let config = AppConfig()
+            try? config.save()
+            return config
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let config = try decoder.decode(AppConfig.self, from: data)
+            lastLoadError = nil
+            lastSavedHash = hashOf(data)
+            return config.sanitized()
+        } catch {
+            let backup = backupCorruptFile(at: url)
+            let backupNote = backup.map { "，已备份至 \($0.lastPathComponent)" } ?? ""
+            let msg = "配置文件解析失败，已保留原文件未覆盖\(backupNote): \(error.localizedDescription)"
+            lastLoadError = msg
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            return AppConfig()
+        }
+    }
+
+    func save() throws {
+        let data = try AppConfig.encoder.encode(self)
+        let url = AppConfig.configURL
+        try SecureFile.writeAtomic(data, to: url)
+        AppConfig.lastSavedHash = Self.hashOf(data)
+        AppConfig.lastLoadError = nil
+    }
+
+    static func hashOf(_ data: Data) -> String {
+        Hashing.sha256([UInt8](data)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Clamp/repair values that could cause misbehavior.
+    func sanitized() -> AppConfig {
+        var copy = self
+        copy.settings.checkIntervalSeconds = copy.settings.clampedInterval
+        copy.settings.minConsecutiveTriggers = max(1, copy.settings.minConsecutiveTriggers)
+        copy.settings.feeSafetyFactor = min(max(copy.settings.feeSafetyFactor, 1.0), 3.0)
+        copy.settings.feeRateSatPerVByte = min(max(copy.settings.feeRateSatPerVByte, 1), 1000)
+        copy.settings.tronFeeLimitSun = max(0, copy.settings.tronFeeLimitSun)
+        copy.providers.priceCacheSeconds = min(max(copy.providers.priceCacheSeconds, ProviderConfig.minPriceCacheSeconds), ProviderConfig.maxPriceCacheSeconds)
+        return copy
+    }
+
+    // MARK: Query helpers
+
+    func wallet(id: String) -> WalletConfig? { wallets.first(where: { $0.id == id }) }
+
+    mutating func upsert(_ wallet: WalletConfig) {
+        if let idx = wallets.firstIndex(where: { $0.id == wallet.id }) {
+            wallets[idx] = wallet
+        } else {
+            wallets.append(wallet)
+        }
+    }
+
+    mutating func remove(id: String) {
+        wallets.removeAll { $0.id == id }
+    }
+}

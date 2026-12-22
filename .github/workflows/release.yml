@@ -1,0 +1,102 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build, SelfTest & Publish (macOS arm64)
+    runs-on: macos-14
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Packaging ${TAG} (Info.plist version: ${VERSION}, build: ${GITHUB_RUN_NUMBER})"
+
+      - name: Build CryptoSweep.app
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Stamp version & re-sign app bundle
+        run: |
+          PLIST="CryptoSweep.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VERSION}" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$PLIST"
+          codesign --force --sign - CryptoSweep.app
+          codesign --verify --deep --strict CryptoSweep.app
+
+      - name: Run offline cryptographic & logic self-tests
+        run: |
+          ./CryptoSweep.app/Contents/MacOS/cryptosweep selftest
+
+      - name: Package ZIP, DMG, and SHA256SUMS
+        run: |
+          mkdir -p dist dmg_stage
+          ZIP_NAME="CryptoSweep-${RELEASE_TAG}-macos-arm64.zip"
+          DMG_NAME="CryptoSweep-${RELEASE_TAG}-macos-arm64.dmg"
+
+          ditto -c -k --sequesterRsrc --keepParent CryptoSweep.app "dist/${ZIP_NAME}"
+
+          cp -R CryptoSweep.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create \
+            -volname "CryptoSweep" \
+            -srcfolder dmg_stage \
+            -ov \
+            -format UDZO \
+            "dist/${DMG_NAME}"
+          rm -rf dmg_stage
+
+          (cd dist && shasum -a 256 "$ZIP_NAME" "$DMG_NAME" > SHA256SUMS.txt)
+          ls -lh dist
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CryptoSweep-${{ env.RELEASE_TAG }}-macos-arm64
+          path: dist/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: CryptoSweep ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/CryptoSweep-${{ env.RELEASE_TAG }}-macos-arm64.dmg
+            dist/CryptoSweep-${{ env.RELEASE_TAG }}-macos-arm64.zip
+            dist/SHA256SUMS.txt
