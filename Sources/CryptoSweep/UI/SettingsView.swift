@@ -235,30 +235,40 @@ struct SettingsView: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
                             Picker("", selection: $newContactChain) {
                                 Text("TRON").tag(Chain.tron)
                                 Text("ETH").tag(Chain.eth)
                                 Text("BTC").tag(Chain.btc)
                             }
                             .labelsHidden()
-                            .frame(width: 78)
-                            TextField("备注名（如：冷钱包）", text: $newContactLabel)
+                            .frame(width: 82)
+
+                            TextField("", text: $newContactLabel, prompt: Text("备注名（如：冷钱包）"))
+                                .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
-                                .frame(width: 140)
+                                .frame(maxWidth: .infinity)
+
                             Button("添加") { addContact() }
+                                .buttonStyle(.bordered)
                                 .controlSize(.small)
+                                .disabled(newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                        TextField("输入公开地址…", text: $newContactAddress)
+
+                        TextField("", text: $newContactAddress, prompt: Text("输入公开地址（BTC / ETH / TRON）…"))
+                            .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
+                            .frame(maxWidth: .infinity)
+
                         if let contactError {
                             Text(contactError)
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.red)
                         }
                     }
+                    .padding(.vertical, 2)
                 }
 
                 Section("配置文件与安全存储") {
