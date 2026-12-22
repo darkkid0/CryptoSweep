@@ -135,7 +135,7 @@ open CryptoSweep.app
 
 ## CI 与自动发布
 
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：每次 push / PR 自动在 `macos-14` 上执行 `./build.sh`、签名校验与 `selftest`。
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：每次 push / PR 自动在 `macos-15` 上执行 `./build.sh`、签名校验与 `selftest`。
 - [`.github/workflows/release.yml`](.github/workflows/release.yml)：推送 `v*` 标签或手动触发时，自动写入版本号、打包 `.dmg` / `.zip` / `SHA256SUMS.txt` 并发布 GitHub Release。
 
 ```bash
