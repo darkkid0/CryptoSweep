@@ -14,10 +14,15 @@ final class AppModel: ObservableObject {
     @Published var runtimes: [WalletRuntime] = []
     @Published var events: [EventLog.Event] = []
     @Published var isRefreshing = false
+    @Published var refreshNotice: String?
     @Published var lastUpdated: Date?
     @Published var totalCNY: Double = 0
     @Published var configLoadError: String?
     @Published var recentLookupAddresses: [String] = []
+
+    var fiatCurrency: FiatCurrency { config.settings.fiatCurrency }
+    var hasAnyError: Bool { runtimes.contains { $0.config.enabled && $0.status == .error } }
+    var hasAnyReady: Bool { runtimes.contains { $0.config.enabled && $0.status == .ready } }
 
     let engine: MonitorEngine
     let eventLog: EventLog
@@ -30,6 +35,7 @@ final class AppModel: ObservableObject {
     private var watcherRearmRetry: DispatchWorkItem?
     private var needsWatcherRearm = false
     private var lastManualRefreshAt: Date?
+    private var noticeResetTask: Task<Void, Never>?
 
     init() {
         let config = AppConfig.loadOrCreate()
@@ -72,16 +78,78 @@ final class AppModel: ObservableObject {
             let cooldown = Settings.manualRefreshCooldownSeconds
             if elapsed < cooldown {
                 let wait = Int(ceil(cooldown - elapsed))
-                eventLog.log("info", "手动刷新过快，请在 \(wait) 秒后重试（防止触发 API 限流）")
+                let msg = "刷新过快，请在 \(wait) 秒后再试（避免触发限流）"
+                showRefreshNotice(msg)
+                eventLog.log("info", msg)
                 events = eventLog.snapshot()
                 return
             }
         }
+        refreshNotice = nil
         lastManualRefreshAt = Date()
         isRefreshing = true
         Task { [weak self] in
             await self?.engine.refreshNow()
             self?.isRefreshing = false
+        }
+    }
+
+    func showRefreshNotice(_ message: String) {
+        noticeResetTask?.cancel()
+        refreshNotice = message
+        noticeResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.refreshNotice = nil
+            }
+        }
+    }
+
+    // MARK: - Wallet reordering & Address Book
+
+    func moveWallet(fromID: String, toID: String) {
+        var newConfig = config
+        newConfig.moveWallet(fromID: fromID, toID: toID)
+        writeConfig(newConfig)
+    }
+
+    func saveContact(_ entry: AddressBookEntry) {
+        var newConfig = config
+        newConfig.upsertContact(entry)
+        writeConfig(newConfig)
+        eventLog.log("info", "保存常用地址「\(entry.label.isEmpty ? Format.shortAddress(entry.address) : entry.label)」")
+    }
+
+    func deleteContact(id: String) {
+        var newConfig = config
+        newConfig.removeContact(id: id)
+        writeConfig(newConfig)
+    }
+
+    // MARK: - Logs
+
+    func clearEvents() {
+        eventLog.clear()
+        events = eventLog.snapshot()
+    }
+
+    func exportEvents() {
+        let text = eventLog.exportText()
+        let panel = NSSavePanel()
+        panel.title = "导出事件日志"
+        panel.nameFieldStringValue = "cryptosweep-events.log"
+        panel.canCreateDirectories = true
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try SecureFile.writeAtomic(Data(text.utf8), to: url)
+                self?.eventLog.log("info", "已导出事件日志: \(url.path)")
+                self?.events = self?.eventLog.snapshot() ?? []
+            } catch {
+                self?.eventLog.log("error", "导出事件日志失败: \(error.localizedDescription)")
+                self?.events = self?.eventLog.snapshot() ?? []
+            }
         }
     }
 
@@ -158,9 +226,15 @@ final class AppModel: ObservableObject {
             // Preserve the unreadable original file before allowing an explicit UI save to replace it.
             AppConfig.backupCorruptFile()
         }
+        let wasKeychain = config.settings.useKeychainForSecrets
         let sanitized = newConfig.sanitized()
         do {
             try sanitized.save()
+            if wasKeychain && !sanitized.settings.useKeychainForSecrets {
+                for w in sanitized.wallets {
+                    KeychainHelper.delete(walletID: w.id)
+                }
+            }
             config = sanitized
             configLoadError = nil
             engine.refreshConfig(sanitized)
@@ -236,7 +310,7 @@ final class AppModel: ObservableObject {
         let hash = AppConfig.hashOf(data)
         if hash == AppConfig.lastSavedHash { return } // our own write
         do {
-            let newConfig = try JSONDecoder().decode(AppConfig.self, from: data)
+            let newConfig = try JSONDecoder().decode(AppConfig.self, from: data).hydratedFromKeychain()
             self.config = newConfig.sanitized()
             self.configLoadError = nil
             self.engine.refreshConfig(self.config)
@@ -252,7 +326,7 @@ final class AppModel: ObservableObject {
     func reloadConfigFromDisk() {
         do {
             let data = try Data(contentsOf: AppConfig.configURL)
-            let newConfig = try JSONDecoder().decode(AppConfig.self, from: data)
+            let newConfig = try JSONDecoder().decode(AppConfig.self, from: data).hydratedFromKeychain()
             config = newConfig.sanitized()
             configLoadError = nil
             AppConfig.lastLoadError = nil
@@ -366,13 +440,27 @@ final class AppModel: ObservableObject {
 // MARK: - Formatting helpers
 
 enum Format {
-    static func cny(_ value: Double) -> String {
+    static func fiat(_ value: Double, currency: FiatCurrency = .cny) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 2
         formatter.minimumFractionDigits = 2
         let s = formatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
-        return "¥" + s
+        return currency.symbol + s
+    }
+
+    static func cny(_ value: Double) -> String {
+        fiat(value, currency: .cny)
+    }
+
+    /// Compact fiat for the menu bar title (¥1.2万 / $12.3k style).
+    static func fiatCompact(_ value: Double, currency: FiatCurrency = .cny) -> String {
+        if currency == .usd {
+            if value >= 1_000_000 { return String(format: "$%.1fM", value / 1_000_000) }
+            if value >= 1_000 { return String(format: "$%.1fk", value / 1_000) }
+            return String(format: "$%.0f", value)
+        }
+        return cnyCompact(value)
     }
 
     /// Compact CNY for the menu bar title (¥1.2万 style).

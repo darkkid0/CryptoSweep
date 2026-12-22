@@ -14,6 +14,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/cryptosweep"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+if [ -f "Resources/AppIcon.icns" ]; then
+    cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+fi
 
 # SPM generates a resource bundle (BIP39 wordlist) next to the binary.
 RES="$(ls -d .build/release/*.bundle 2>/dev/null | head -1 || true)"

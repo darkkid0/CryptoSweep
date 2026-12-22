@@ -152,6 +152,97 @@ final class EthApi {
         return HexUtil.u256FromHex(result) ?? .zero
     }
 
+    /// Canonical Multicall3 address deployed identically across Ethereum and major L2/EVM chains.
+    static let multicall3Address = "0xcA11bde05977b3631167028862bE2a173976CA11"
+
+    /// Encodes `aggregate3((address,bool,bytes)[])` for querying multiple ERC-20 `balanceOf` calls in one RPC request.
+    static func encodeMulticall3ERC20Balances(contracts: [[UInt8]], owner: [UInt8]) -> [UInt8] {
+        func word(_ value: UInt64) -> [UInt8] {
+            var out = [UInt8](repeating: 0, count: 32)
+            for i in 0..<8 {
+                out[31 - i] = UInt8((value >> (i * 8)) & 0xff)
+            }
+            return out
+        }
+        let selector = Array(Hashing.keccak256(Array("aggregate3((address,bool,bytes)[])".utf8)).prefix(4))
+        let balanceCall = ERC20.balanceOfData(owner: owner) // 36 bytes
+        let paddedLen = ((balanceCall.count + 31) / 32) * 32
+        var callDataPadded = balanceCall
+        callDataPadded += [UInt8](repeating: 0, count: paddedLen - balanceCall.count)
+
+        let tupleSize = 32 + 32 + 32 + 32 + paddedLen // 192 bytes for 36-byte calldata
+        var out = selector
+        out += word(32) // offset to Call3[]
+        out += word(UInt64(contracts.count))
+        let offsetsTableSize = contracts.count * 32
+        for i in 0..<contracts.count {
+            out += word(UInt64(offsetsTableSize + i * tupleSize))
+        }
+        for contract in contracts {
+            out += [UInt8](repeating: 0, count: 12) + contract.prefix(20)
+            if contract.count < 20 { out += [UInt8](repeating: 0, count: 20 - contract.count) }
+            out += word(1) // allowFailure = true
+            out += word(96) // offset to bytes callData within tuple
+            out += word(UInt64(balanceCall.count))
+            out += callDataPadded
+        }
+        return out
+    }
+
+    /// Decodes the ABI return payload of `aggregate3((address,bool,bytes)[])` into optional `U256` balances.
+    static func decodeMulticall3ERC20Balances(hex: String, count: Int) -> [U256?]? {
+        var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("0x") || clean.hasPrefix("0X") { clean.removeFirst(2) }
+        guard let bytes = Hex.decode(clean), bytes.count >= 64 else { return nil }
+        func readUInt64(at offset: Int) -> Int? {
+            guard offset >= 0, offset + 32 <= bytes.count else { return nil }
+            // Ensure upper 24 bytes are zero for safe offsets/lengths.
+            for i in offset..<(offset + 24) where bytes[i] != 0 { return nil }
+            var val: UInt64 = 0
+            for i in (offset + 24)..<(offset + 32) {
+                val = (val << 8) | UInt64(bytes[i])
+            }
+            return Int(exactly: val)
+        }
+        guard let arrayOffset = readUInt64(at: 0),
+              let arrCount = readUInt64(at: arrayOffset),
+              arrCount == count else { return nil }
+        let elemsBase = arrayOffset + 32
+        var results: [U256?] = []
+        results.reserveCapacity(count)
+        for i in 0..<count {
+            guard let elemRel = readUInt64(at: elemsBase + i * 32) else { return nil }
+            let tupleStart = elemsBase + elemRel
+            guard let okFlag = readUInt64(at: tupleStart),
+                  let bytesRel = readUInt64(at: tupleStart + 32) else { return nil }
+            let bytesStart = tupleStart + bytesRel
+            guard let dataLen = readUInt64(at: bytesStart) else { return nil }
+            if okFlag != 0, dataLen >= 32, bytesStart + 64 <= bytes.count {
+                let wordBytes = Array(bytes[(bytesStart + 32)..<(bytesStart + 64)])
+                results.append(U256(bytes32BE: wordBytes))
+            } else {
+                results.append(nil)
+            }
+        }
+        return results
+    }
+
+    /// Queries multiple ERC-20 token balances in a single `eth_call` via Multicall3.
+    func multicall3ERC20Balances(contracts: [[UInt8]], owner: [UInt8]) async throws -> [U256?] {
+        guard !contracts.isEmpty else { return [] }
+        let payload = Self.encodeMulticall3ERC20Balances(contracts: contracts, owner: owner)
+        let callObject: [String: String] = [
+            "to": Self.multicall3Address,
+            "data": "0x" + Hex.encode(payload),
+        ]
+        let result = try await JsonRpc.call(rpcURL, method: "eth_call", params: [callObject, "latest"])
+        guard let hex = result as? String,
+              let decoded = Self.decodeMulticall3ERC20Balances(hex: hex, count: contracts.count) else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "Multicall3 响应解析失败"])
+        }
+        return decoded
+    }
+
     func nonce(address: [UInt8]) async throws -> UInt64 {
         let result = try await JsonRpc.call(rpcURL, method: "eth_getTransactionCount",
                                              params: ["0x" + Hex.encode(address), "pending"])

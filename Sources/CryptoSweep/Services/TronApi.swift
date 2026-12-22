@@ -133,6 +133,42 @@ final class TronApi {
 
     // MARK: - Block reference
 
+    struct AccountResource: Equatable {
+        let energyLimit: Int64
+        let energyUsed: Int64
+        let freeNetLimit: Int64
+        let freeNetUsed: Int64
+        let netLimit: Int64
+        let netUsed: Int64
+
+        var energyAvailable: Int64 { max(0, energyLimit - energyUsed) }
+        var bandwidthAvailable: Int64 { max(0, freeNetLimit - freeNetUsed) + max(0, netLimit - netUsed) }
+    }
+
+    /// Queries Energy and Bandwidth resources via `/wallet/getaccountresource` (read-only).
+    func accountResource(address: String) async throws -> AccountResource {
+        guard let raw21 = TRONAddress.parse(address) else {
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRON 地址无效"])
+        }
+        let body: [String: Any] = ["address": Hex.encode(raw21)]
+        let reqData = try JSONSerialization.data(withJSONObject: body)
+        let data = try await HTTP.postJSON(try url("/wallet/getaccountresource"), body: reqData, headers: authHeaders, retryable: true)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRON 资源响应解析失败"])
+        }
+        func int64Field(_ key: String) -> Int64 {
+            (json[key] as? NSNumber)?.int64Value ?? 0
+        }
+        return AccountResource(
+            energyLimit: int64Field("EnergyLimit"),
+            energyUsed: int64Field("EnergyUsed"),
+            freeNetLimit: int64Field("freeNetLimit"),
+            freeNetUsed: int64Field("freeNetUsed"),
+            netLimit: int64Field("NetLimit"),
+            netUsed: int64Field("NetUsed")
+        )
+    }
+
     /// Latest block reference for TAPOS: `ref_block_bytes` = blockID[6..<8], `ref_block_hash` = blockID[8..<16].
     func latestBlockRef() async throws -> TronTx.RefBlock {
         let data = try await HTTP.getJSON(try url("/wallet/getnowblock"), headers: authHeaders)

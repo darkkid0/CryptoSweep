@@ -269,6 +269,35 @@ struct ProviderConfig: Codable, Equatable {
     }
 }
 
+// MARK: - Fiat currency & Address book
+
+enum FiatCurrency: String, Codable, CaseIterable {
+    case cny = "CNY"
+    case usd = "USD"
+
+    var symbol: String {
+        switch self {
+        case .cny: return "¥"
+        case .usd: return "$"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .cny: return "人民币 (CNY)"
+        case .usd: return "美元 (USD)"
+        }
+    }
+}
+
+struct AddressBookEntry: Codable, Equatable, Identifiable {
+    var id: String = UUID().uuidString
+    var label: String = ""
+    var chain: Chain = .tron // base chain: .btc, .eth, .tron
+    var address: String = ""
+    var note: String = ""
+}
+
 // MARK: - Settings
 
 struct Settings: Codable, Equatable {
@@ -283,7 +312,7 @@ struct Settings: Codable, Equatable {
     var notifyEnabled: Bool = true
     var showValueInMenuBar: Bool = true
     var launchAtLogin: Bool = false
-    var totalValueTriggerCNY: Double? = nil // portfolio-wide alert (CNY), optional
+    var totalValueTriggerCNY: Double? = nil // portfolio-wide alert (fiat), optional
     var minConsecutiveTriggers: Int = 1
     var feeSafetyFactor: Double = 1.15
     var feeRateSatPerVByte: Int = 2 // fallback when the fee API is unavailable
@@ -291,12 +320,15 @@ struct Settings: Codable, Equatable {
     var soundAlertEnabled: Bool = true // play a sound when a monitored balance changes
     var soundAlertName: String = "Ping" // macOS system sound name
     var tronFeeLimitSun: Int = 30_000_000 // TRON TRC20 fee limit in sun (30 TRX; 0 = staked energy only)
+    var fiatCurrency: FiatCurrency = .cny
+    var useKeychainForSecrets: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case checkIntervalSeconds, autoSweepMaster, sweepDryRun, notifyEnabled, showValueInMenuBar
         case launchAtLogin, totalValueTriggerCNY, minConsecutiveTriggers
         case feeSafetyFactor, feeRateSatPerVByte, testnet
         case soundAlertEnabled, soundAlertName, tronFeeLimitSun
+        case fiatCurrency, useKeychainForSecrets
     }
 
     init() {}
@@ -317,6 +349,8 @@ struct Settings: Codable, Equatable {
         soundAlertEnabled = try c.orDefault(Bool.self, .soundAlertEnabled, true)
         soundAlertName = try c.orDefault(String.self, .soundAlertName, "Ping")
         tronFeeLimitSun = try c.orDefault(Int.self, .tronFeeLimitSun, 30_000_000)
+        fiatCurrency = try c.orDefault(FiatCurrency.self, .fiatCurrency, .cny)
+        useKeychainForSecrets = try c.orDefault(Bool.self, .useKeychainForSecrets, false)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -335,6 +369,8 @@ struct Settings: Codable, Equatable {
         try c.encode(soundAlertEnabled, forKey: .soundAlertEnabled)
         try c.encode(soundAlertName, forKey: .soundAlertName)
         try c.encode(tronFeeLimitSun, forKey: .tronFeeLimitSun)
+        try c.encode(fiatCurrency, forKey: .fiatCurrency)
+        try c.encode(useKeychainForSecrets, forKey: .useKeychainForSecrets)
     }
 
     var clampedInterval: Int { min(max(checkIntervalSeconds, Self.minCheckInterval), Self.maxCheckInterval) }
@@ -346,8 +382,9 @@ struct AppConfig: Codable, Equatable {
     var settings = Settings()
     var providers = ProviderConfig()
     var wallets: [WalletConfig] = []
+    var addressBook: [AddressBookEntry] = []
 
-    private enum CodingKeys: String, CodingKey { case settings, providers, wallets }
+    private enum CodingKeys: String, CodingKey { case settings, providers, wallets, addressBook }
 
     init() {}
 
@@ -356,6 +393,7 @@ struct AppConfig: Codable, Equatable {
         settings = try c.orDefault(Settings.self, .settings, Settings())
         providers = try c.orDefault(ProviderConfig.self, .providers, ProviderConfig())
         wallets = try c.orDefault([WalletConfig].self, .wallets, [])
+        addressBook = try c.orDefault([AddressBookEntry].self, .addressBook, [])
     }
 
     // MARK: Paths
@@ -475,7 +513,7 @@ struct AppConfig: Codable, Equatable {
             let config = try decoder.decode(AppConfig.self, from: data)
             lastLoadError = nil
             lastSavedHash = hashOf(data)
-            return config.sanitized()
+            return config.hydratedFromKeychain().sanitized()
         } catch {
             let backup = backupCorruptFile(at: url)
             let backupNote = backup.map { "，已备份至 \($0.lastPathComponent)" } ?? ""
@@ -486,8 +524,22 @@ struct AppConfig: Codable, Equatable {
         }
     }
 
+    func hydratedFromKeychain() -> AppConfig {
+        guard settings.useKeychainForSecrets else { return self }
+        var copy = self
+        copy.wallets = copy.wallets.map { KeychainHelper.hydrate($0) }
+        return copy
+    }
+
     func save() throws {
-        let data = try AppConfig.encoder.encode(self)
+        var toWrite = self
+        if settings.useKeychainForSecrets {
+            for wallet in wallets {
+                KeychainHelper.saveWalletSecrets(wallet)
+            }
+            toWrite.wallets = wallets.map { KeychainHelper.stripped($0) }
+        }
+        let data = try AppConfig.encoder.encode(toWrite)
         let url = AppConfig.configURL
         try SecureFile.writeAtomic(data, to: url)
         AppConfig.lastSavedHash = Self.hashOf(data)
@@ -524,5 +576,28 @@ struct AppConfig: Codable, Equatable {
 
     mutating func remove(id: String) {
         wallets.removeAll { $0.id == id }
+        if settings.useKeychainForSecrets {
+            KeychainHelper.delete(walletID: id)
+        }
+    }
+
+    mutating func moveWallet(fromID: String, toID: String) {
+        guard fromID != toID,
+              let fromIdx = wallets.firstIndex(where: { $0.id == fromID }),
+              let toIdx = wallets.firstIndex(where: { $0.id == toID }) else { return }
+        let moved = wallets.remove(at: fromIdx)
+        wallets.insert(moved, at: toIdx)
+    }
+
+    mutating func upsertContact(_ entry: AddressBookEntry) {
+        if let idx = addressBook.firstIndex(where: { $0.id == entry.id }) {
+            addressBook[idx] = entry
+        } else {
+            addressBook.append(entry)
+        }
+    }
+
+    mutating func removeContact(id: String) {
+        addressBook.removeAll { $0.id == id }
     }
 }

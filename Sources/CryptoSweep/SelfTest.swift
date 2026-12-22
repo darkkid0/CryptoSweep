@@ -1150,16 +1150,16 @@ enum SelfTest {
         // TokenCatalog & TronApi account overview parsing + deduplicated totalCNY tests.
         expect(TokenCatalog.lookupTron(contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")?.symbol == "USDT",
                "TokenCatalog resolves TRON USDT")
-        expect(TokenCatalog.lookupTron(contract: "TNGxWQtd3yHtSSZUmEZuAgiPzKFTGip292") == nil,
+        expect(TokenCatalog.lookupTron(contract: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb") == nil,
                "TokenCatalog rejects unknown/spam TRC20 contract")
         expect(TokenCatalog.lookupEth(contract: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")?.symbol == "USDC",
                "TokenCatalog resolves ETH USDC case-insensitively")
 
         let tronJSON = """
-        {"success":true,"data":[{"balance":553162933,"trc20":[{"TNGxWQtd3yHtSSZUmEZuAgiPzKFTGip292":"123882446583"},{"TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t":"589746583"}]}]}
+        {"success":true,"data":[{"balance":123456789,"trc20":[{"T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb":"999999999"},{"TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t":"500000000"}]}]}
         """
         if let ov = try? TronApi.parseAccountOverview(data: Data(tronJSON.utf8)) {
-            expect(ov.isActivated && ov.trxSun == 553_162_933 && ov.trc20Balances.count == 2,
+            expect(ov.isActivated && ov.trxSun == 123_456_789 && ov.trc20Balances.count == 2,
                    "TronApi.parseAccountOverview parses TRX + TRC20 holdings")
         } else {
             expect(false, "TronApi.parseAccountOverview failed on valid payload")
@@ -1176,7 +1176,7 @@ enum SelfTest {
         var trxWC = WalletConfig()
         trxWC.id = "w-trx"
         trxWC.chain = .tron
-        trxWC.addressOverride = "TDyNPYsxiy7pxGv8iKUdfZnLKcDX999999"
+        trxWC.addressOverride = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
         var rtTrx = WalletRuntime(configID: trxWC.id, resolved: WalletResolver.resolve(trxWC, testnet: false))
         rtTrx.valueCNY = 1000
         rtTrx.extraHoldings = [
@@ -1187,13 +1187,13 @@ enum SelfTest {
         var usdtWC = WalletConfig()
         usdtWC.id = "w-usdt"
         usdtWC.chain = .trc20
-        usdtWC.addressOverride = "TDyNPYsxiy7pxGv8iKUdfZnLKcDX999999"
+        usdtWC.addressOverride = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
         usdtWC.token = TokenConfig.tronUsdt
         var rtUsdt = WalletRuntime(configID: usdtWC.id, resolved: WalletResolver.resolve(usdtWC, testnet: false))
         rtUsdt.valueCNY = 3350
         rtUsdt.extraHoldings = [
             TokenHolding(id: "native", contract: "", symbol: "TRX", decimals: 6,
-                         balanceRaw: U256(553_162_933), balanceDisplay: 553.162933,
+                         balanceRaw: U256(123_456_789), balanceDisplay: 123.456789,
                          priceId: "tron", usdPrice: nil, isKnown: true, priceCNY: 1.88, valueCNY: 1000)
         ]
         expect(abs(MonitorEngine.computeTotalCNY(runtimes: [rtTrx]) - 4350) < 1e-9,
@@ -1211,9 +1211,9 @@ enum SelfTest {
         case .empty: expect(true, "lookup empty address")
         default: expect(false, "lookup empty address")
         }
-        switch AddressLookupService.parseAddress("TDyNPYsxiy7pxGv8iKUdfZnLKcDX999999") {
+        switch AddressLookupService.parseAddress("T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb") {
         case .valid(.tron(_, let base58)):
-            expect(base58 == "TDyNPYsxiy7pxGv8iKUdfZnLKcDX999999", "lookup parses TRON address")
+            expect(base58 == "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb", "lookup parses TRON address")
         default:
             expect(false, "lookup failed to parse TRON address")
         }
@@ -1295,10 +1295,56 @@ enum SelfTest {
         expect(MonitorEngine.evaluateTransferEligibility(canSweep: true, isBusy: false, hasConfigError: false, asset: usdtErc20, nativeBalanceRaw: .zero, tronFeeLimitSun: 0).isAvailable == false, "ERC20 with 0 ETH gas cannot transfer")
         expect(MonitorEngine.evaluateTransferEligibility(canSweep: true, isBusy: false, hasConfigError: false, asset: usdtErc20, nativeBalanceRaw: U256(1_000_000_000_000_000), tronFeeLimitSun: 0).isAvailable == true, "ERC20 with ETH gas can transfer")
 
-        expect(MonitorEngine.validateRecipient("TDmPnae1tH7R4V6S5qW8J7t8V5bCG99999", baseChain: .tron, sourceAddress: "TDyNPYsxiy7pxGv8iKUdfZnLKcDX999999", testnet: false).isValid == false, "invalid TRON checksum rejected")
-        expect(MonitorEngine.validateRecipient("TDyNPYsxiy7pxGv8iKUdfZnLKcDX999999", baseChain: .tron, sourceAddress: "TDyNPYsxiy7pxGv8iKUdfZnLKcDX999999", testnet: false).isSelfTransfer == true, "self transfer flagged")
+        expect(MonitorEngine.validateRecipient("T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwc", baseChain: .tron, sourceAddress: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb", testnet: false).isValid == false, "invalid TRON checksum rejected")
+        expect(MonitorEngine.validateRecipient("T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb", baseChain: .tron, sourceAddress: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb", testnet: false).isSelfTransfer == true, "self transfer flagged")
         expect(MonitorEngine.validateRecipient("0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A", baseChain: .eth, sourceAddress: "0x0000000000000000000000000000000000000001", testnet: false).isValid == true, "valid ETH recipient accepted")
         expect(MonitorEngine.validateRecipient("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", baseChain: .btc, sourceAddress: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", testnet: false).isValid == true, "valid BTC mainnet recipient accepted")
         expect(MonitorEngine.validateRecipient("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", baseChain: .btc, sourceAddress: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", testnet: false).isValid == false, "BTC testnet rejected on mainnet")
+
+        // Multicall3 ABI encode/decode tests
+        if let usdtBytes = ETHAddress.parse(TokenConfig.usdt.contract),
+           let ownerBytes = ETHAddress.parse("0x0000000000000000000000000000000000000001") {
+            let encoded = EthApi.encodeMulticall3ERC20Balances(contracts: [usdtBytes], owner: ownerBytes)
+            let expectedSelector = Array(Hashing.keccak256(Array("aggregate3((address,bool,bytes)[])".utf8)).prefix(4))
+            expect(Array(encoded.prefix(4)) == expectedSelector, "Multicall3 selector matches aggregate3")
+            expect(encoded.count == 4 + 32 + 32 + 32 + 192, "Multicall3 encoded length matches ABI")
+        }
+        // Construct synthetic ABI Result[] with 1 success (value=1_000_000) and 1 failure.
+        func abiWord(_ v: UInt64) -> [UInt8] {
+            var w = [UInt8](repeating: 0, count: 32)
+            for i in 0..<8 { w[31 - i] = UInt8((v >> (i * 8)) & 0xff) }
+            return w
+        }
+        let tuple0 = abiWord(1) + abiWord(64) + abiWord(32) + abiWord(1_000_000) // 128 bytes
+        let tuple1 = abiWord(0) + abiWord(64) + abiWord(0) // 96 bytes
+        let mcResp = abiWord(32) + abiWord(2) + abiWord(64) + abiWord(64 + 128) + tuple0 + tuple1
+        if let decoded = EthApi.decodeMulticall3ERC20Balances(hex: "0x" + Hex.encode(mcResp), count: 2) {
+            expect(decoded.count == 2 && decoded[0] == U256(1_000_000) && decoded[1] == nil, "Multicall3 decoder handles success & failure")
+        } else {
+            expect(false, "Multicall3 decoder failed on valid ABI payload")
+        }
+
+        // Explorer URL, EVM presets, fiat formatting, address book & wallet reordering
+        expect(ExplorerURL.address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", baseChain: .btc, testnet: false)?.absoluteString == "https://mempool.space/address/bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "BTC mainnet explorer URL")
+        expect(ExplorerURL.address("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", baseChain: .btc, testnet: true)?.absoluteString == "https://mempool.space/testnet/address/tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "BTC testnet explorer URL")
+        expect(ExplorerURL.address("0xabc", baseChain: .eth, evmChainId: 42161)?.absoluteString == "https://arbiscan.io/address/0xabc", "Arbitrum explorer URL")
+        expect(ExplorerURL.transaction("dry-run", baseChain: .tron) == nil, "dry-run has no explorer tx URL")
+        expect(ExplorerURL.contract("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", baseChain: .tron)?.absoluteString == "https://tronscan.org/#/contract/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "TRON contract explorer URL")
+        expect(EVMNetworkPreset.all.count >= 6, "EVM presets populated")
+        expect(Format.fiat(1234.5, currency: .usd) == "$1,234.50", "USD fiat formatting")
+        expect(Format.fiatCompact(2500, currency: .usd) == "$2.5k", "USD compact formatting")
+
+        var abCfg = AppConfig()
+        expect(abCfg.settings.fiatCurrency == .cny && !abCfg.settings.useKeychainForSecrets, "defaults keep CNY and plaintext config")
+        let contact = AddressBookEntry(id: "c1", label: "冷钱包", chain: .tron, address: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb")
+        abCfg.upsertContact(contact)
+        expect(abCfg.addressBook.count == 1, "address book upsert")
+        abCfg.removeContact(id: "c1")
+        expect(abCfg.addressBook.isEmpty, "address book remove")
+        var wA = WalletConfig(); wA.id = "A"
+        var wB = WalletConfig(); wB.id = "B"
+        abCfg.wallets = [wA, wB]
+        abCfg.moveWallet(fromID: "B", toID: "A")
+        expect(abCfg.wallets.map(\.id) == ["B", "A"], "wallet reorder moves B before A")
     }
 }

@@ -44,6 +44,22 @@ final class EventLog {
         queue.sync { ring }
     }
 
+    func clear() {
+        queue.sync {
+            ring.removeAll()
+            if persistToFile {
+                try? SecureFile.writeAtomic(Data(), to: url)
+            }
+        }
+    }
+
+    func exportText() -> String {
+        let items = snapshot().reversed()
+        return items.map { event in
+            "[\(timestampFormatter.string(from: event.time))] [\(event.level)] \(event.message)"
+        }.joined(separator: "\n") + (items.isEmpty ? "" : "\n")
+    }
+
     private func appendToFile(_ event: Event) {
         // Rotate when the file grows too large (keep one generation).
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),

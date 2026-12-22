@@ -237,6 +237,7 @@ struct ToolbarIconButton: View {
         .buttonStyle(.plain)
         .disabled(isDisabled)
         .help(help)
+        .accessibilityLabel(help)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
@@ -397,9 +398,66 @@ struct CopyIconButton: View {
         }
         .buttonStyle(.plain)
         .help(copied ? "已复制" : help)
+        .accessibilityLabel(help)
         .onDisappear {
             resetTask?.cancel()
         }
+    }
+}
+
+struct ExplorerLinkButton: View {
+    let url: URL?
+    var help: String = "在区块浏览器中查看"
+
+    @State private var isHovered = false
+
+    var body: some View {
+        if let url {
+            Button {
+                NSWorkspace.shared.open(url)
+            } label: {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(isHovered ? .accentColor : .secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(help)
+            .accessibilityLabel(help)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isHovered = hovering
+                }
+            }
+        }
+    }
+}
+
+struct ToastPill: View {
+    let message: String
+    var systemName: String = "clock.badge.exclamationmark"
+    var color: Color = .orange
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(color)
+            Text(message)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.primary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(color.opacity(0.13))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(color.opacity(0.28), lineWidth: 0.75)
+        )
     }
 }
 

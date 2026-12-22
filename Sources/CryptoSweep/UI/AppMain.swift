@@ -124,8 +124,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @MainActor
     private func updateStatusTitle() {
         guard let button = statusItem?.button else { return }
+        let symbolName: String
+        let statusHint: String
+        if model.hasAnyError {
+            symbolName = "exclamationmark.circle"
+            statusHint = "（存在查询异常）"
+        } else if model.hasAnyReady {
+            symbolName = "arrow.up.circle.fill"
+            statusHint = "（有钱包已达阈值）"
+        } else {
+            symbolName = "bitcoinsign.circle"
+            statusHint = ""
+        }
+        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "CryptoSweep")
+        image?.isTemplate = true
+        button.image = image
+        button.toolTip = "CryptoSweep\(statusHint) — 点击打开钱包面板"
+
         if model.config.settings.showValueInMenuBar && model.totalCNY > 0 {
-            button.title = " " + Format.cnyCompact(model.totalCNY)
+            button.title = " " + Format.fiatCompact(model.totalCNY, currency: model.fiatCurrency)
             button.imagePosition = .imageLeading
         } else {
             button.title = ""

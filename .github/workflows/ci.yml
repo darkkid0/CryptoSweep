@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-selftest:
+    name: Build & SelfTest (macOS arm64)
+    runs-on: macos-14
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build CryptoSweep.app
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Verify signature & Info.plist
+        run: |
+          plutil -lint CryptoSweep.app/Contents/Info.plist
+          codesign --verify --deep --strict CryptoSweep.app
+
+      - name: Run offline self-tests
+        run: |
+          ./CryptoSweep.app/Contents/MacOS/cryptosweep selftest

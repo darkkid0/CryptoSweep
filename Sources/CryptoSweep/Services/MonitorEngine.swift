@@ -310,6 +310,7 @@ final class MonitorEngine {
             oldConfig.providers.priceApiKey != sanitized.providers.priceApiKey
         let testnetChanged = oldConfig.settings.testnet != sanitized.settings.testnet
         let intervalChanged = oldConfig.settings.clampedInterval != sanitized.settings.clampedInterval
+        let fiatChanged = oldConfig.settings.fiatCurrency != sanitized.settings.fiatCurrency
 
         let needsWalletRefresh = sanitized.wallets.contains { wallet in
             guard wallet.enabled else { return false }
@@ -345,7 +346,7 @@ final class MonitorEngine {
             restartLoop()
         }
         onStateChange?()
-        if endpointProvidersChanged || priceProviderChanged || testnetChanged || needsWalletRefresh {
+        if endpointProvidersChanged || priceProviderChanged || testnetChanged || fiatChanged || needsWalletRefresh {
             Task { await tick() }
         }
     }
@@ -478,7 +479,7 @@ final class MonitorEngine {
             }
         }
         if needsTetherFX { priceIDs.insert("tether") }
-        let prices = await priceService.pricesCNY(ids: Array(priceIDs))
+        let prices = await priceService.prices(ids: Array(priceIDs), fiat: config.settings.fiatCurrency)
         let tetherCNY = prices["tether"]
 
         // Phase 1c: apply prices to primary assets (skipping errored wallets) and discovered extra holdings.
@@ -704,69 +705,101 @@ final class MonitorEngine {
         cache: inout [String: [BlockscoutTokenBalance]]
     ) async -> ([TokenHolding], [UnpricedTokenItem]) {
         let addrKey = Hex.encode(owner)
-        let balances: [BlockscoutTokenBalance]
-        if let cached = cache[addrKey] {
-            balances = cached
-        } else {
-            if let until = blockscoutCooldownUntil, Date() < until {
-                return ([], [])
-            }
-            guard (try? await ethApi.chainId()) == 1 else {
-                return ([], [])
-            }
-            do {
-                let fetched = try await explorerApi.ethTokenBalances(address20: owner)
-                blockscoutCooldownUntil = nil
-                cache[addrKey] = fetched
-                balances = fetched
-            } catch let err as NSError where err.domain == "HTTP" && (err.code == 403 || err.code == 429) {
-                blockscoutCooldownUntil = Date().addingTimeInterval(600)
-                return ([], [])
-            } catch {
-                return ([], [])
-            }
-        }
         let excluded = excludingContract?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var holdings: [TokenHolding] = []
-        var unpriced: [UnpricedTokenItem] = []
-        for item in balances {
-            let key = item.contract.lowercased()
-            if let excluded, key == excluded { continue }
-            if let known = TokenCatalog.lookupEth(contract: item.contract) {
-                holdings.append(TokenHolding(
-                    id: key,
-                    contract: known.contract,
-                    symbol: known.symbol,
-                    decimals: known.decimals,
-                    balanceRaw: item.balanceRaw,
-                    balanceDisplay: item.balanceRaw.toDouble(decimals: known.decimals),
-                    priceId: known.priceId,
-                    usdPrice: item.exchangeRateUSD,
-                    isKnown: true
-                ))
-            } else if let usd = item.exchangeRateUSD, usd > 0 {
-                holdings.append(TokenHolding(
-                    id: key,
-                    contract: item.contract,
-                    symbol: item.symbol,
-                    decimals: item.decimals,
-                    balanceRaw: item.balanceRaw,
-                    balanceDisplay: item.balanceRaw.toDouble(decimals: item.decimals),
-                    priceId: nil,
-                    usdPrice: usd,
-                    isKnown: true
-                ))
+
+        // Try Blockscout first (when not cooling down after 403/429).
+        var blockscoutBalances: [BlockscoutTokenBalance]?
+        if let cached = cache[addrKey] {
+            blockscoutBalances = cached
+        } else if (blockscoutCooldownUntil.map { Date() >= $0 } ?? true) {
+            if (try? await ethApi.chainId()) == 1 {
+                do {
+                    let fetched = try await explorerApi.ethTokenBalances(address20: owner)
+                    blockscoutCooldownUntil = nil
+                    cache[addrKey] = fetched
+                    blockscoutBalances = fetched
+                } catch let err as NSError where err.domain == "HTTP" && (err.code == 403 || err.code == 429) {
+                    blockscoutCooldownUntil = Date().addingTimeInterval(600)
+                } catch {
+                    // Fall through to Multicall3 RPC fallback.
+                }
             } else {
-                let amount = item.balanceRaw.toDouble(decimals: item.decimals)
-                unpriced.append(UnpricedTokenItem(
-                    id: key,
-                    contract: item.contract,
-                    symbol: item.symbol,
-                    amountText: String(format: "%.6g %@", amount, item.symbol)
-                ))
+                return ([], [])
             }
         }
-        return (holdings, unpriced)
+
+        if let balances = blockscoutBalances {
+            var holdings: [TokenHolding] = []
+            var unpriced: [UnpricedTokenItem] = []
+            for item in balances {
+                let key = item.contract.lowercased()
+                if let excluded, key == excluded { continue }
+                if let known = TokenCatalog.lookupEth(contract: item.contract) {
+                    holdings.append(TokenHolding(
+                        id: key,
+                        contract: known.contract,
+                        symbol: known.symbol,
+                        decimals: known.decimals,
+                        balanceRaw: item.balanceRaw,
+                        balanceDisplay: item.balanceRaw.toDouble(decimals: known.decimals),
+                        priceId: known.priceId,
+                        usdPrice: item.exchangeRateUSD,
+                        isKnown: true
+                    ))
+                } else if let usd = item.exchangeRateUSD, usd > 0 {
+                    holdings.append(TokenHolding(
+                        id: key,
+                        contract: item.contract,
+                        symbol: item.symbol,
+                        decimals: item.decimals,
+                        balanceRaw: item.balanceRaw,
+                        balanceDisplay: item.balanceRaw.toDouble(decimals: item.decimals),
+                        priceId: nil,
+                        usdPrice: usd,
+                        isKnown: true
+                    ))
+                } else {
+                    let amount = item.balanceRaw.toDouble(decimals: item.decimals)
+                    unpriced.append(UnpricedTokenItem(
+                        id: key,
+                        contract: item.contract,
+                        symbol: item.symbol,
+                        amountText: String(format: "%.6g %@", amount, item.symbol)
+                    ))
+                }
+            }
+            return (holdings, unpriced)
+        }
+
+        // Multicall3 RPC fallback: fetch all 9 verified mainnet ERC-20 balances in a single eth_call.
+        guard (try? await ethApi.chainId()) == 1 else { return ([], []) }
+        let entries = TokenCatalog.ethTokens.compactMap { entry -> (TokenCatalog.Entry, [UInt8])? in
+            guard entry.contract.lowercased() != excluded,
+                  let bytes = ETHAddress.parse(entry.contract) else { return nil }
+            return (entry, bytes)
+        }
+        guard !entries.isEmpty,
+              let batch = try? await ethApi.multicall3ERC20Balances(contracts: entries.map(\.1), owner: owner),
+              batch.count == entries.count else {
+            return ([], [])
+        }
+        var holdings: [TokenHolding] = []
+        for (pair, maybeRaw) in zip(entries, batch) {
+            guard let raw = maybeRaw, !raw.isZero else { continue }
+            let entry = pair.0
+            holdings.append(TokenHolding(
+                id: entry.contract.lowercased(),
+                contract: entry.contract,
+                symbol: entry.symbol,
+                decimals: entry.decimals,
+                balanceRaw: raw,
+                balanceDisplay: raw.toDouble(decimals: entry.decimals),
+                priceId: entry.priceId,
+                usdPrice: nil,
+                isKnown: true
+            ))
+        }
+        return (holdings, [])
     }
 
     private static func extractTronExtraHoldings(
@@ -984,6 +1017,43 @@ final class MonitorEngine {
         return (true, "地址格式有效（\(netText)）", false)
     }
 
+    /// Estimates network fee / Energy / Bandwidth prior to confirming a manual transfer.
+    func estimateTransferFee(
+        walletID: String,
+        asset: TransferAsset,
+        amountMode: TransferAmountMode,
+        recipient: String?
+    ) async -> TransferFeeEstimate? {
+        guard let rt = runtimesByID[walletID] else { return nil }
+        let nativePrice: Double? = {
+            if asset.isNative { return asset.priceCNY }
+            switch asset.baseChain {
+            case .eth, .erc20:
+                return rt.extraHoldings.first(where: { $0.id == "native" })?.priceCNY
+            case .tron, .trc20:
+                return rt.extraHoldings.first(where: { $0.id == "native" })?.priceCNY
+            case .btc:
+                return rt.priceCNY
+            }
+        }()
+        return await TxService.estimateFee(
+            rt: rt,
+            asset: asset,
+            amountMode: amountMode,
+            recipient: recipient,
+            settings: config.settings,
+            btcApi: btcApi,
+            ethApi: ethApi,
+            tronApi: tronApi,
+            nativePriceFiat: nativePrice
+        )
+    }
+
+    /// Queries TRON Energy / Bandwidth for display in WalletDetailView.
+    func fetchTronResource(address: String) async -> TronApi.AccountResource? {
+        try? await tronApi.accountResource(address: address)
+    }
+
     /// Executes an explicit user-initiated transfer of either the primary coin or any verified token on the wallet.
     func manualTransfer(
         walletID: String,
@@ -1032,11 +1102,27 @@ final class MonitorEngine {
             let outcome: TransferOutcome
             switch asset.baseChain {
             case .btc:
-                outcome = try await transferBTC(rt, asset: asset, target: trimmedTarget, amountMode: amountMode, dryRun: dryRun)
+                outcome = try await TxService.sendBTC(
+                    rt: rt, target: trimmedTarget, symbol: asset.symbol,
+                    plan: TxService.BTCPlan(mode: amountMode, reserveThresholdSats: .zero, isExcessSweep: false),
+                    settings: config.settings, btcApi: btcApi, dryRun: dryRun,
+                    logTag: "转账", eventLog: eventLog
+                )
             case .eth:
-                outcome = try await transferETH(rt, asset: asset, target: trimmedTarget, amountMode: amountMode, dryRun: dryRun)
+                outcome = try await TxService.sendETH(
+                    rt: rt, isToken: !asset.isNative, contractAddress: asset.contract,
+                    symbol: asset.symbol, decimals: asset.decimals, target: trimmedTarget,
+                    amountMode: amountMode, excessReserveRaw: nil,
+                    ethApi: ethApi, dryRun: dryRun, logTag: "转账", eventLog: eventLog
+                )
             case .tron:
-                outcome = try await transferTRON(rt, asset: asset, target: trimmedTarget, amountMode: amountMode, dryRun: dryRun)
+                outcome = try await TxService.sendTRON(
+                    rt: rt, isToken: !asset.isNative, contractAddress: asset.contract,
+                    symbol: asset.symbol, decimals: asset.decimals, target: trimmedTarget,
+                    amountMode: amountMode, excessReserveRaw: nil,
+                    settings: config.settings, tronApi: tronApi, dryRun: dryRun,
+                    logTag: "转账", eventLog: eventLog
+                )
             default:
                 throw engineError("不支持的链类型")
             }
@@ -1069,300 +1155,6 @@ final class MonitorEngine {
             onStateChange?()
             throw error
         }
-    }
-
-    private func transferBTC(
-        _ rt: WalletRuntime,
-        asset: TransferAsset,
-        target: String,
-        amountMode: TransferAmountMode,
-        dryRun: Bool
-    ) async throws -> TransferOutcome {
-        guard let btcType = rt.resolved.btcType,
-              let priv = rt.resolved.privateKey,
-              let pub = rt.resolved.publicKey else {
-            throw engineError("钱包密钥不完整")
-        }
-        let testnet = config.settings.testnet
-        guard let parsedTarget = BTCAddress.parse(target, testnet: testnet),
-              let parsedSource = BTCAddress.parse(rt.resolved.address, testnet: testnet) else {
-            throw engineError("BTC 地址无效或与当前网络（\(testnet ? "测试网" : "主网")）不匹配")
-        }
-
-        let allUtxos = try await btcApi.utxos(address: rt.resolved.address)
-        guard !allUtxos.isEmpty else { throw engineError("没有可用的 UTXO") }
-
-        var rate = max(1, config.settings.feeRateSatPerVByte)
-        if let fees = try? await btcApi.recommendedFees() {
-            let apiRate = max(fees.halfHour, fees.minimum)
-            if apiRate > 0 { rate = apiRate }
-        }
-        let factor = max(1.0, config.settings.feeSafetyFactor)
-
-        let inputVsize: Int
-        let outputVsize: Int
-        let overhead: Int
-        switch btcType {
-        case .p2wpkh:     inputVsize = 68;  outputVsize = 31; overhead = 11
-        case .p2shP2wpkh: inputVsize = 91;  outputVsize = 31; overhead = 11
-        case .p2pkh:      inputVsize = (rt.resolved.btcCompressed ? 148 : 180); outputVsize = 34; overhead = 10
-        }
-
-        let perInputFee = UInt64((Double(inputVsize) * Double(rate) * factor).rounded(.up))
-        let utxos = allUtxos.filter { $0.valueSats > perInputFee }
-        guard !utxos.isEmpty else {
-            throw engineError("所有 UTXO 面额均低于其输入手续费（约 \(perInputFee) sat）")
-        }
-
-        var total: U256 = .zero
-        for u in utxos { total = total.adding(U256(u.valueSats)) }
-
-        let feeForOutputs: (Int) -> U256 = { outCount in
-            let vsize = utxos.count * inputVsize + outCount * outputVsize + overhead
-            let feeSats = Int((Double(vsize) * Double(rate) * factor).rounded(.up)) + 1
-            return U256(UInt64(feeSats))
-        }
-
-        let sendU256: U256
-        var outputs: [TxOut] = []
-
-        switch amountMode {
-        case .all:
-            let fee1 = feeForOutputs(1)
-            guard total > fee1 else {
-                throw engineError("余额不足以支付手续费（约需 \(fee1.w[3]) sat）")
-            }
-            sendU256 = total.subtracting(fee1)
-            guard sendU256 >= U256(546), sendU256.w[0] == 0, sendU256.w[1] == 0, sendU256.w[2] == 0 else {
-                throw engineError("扣除手续费后余额低于粉尘下限 (546 sat)")
-            }
-            outputs = [TxOut(valueSats: sendU256.w[3], scriptPubKey: scriptForAddress(parsedTarget))]
-        case .exact(let requested):
-            guard requested >= U256(546), requested.w[0] == 0, requested.w[1] == 0, requested.w[2] == 0 else {
-                throw engineError("BTC 转账金额不能低于粉尘下限 (546 sat)")
-            }
-            let fee1 = feeForOutputs(1)
-            let (needed1, ov1) = requested.addingWithCarry(fee1)
-            guard !ov1, total >= needed1 else {
-                throw engineError("余额不足以支付转账金额与手续费（约需 \(needed1.decimalString) sat）")
-            }
-            sendU256 = requested
-            outputs = [TxOut(valueSats: requested.w[3], scriptPubKey: scriptForAddress(parsedTarget))]
-
-            let fee2 = feeForOutputs(2)
-            let (needed2, ov2) = requested.addingWithCarry(fee2)
-            if !ov2 && total >= needed2 {
-                let change = total.subtracting(needed2)
-                if change >= U256(546) && change.w[0] == 0 && change.w[1] == 0 && change.w[2] == 0 {
-                    outputs.append(TxOut(valueSats: change.w[3], scriptPubKey: scriptForAddress(parsedSource)))
-                }
-            }
-        }
-
-        var tx = Transaction()
-        tx.version = 1
-        tx.inputs = utxos.map {
-            TxIn(prevTxidRaw: $0.txidRaw, prevVout: $0.vout, scriptSig: [], sequence: 0xfffffffd, witness: [])
-        }
-        tx.outputs = outputs
-        tx.lockTime = 0
-
-        guard let signed = BitcoinTx.signInputs(tx: tx, privateKey: priv, publicKey: pub,
-                                                 utxos: utxos, addressType: btcType,
-                                                 compressed: rt.resolved.btcCompressed) else {
-            throw engineError("BTC 交易签名失败")
-        }
-        let sentText = String(format: "%.8g %@", u256ToDouble(sendU256, decimals: 8), asset.symbol)
-        if dryRun {
-            return TransferOutcome(txid: "dry-run", dryRun: true, sentAmountText: sentText, recipient: target)
-        }
-        let txid = try await btcApi.broadcast(rawHex: Hex.encode(signed.serialize()))
-        return TransferOutcome(txid: txid, dryRun: false, sentAmountText: sentText, recipient: target)
-    }
-
-    private func transferETH(
-        _ rt: WalletRuntime,
-        asset: TransferAsset,
-        target: String,
-        amountMode: TransferAmountMode,
-        dryRun: Bool
-    ) async throws -> TransferOutcome {
-        guard let addr = rt.resolved.ethAddress, let priv = rt.resolved.privateKey else {
-            throw engineError("钱包密钥不完整")
-        }
-        guard let targetAddr = ETHAddress.parse(target) else {
-            throw engineError("目标 ETH 地址无效")
-        }
-        let isToken = !asset.isNative
-        let gas = try await ethApi.gasParams()
-        let nonce = try await ethApi.nonce(address: addr)
-        let chainId = UInt64(truncatingIfNeeded: try await ethApi.chainId())
-        let ethBalance = try await ethApi.balance(address: addr)
-
-        var to = targetAddr
-        var data: [UInt8] = []
-        var value: U256 = .zero
-        let sendAmount: U256
-
-        if isToken {
-            guard let contract = ETHAddress.parse(asset.contract) else {
-                throw engineError("ERC20 合约地址无效")
-            }
-            let liveTokenRaw = try await ethApi.erc20Balance(contract: contract, owner: addr)
-            guard !liveTokenRaw.isZero else { throw engineError("\(asset.symbol) 余额为 0") }
-            switch amountMode {
-            case .all:
-                sendAmount = liveTokenRaw
-            case .exact(let req):
-                guard req <= liveTokenRaw else { throw engineError("\(asset.symbol) 余额不足") }
-                sendAmount = req
-            }
-            let callData = ERC20.transferData(to: targetAddr, amount: sendAmount)
-            let gasLimit: UInt64
-            if let estimate = try? await ethApi.estimateGas(from: addr, to: contract, value: .zero, data: callData),
-               estimate > 0 {
-                let (padded, overflow) = estimate.addingReportingOverflow(estimate / 5)
-                gasLimit = overflow ? estimate : padded
-            } else {
-                gasLimit = 100_000
-            }
-            let gasCost = U256(gasLimit).multipliedFull(U256(gas.maxFeePerGas)).1
-            guard ethBalance >= gasCost else {
-                throw engineError("ETH 余额不足支付 gas（约需 \(String(format: "%.6g", u256ToDouble(gasCost, decimals: 18))) ETH）")
-            }
-            to = contract
-            data = callData
-            value = .zero
-
-            let tx = EthereumTx(
-                chainId: chainId, nonce: nonce,
-                maxPriorityFeePerGas: gas.maxPriorityFeePerGas,
-                maxFeePerGas: gas.maxFeePerGas,
-                gasLimit: gasLimit,
-                to: to, value: value, data: data
-            )
-            guard let rawTx = tx.signedRaw(privateKey: priv) else {
-                throw engineError("ERC20 交易签名失败")
-            }
-            let sentText = String(format: "%.8g %@", u256ToDouble(sendAmount, decimals: asset.decimals), asset.symbol)
-            if dryRun {
-                return TransferOutcome(txid: "dry-run", dryRun: true, sentAmountText: sentText, recipient: target)
-            }
-            let txid = try await ethApi.sendRaw(rawHex: "0x" + Hex.encode(rawTx))
-            return TransferOutcome(txid: txid, dryRun: false, sentAmountText: sentText, recipient: target)
-        } else {
-            let gasLimit: UInt64 = 21_000
-            let gasCost = U256(gasLimit).multipliedFull(U256(gas.maxFeePerGas)).1
-            switch amountMode {
-            case .all:
-                guard ethBalance > gasCost else {
-                    throw engineError("ETH 余额不足以支付 gas（约需 \(String(format: "%.6g", u256ToDouble(gasCost, decimals: 18))) ETH）")
-                }
-                sendAmount = ethBalance.subtracting(gasCost)
-            case .exact(let req):
-                let (needed, overflow) = req.addingWithCarry(gasCost)
-                guard !overflow, ethBalance >= needed else {
-                    throw engineError("ETH 余额不足以支付转账金额 + gas（约需 \(String(format: "%.6g", u256ToDouble(gasCost, decimals: 18))) ETH）")
-                }
-                sendAmount = req
-            }
-            guard !sendAmount.isZero else { throw engineError("扣除 gas 后余额过小") }
-            value = sendAmount
-
-            let tx = EthereumTx(
-                chainId: chainId, nonce: nonce,
-                maxPriorityFeePerGas: gas.maxPriorityFeePerGas,
-                maxFeePerGas: gas.maxFeePerGas,
-                gasLimit: gasLimit,
-                to: to, value: value, data: data
-            )
-            guard let rawTx = tx.signedRaw(privateKey: priv) else {
-                throw engineError("ETH 交易签名失败")
-            }
-            let sentText = String(format: "%.8g %@", u256ToDouble(sendAmount, decimals: 18), asset.symbol)
-            if dryRun {
-                return TransferOutcome(txid: "dry-run", dryRun: true, sentAmountText: sentText, recipient: target)
-            }
-            let txid = try await ethApi.sendRaw(rawHex: "0x" + Hex.encode(rawTx))
-            return TransferOutcome(txid: txid, dryRun: false, sentAmountText: sentText, recipient: target)
-        }
-    }
-
-    private func transferTRON(
-        _ rt: WalletRuntime,
-        asset: TransferAsset,
-        target: String,
-        amountMode: TransferAmountMode,
-        dryRun: Bool
-    ) async throws -> TransferOutcome {
-        guard let priv = rt.resolved.privateKey, let ownerRaw = rt.resolved.tronRaw else {
-            throw engineError("钱包密钥不完整")
-        }
-        guard let parsedTarget = TRONAddress.parse(target),
-              let canonicalTarget = TRONAddress.toBase58Check(parsedTarget) else {
-            throw engineError("目标 TRON 地址无效")
-        }
-        let isToken = !asset.isNative
-        let liveRaw: U256
-        var contract21: [UInt8]?
-        if isToken {
-            guard let c = TRONAddress.parse(asset.contract) else {
-                throw engineError("TRC20 合约地址无效")
-            }
-            contract21 = c
-            liveRaw = try await tronApi.trc20Balance(contract21: c, ownerTvm20: Array(ownerRaw[1...]))
-        } else {
-            liveRaw = U256(try await tronApi.trxBalance(address: rt.resolved.address))
-        }
-        guard !liveRaw.isZero else { throw engineError("\(asset.symbol) 余额为 0") }
-
-        let sendAmount: U256
-        switch amountMode {
-        case .all:
-            sendAmount = liveRaw
-        case .exact(let req):
-            guard req <= liveRaw else { throw engineError("\(asset.symbol) 余额不足") }
-            sendAmount = req
-        }
-        guard !sendAmount.isZero else { throw engineError("转账金额必须大于 0") }
-
-        let ref = try await tronApi.latestBlockRef()
-        let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
-        let expirationMs = nowMs + 60_000
-        let feeLimit: UInt64 = isToken ? UInt64(max(0, config.settings.tronFeeLimitSun)) : 0
-
-        if isToken && feeLimit == 0 {
-            eventLog.log("warn", "[\(rt.displayName)] TRC20 fee_limit 为 0；若未质押/租用能量将因 OUT_OF_ENERGY 失败")
-        }
-
-        let contract: TronTx.Contract
-        if isToken, let c = contract21 {
-            let data = TronTx.trc20TransferData(toTvm20: Array(parsedTarget[1...]), amount: sendAmount)
-            contract = .trc20Transfer(owner: ownerRaw, contract: c, data: data)
-        } else {
-            guard sendAmount.w[0] == 0, sendAmount.w[1] == 0, sendAmount.w[2] == 0 else {
-                throw engineError("TRX 余额数值过大")
-            }
-            contract = .trxTransfer(owner: ownerRaw, to: parsedTarget, amountSun: sendAmount.w[3])
-        }
-
-        let rawData = TronTx.rawData(contract: contract, ref: ref, expirationMs: expirationMs,
-                                     timestampMs: nowMs, feeLimitSun: feeLimit)
-        let txid = TronTx.txid(rawData: rawData)
-        guard let signature = TronTx.sign(txidDigest: txid, priv: priv) else {
-            throw engineError("TRON 交易签名失败")
-        }
-
-        let sentText = String(format: "%.8g %@", u256ToDouble(sendAmount, decimals: asset.decimals), asset.symbol)
-        if dryRun {
-            return TransferOutcome(txid: Hex.encode(txid), dryRun: true, sentAmountText: sentText, recipient: canonicalTarget)
-        }
-        let body = TronTx.broadcastJSON(contract: contract, ref: ref, expirationMs: expirationMs,
-                                        timestampMs: nowMs, feeLimitSun: feeLimit,
-                                        txidHex: Hex.encode(txid), rawDataHex: Hex.encode(rawData),
-                                        signatureHex: Hex.encode(signature))
-        let broadcastTxid = try await tronApi.broadcast(body: body)
-        return TransferOutcome(txid: broadcastTxid, dryRun: false, sentAmountText: sentText, recipient: canonicalTarget)
     }
 
     private func performSweep(walletID: String, manual: Bool) async {
@@ -1512,304 +1304,59 @@ final class MonitorEngine {
     // MARK: - BTC sweep
 
     private func sweepBTC(_ rt: WalletRuntime, target: String, dryRun: Bool) async throws -> String {
-        guard let btcType = rt.resolved.btcType,
-              let priv = rt.resolved.privateKey,
-              let pub = rt.resolved.publicKey else {
-            throw engineError("钱包密钥不完整")
-        }
-        let testnet = config.settings.testnet
-        guard let parsedTarget = BTCAddress.parse(target, testnet: testnet) else {
-            throw engineError("目标地址无效或与当前网络（\(testnet ? "测试网" : "主网")）不匹配")
-        }
-
-        let allUtxos = try await btcApi.utxos(address: rt.resolved.address)
-        guard !allUtxos.isEmpty else { throw engineError("没有可归集的 UTXO") }
-
-        // Fee rate (recommended API, fallback to configured rate; always >= 1 sat/vB).
-        var rate = max(1, config.settings.feeRateSatPerVByte)
-        if let fees = try? await btcApi.recommendedFees() {
-            let apiRate = max(fees.halfHour, fees.minimum)
-            if apiRate > 0 {
-                rate = apiRate
-            }
-        }
-        let factor = max(1.0, config.settings.feeSafetyFactor)
-
-        // Size estimates in vbytes.
-        let inputVsize: Int
-        let outputVsize: Int
-        let overhead: Int
-        switch btcType {
-        case .p2wpkh:      inputVsize = 68;  outputVsize = 31; overhead = 11
-        case .p2shP2wpkh:  inputVsize = 91;  outputVsize = 31; overhead = 11
-        case .p2pkh:       inputVsize = (rt.resolved.btcCompressed ? 148 : 180); outputVsize = 34; overhead = 10
-        }
-
-        // Skip uneconomical dust UTXOs whose value cannot cover their own input fee.
-        let perInputFee = UInt64((Double(inputVsize) * Double(rate) * factor).rounded(.up))
-        let utxos = allUtxos.filter { $0.valueSats > perInputFee }
-        guard !utxos.isEmpty else {
-            throw engineError("所有 UTXO 面额均低于其自身输入手续费（约 \(perInputFee) sat），跳过归集")
-        }
-        if utxos.count < allUtxos.count {
-            eventLog.log("info", "[\(rt.displayName)] 已跳过 \(allUtxos.count - utxos.count) 个粉尘 UTXO")
-        }
-
-        var total: U256 = .zero
-        for u in utxos { total = total.adding(U256(u.valueSats)) }
-
-        let vsize = utxos.count * inputVsize + outputVsize + overhead
-        let feeSats = Int((Double(vsize) * Double(rate) * factor).rounded(.up)) + 1
-        let feeU256 = U256(UInt64(feeSats))
-        guard total >= feeU256 else {
-            throw engineError("余额不足以支付手续费（约需 \(feeSats) sat）")
-        }
-
-        let thresholdSats = try requiredThresholdRaw(rt.config.threshold, decimals: 8)
-        let afterFee = total.subtracting(feeU256)
-        var send: U256?
-        switch rt.config.sweepMode {
-        case .all:
-            send = afterFee
-        case .excess:
-            let (d, borrow) = afterFee.subtractingWithBorrow(thresholdSats)
-            send = borrow ? nil : d
-        }
-        guard let sendU256 = send, !sendU256.isZero, sendU256 >= U256(546),
-              sendU256.w[0] == 0, sendU256.w[1] == 0, sendU256.w[2] == 0 else {
-            throw engineError("扣除手续费/保留额后余额过小，跳过归集")
-        }
-
-        var tx = Transaction()
-        tx.version = 1
-        // BIP-125 opt-in RBF sequence (0xfffffffd) so stuck sweeps can be fee-bumped.
-        tx.inputs = utxos.map {
-            TxIn(prevTxidRaw: $0.txidRaw, prevVout: $0.vout, scriptSig: [], sequence: 0xfffffffd, witness: [])
-        }
-        tx.outputs = [TxOut(valueSats: sendU256.w[3], scriptPubKey: scriptForAddress(parsedTarget))]
-        tx.lockTime = 0
-
-        guard let signed = BitcoinTx.signInputs(tx: tx, privateKey: priv, publicKey: pub,
-                                                 utxos: utxos, addressType: btcType,
-                                                 compressed: rt.resolved.btcCompressed) else {
-            throw engineError("交易签名失败")
-        }
-        let rawHex = Hex.encode(signed.serialize())
-
-        if dryRun {
-            eventLog.log("sweep", "[dry-run] BTC 归集 [\(rt.displayName)]: \(sendU256.w[3]) sat → \(target)")
-            return "dry-run"
-        }
-        return try await btcApi.broadcast(rawHex: rawHex)
+        let isExcess = (rt.config.sweepMode == .excess)
+        let reserve = isExcess ? (try requiredThresholdRaw(rt.config.threshold, decimals: 8)) : .zero
+        return try await TxService.sendBTC(
+            rt: rt, target: target, symbol: rt.resolved.symbol,
+            plan: TxService.BTCPlan(mode: .all, reserveThresholdSats: reserve, isExcessSweep: isExcess),
+            settings: config.settings, btcApi: btcApi, dryRun: dryRun,
+            logTag: "归集", eventLog: eventLog
+        ).txid
     }
-
-    private func scriptForAddress(_ parsed: BTCAddress.Parsed) -> [UInt8] {
-        switch parsed.type {
-        case .p2pkh: return BitcoinScript.p2pkh(hash160: parsed.hash160)
-        case .p2wpkh: return BitcoinScript.p2wpkh(hash160: parsed.hash160)
-        case .p2shP2wpkh: return BitcoinScript.p2sh(scriptHash: parsed.hash160)
-        }
-    }
-
-    // MARK: - ETH / ERC20 sweep
 
     private func sweepETH(_ rt: WalletRuntime, target: String, dryRun: Bool) async throws -> String {
-        guard let addr = rt.resolved.ethAddress, let priv = rt.resolved.privateKey else {
-            throw engineError("钱包密钥不完整")
-        }
-        guard let targetAddr = ETHAddress.parse(target) else {
-            throw engineError("目标地址无效")
-        }
-        let isToken = rt.config.chain == .erc20
+        let isToken = (rt.config.chain == .erc20)
         let decimals = isToken ? (rt.config.token?.decimals ?? 18) : 18
-
-        let gas = try await ethApi.gasParams()
-        let nonce = try await ethApi.nonce(address: addr)
-        let chainId = UInt64(truncatingIfNeeded: try await ethApi.chainId())
-        let ethBalance = try await ethApi.balance(address: addr)
-
-        let thresholdRaw = try requiredThresholdRaw(rt.config.threshold, decimals: decimals)
-
-        // Always fetch live balance right before building the transaction.
-        let liveRaw: U256
-        var tokenContract: [UInt8]?
-        if isToken {
-            guard let token = rt.config.token, let contract = ETHAddress.parse(token.contract) else {
-                throw engineError("ERC20 合约配置无效")
+        let reserve: U256? = (rt.config.sweepMode == .excess)
+            ? (try requiredThresholdRaw(rt.config.threshold, decimals: decimals))
+            : nil
+        let contract = isToken ? (rt.config.token?.contract ?? "") : ""
+        let walletID = rt.configID
+        return try await TxService.sendETH(
+            rt: rt, isToken: isToken, contractAddress: contract,
+            symbol: rt.resolved.symbol, decimals: decimals, target: target,
+            amountMode: .all, excessReserveRaw: reserve,
+            ethApi: ethApi, dryRun: dryRun, logTag: "归集", eventLog: eventLog,
+            onLiveBalance: { [weak self] liveRaw in
+                guard let self, var latest = self.runtimesByID[walletID] else { return }
+                latest.balanceRaw = liveRaw
+                latest.balanceDisplay = liveRaw.toDouble(decimals: decimals)
+                self.runtimesByID[walletID] = latest
             }
-            tokenContract = contract
-            liveRaw = try await ethApi.erc20Balance(contract: contract, owner: addr)
-        } else {
-            liveRaw = ethBalance
-        }
-        if var latest = runtimesByID[rt.configID] {
-            latest.balanceRaw = liveRaw
-            latest.balanceDisplay = u256ToDouble(liveRaw, decimals: decimals)
-            runtimesByID[rt.configID] = latest
-        }
-
-        // Compute transfer amount for ERC20 before gas estimation so estimateGas matches real calldata.
-        var erc20Amount: U256 = .zero
-        if isToken {
-            guard !liveRaw.isZero else { throw engineError("余额为零") }
-            switch rt.config.sweepMode {
-            case .all:
-                erc20Amount = liveRaw
-            case .excess:
-                guard liveRaw > thresholdRaw else { throw engineError("余额低于保留阈值") }
-                let (d, borrow) = liveRaw.subtractingWithBorrow(thresholdRaw)
-                guard !borrow, !d.isZero else { throw engineError("可归集数量为零") }
-                erc20Amount = d
-            }
-        }
-
-        // Gas limit: native transfer is always 21000; ERC-20 estimate already includes base 21000 gas.
-        var gasLimit: UInt64 = 21_000
-        if isToken, let contract = tokenContract {
-            if let estimate = try? await ethApi.estimateGas(from: addr, to: contract, value: .zero,
-                                                             data: ERC20.transferData(to: targetAddr, amount: erc20Amount)),
-               estimate > 0 {
-                let (padded, overflow) = estimate.addingReportingOverflow(estimate / 5)
-                gasLimit = overflow ? estimate : padded
-            } else {
-                gasLimit = 100_000
-            }
-        }
-        let gasCost = U256(gasLimit).multipliedFull(U256(gas.maxFeePerGas)).1
-
-        var to = targetAddr
-        var data: [UInt8] = []
-        var value: U256 = .zero
-
-        if isToken, let contract = tokenContract {
-            guard ethBalance >= gasCost else {
-                throw engineError("ETH 余额不足支付 gas（约需 \(u256ToDouble(gasCost, decimals: 18)) ETH）")
-            }
-            to = contract
-            data = ERC20.transferData(to: targetAddr, amount: erc20Amount)
-            value = .zero
-        } else {
-            // Native: the sent amount must leave enough for gas.
-            guard liveRaw > gasCost else { throw engineError("ETH 余额不足以支付 gas") }
-            let amount: U256
-            switch rt.config.sweepMode {
-            case .all:
-                amount = liveRaw.subtracting(gasCost)
-            case .excess:
-                let (thresholdPlusGas, overflow) = thresholdRaw.addingWithCarry(gasCost)
-                guard !overflow, liveRaw > thresholdPlusGas else { throw engineError("余额低于保留阈值+gas") }
-                let (d1, borrow1) = liveRaw.subtractingWithBorrow(thresholdRaw)
-                guard !borrow1 else { throw engineError("金额计算错误") }
-                amount = d1.subtracting(gasCost)
-            }
-            guard !amount.isZero else { throw engineError("扣除 gas 后余额过小") }
-            value = amount
-        }
-
-        let tx = EthereumTx(
-            chainId: chainId, nonce: nonce,
-            maxPriorityFeePerGas: gas.maxPriorityFeePerGas,
-            maxFeePerGas: gas.maxFeePerGas,
-            gasLimit: gasLimit,
-            to: to, value: value, data: data
-        )
-        guard let rawTx = tx.signedRaw(privateKey: priv) else {
-            throw engineError("交易签名失败")
-        }
-
-        if dryRun {
-            let logAmount = isToken ? erc20Amount : value
-            eventLog.log("sweep", "[dry-run] \(isToken ? "ERC20" : "ETH") 归集 [\(rt.displayName)]: \(u256ToDouble(logAmount, decimals: decimals)) \(rt.resolved.symbol) → \(target)")
-            return "dry-run"
-        }
-        return try await ethApi.sendRaw(rawHex: "0x" + Hex.encode(rawTx))
+        ).txid
     }
 
-    // MARK: - TRON / TRC20 sweep
-
     private func sweepTRON(_ rt: WalletRuntime, target: String, dryRun: Bool) async throws -> String {
-        guard let priv = rt.resolved.privateKey, let ownerRaw = rt.resolved.tronRaw else {
-            throw engineError("钱包密钥不完整")
-        }
-        guard let parsedTarget = TRONAddress.parse(target) else {
-            throw engineError("目标地址无效")
-        }
-        let isToken = rt.config.chain == .trc20
+        let isToken = (rt.config.chain == .trc20)
         let decimals = isToken ? (rt.config.token?.decimals ?? 6) : 6
-
-        // Always fetch live balance right before building the transaction.
-        let liveRaw: U256
-        var contract21: [UInt8]?
-        if isToken {
-            guard let token = rt.config.token, let c = TRONAddress.parse(token.contract) else {
-                throw engineError("TRC20 合约配置无效")
+        let reserve: U256? = (rt.config.sweepMode == .excess)
+            ? (try requiredThresholdRaw(rt.config.threshold, decimals: decimals))
+            : nil
+        let contract = isToken ? (rt.config.token?.contract ?? "") : ""
+        let walletID = rt.configID
+        return try await TxService.sendTRON(
+            rt: rt, isToken: isToken, contractAddress: contract,
+            symbol: rt.resolved.symbol, decimals: decimals, target: target,
+            amountMode: .all, excessReserveRaw: reserve,
+            settings: config.settings, tronApi: tronApi, dryRun: dryRun,
+            logTag: "归集", eventLog: eventLog,
+            onLiveBalance: { [weak self] liveRaw in
+                guard let self, var latest = self.runtimesByID[walletID] else { return }
+                latest.balanceRaw = liveRaw
+                latest.balanceDisplay = liveRaw.toDouble(decimals: decimals)
+                self.runtimesByID[walletID] = latest
             }
-            contract21 = c
-            liveRaw = try await tronApi.trc20Balance(contract21: c, ownerTvm20: Array(ownerRaw[1...]))
-        } else {
-            let sun = try await tronApi.trxBalance(address: rt.resolved.address)
-            liveRaw = U256(sun)
-        }
-        if var latest = runtimesByID[rt.configID] {
-            latest.balanceRaw = liveRaw
-            latest.balanceDisplay = u256ToDouble(liveRaw, decimals: decimals)
-            runtimesByID[rt.configID] = latest
-        }
-
-        guard !liveRaw.isZero else { throw engineError("余额为零") }
-        let thresholdRaw = try requiredThresholdRaw(rt.config.threshold, decimals: decimals)
-
-        let amtU256: U256
-        switch rt.config.sweepMode {
-        case .all:
-            amtU256 = liveRaw
-        case .excess:
-            guard liveRaw > thresholdRaw else { throw engineError("余额低于保留阈值") }
-            let (d, borrow) = liveRaw.subtractingWithBorrow(thresholdRaw)
-            guard !borrow, !d.isZero else { throw engineError("可归集数量为零") }
-            amtU256 = d
-        }
-        guard !amtU256.isZero else { throw engineError("可归集数量为零") }
-
-        let ref = try await tronApi.latestBlockRef()
-        let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
-        let expirationMs = nowMs + 60_000
-        let configuredFeeLimit = UInt64(max(0, config.settings.tronFeeLimitSun))
-        let feeLimit: UInt64 = isToken ? configuredFeeLimit : 0
-
-        if isToken && feeLimit == 0 {
-            eventLog.log("warn", "[\(rt.displayName)] TRC20 fee_limit 为 0；若账户未质押/租用能量将因 OUT_OF_ENERGY 失败")
-        }
-
-        let contract: TronTx.Contract
-        if isToken, let c = contract21 {
-            let targetTvm = Array(parsedTarget[1...])
-            let data = TronTx.trc20TransferData(toTvm20: targetTvm, amount: amtU256)
-            contract = .trc20Transfer(owner: ownerRaw, contract: c, data: data)
-        } else {
-            guard amtU256.w[0] == 0, amtU256.w[1] == 0, amtU256.w[2] == 0 else {
-                throw engineError("TRX 余额数值过大")
-            }
-            contract = .trxTransfer(owner: ownerRaw, to: parsedTarget, amountSun: amtU256.w[3])
-        }
-
-        let rawData = TronTx.rawData(contract: contract, ref: ref, expirationMs: expirationMs,
-                                     timestampMs: nowMs, feeLimitSun: feeLimit)
-        let txid = TronTx.txid(rawData: rawData)
-        guard let signature = TronTx.sign(txidDigest: txid, priv: priv) else {
-            throw engineError("交易签名失败")
-        }
-
-        if dryRun {
-            let amountText = String(format: "%.6f", u256ToDouble(amtU256, decimals: decimals))
-            eventLog.log("sweep", "[dry-run] TRON 归集 [\(rt.displayName)]: \(amountText) \(rt.resolved.symbol) → \(target) (txid \(String(Hex.encode(txid).prefix(12)))…)")
-            return "dry-run"
-        }
-        let body = TronTx.broadcastJSON(contract: contract, ref: ref, expirationMs: expirationMs,
-                                        timestampMs: nowMs, feeLimitSun: feeLimit,
-                                        txidHex: Hex.encode(txid), rawDataHex: Hex.encode(rawData),
-                                        signatureHex: Hex.encode(signature))
-        return try await tronApi.broadcast(body: body)
+        ).txid
     }
 
     // MARK: - Total value trigger
@@ -1817,13 +1364,14 @@ final class MonitorEngine {
     private func checkTotalValueTrigger() {
         guard let trigger = config.settings.totalValueTriggerCNY, trigger > 0 else { return }
         let total = totalCNY
+        let sym = config.settings.fiatCurrency.symbol
         if total >= trigger {
             if !totalTriggerNotified {
                 totalTriggerNotified = true
-                eventLog.log("info", String(format: "组合总价值 ¥%.2f 达到提醒线 ¥%.2f", total, trigger))
+                eventLog.log("info", String(format: "组合总价值 %@%.2f 达到提醒线 %@%.2f", sym, total, sym, trigger))
                 if config.settings.notifyEnabled {
                     Notifier.shared.notify(title: "CryptoSweep 总值提醒",
-                                           body: String(format: "监测组合总价值 ¥%.2f 已达 ¥%.2f", total, trigger))
+                                           body: String(format: "监测组合总价值 %@%.2f 已达 %@%.2f", sym, total, sym, trigger))
                 }
             }
         } else {

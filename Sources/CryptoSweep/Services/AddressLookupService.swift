@@ -235,37 +235,58 @@ enum AddressLookupService {
                         TokenCatalog.Entry(symbol: TokenConfig.usdc.symbol, contract: TokenConfig.usdc.contract, decimals: TokenConfig.usdc.decimals, priceId: TokenConfig.usdc.priceId),
                     ]
                 note = chainId == 1
-                    ? "Blockscout 暂不可用，当前已通过 RPC 查询 ETH 及常见代币（\(fallbackTokens.map(\.symbol).joined(separator: " / "))）"
+                    ? "Blockscout 暂不可用，当前已通过 RPC Multicall3 查询 ETH 及常见代币（\(fallbackTokens.map(\.symbol).joined(separator: " / "))）"
                     : "当前 RPC Chain ID=\(chainId)，仅查询 ETH / USDT / USDC"
-                let probed: [TokenHolding] = await withTaskGroup(of: TokenHolding?.self) { group in
-                    for entry in fallbackTokens {
-                        group.addTask {
-                            guard let cBytes = ETHAddress.parse(entry.contract),
-                                  let raw = try? await ethApi.erc20Balance(contract: cBytes, owner: bytes20),
-                                  !raw.isZero else {
-                                return nil
-                            }
-                            let key = entry.contract.lowercased()
-                            return TokenHolding(
-                                id: key,
-                                contract: key,
-                                symbol: entry.symbol,
-                                decimals: entry.decimals,
-                                balanceRaw: raw,
-                                balanceDisplay: raw.toDouble(decimals: entry.decimals),
-                                priceId: entry.priceId,
-                                usdPrice: nil,
-                                isKnown: true
-                            )
-                        }
-                    }
-                    var found: [TokenHolding] = []
-                    for await h in group {
-                        if let h { found.append(h) }
-                    }
-                    return found
+                let contractPairs: [(TokenCatalog.Entry, [UInt8])] = fallbackTokens.compactMap { entry in
+                    guard let cBytes = ETHAddress.parse(entry.contract) else { return nil }
+                    return (entry, cBytes)
                 }
-                holdings += probed
+                if let batch = try? await ethApi.multicall3ERC20Balances(contracts: contractPairs.map(\.1), owner: bytes20),
+                   batch.count == contractPairs.count {
+                    for (pair, maybeRaw) in zip(contractPairs, batch) {
+                        guard let raw = maybeRaw, !raw.isZero else { continue }
+                        let entry = pair.0
+                        holdings.append(TokenHolding(
+                            id: entry.contract.lowercased(),
+                            contract: entry.contract,
+                            symbol: entry.symbol,
+                            decimals: entry.decimals,
+                            balanceRaw: raw,
+                            balanceDisplay: raw.toDouble(decimals: entry.decimals),
+                            priceId: entry.priceId,
+                            usdPrice: nil,
+                            isKnown: true
+                        ))
+                    }
+                } else {
+                    let probed: [TokenHolding] = await withTaskGroup(of: TokenHolding?.self) { group in
+                        for (entry, cBytes) in contractPairs {
+                            group.addTask {
+                                guard let raw = try? await ethApi.erc20Balance(contract: cBytes, owner: bytes20),
+                                      !raw.isZero else {
+                                    return nil
+                                }
+                                return TokenHolding(
+                                    id: entry.contract.lowercased(),
+                                    contract: entry.contract,
+                                    symbol: entry.symbol,
+                                    decimals: entry.decimals,
+                                    balanceRaw: raw,
+                                    balanceDisplay: raw.toDouble(decimals: entry.decimals),
+                                    priceId: entry.priceId,
+                                    usdPrice: nil,
+                                    isKnown: true
+                                )
+                            }
+                        }
+                        var found: [TokenHolding] = []
+                        for await h in group {
+                            if let h { found.append(h) }
+                        }
+                        return found
+                    }
+                    holdings += probed
+                }
             }
 
             let priced = await applyPrices(to: holdings, priceService: ps)

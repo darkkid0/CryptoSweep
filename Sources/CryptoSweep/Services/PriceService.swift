@@ -4,6 +4,7 @@ import Foundation
 final class PriceService {
     struct Quote {
         let cny: Double
+        let usd: Double?
         let fetchedAt: Date
     }
 
@@ -46,9 +47,9 @@ final class PriceService {
         }
     }
 
-    /// Returns CNY prices for the requested ids, using cache when fresh.
-    /// On fetch failure, stale cached values are returned when available.
-    func pricesCNY(ids: [String]) async -> [String: Double] {
+    /// Returns prices in the requested fiat currency (`CNY` or `USD`), caching both currencies
+    /// from a single CoinGecko request so switching fiat currency in Settings is instant.
+    func prices(ids: [String], fiat: FiatCurrency) async -> [String: Double] {
         let uniqueIDs = Array(Set(ids.filter { !$0.isEmpty })).sorted()
         guard !uniqueIDs.isEmpty else { return [:] }
 
@@ -60,7 +61,11 @@ final class PriceService {
             var miss: [String] = []
             for id in uniqueIDs {
                 if let quote = cache[id], now.timeIntervalSince(quote.fetchedAt) < ttl {
-                    res[id] = quote.cny
+                    if let val = (fiat == .usd ? quote.usd : quote.cny) {
+                        res[id] = val
+                    } else {
+                        miss.append(id)
+                    }
                 } else {
                     miss.append(id)
                 }
@@ -74,8 +79,8 @@ final class PriceService {
             if inCooldown {
                 lock.withLock {
                     for id in missing {
-                        if let quote = cache[id] {
-                            result[id] = quote.cny
+                        if let quote = cache[id], let val = (fiat == .usd ? quote.usd : quote.cny) {
+                            result[id] = val
                         }
                     }
                 }
@@ -84,18 +89,20 @@ final class PriceService {
             if let fetched = try? await fetch(ids: missing, providers: activeProviders) {
                 lock.withLock {
                     lastFailureAt = nil
-                    for (id, price) in fetched {
-                        cache[id] = Quote(cny: price, fetchedAt: now)
-                        result[id] = price
+                    for (id, pair) in fetched {
+                        let quote = Quote(cny: pair.cny, usd: pair.usd, fetchedAt: now)
+                        cache[id] = quote
+                        if let val = (fiat == .usd ? quote.usd : quote.cny) {
+                            result[id] = val
+                        }
                     }
                 }
             } else {
-                // Record failure cooldown and fall back to stale cache for the missing ids.
                 lock.withLock {
                     lastFailureAt = Date()
                     for id in missing {
-                        if let quote = cache[id] {
-                            result[id] = quote.cny
+                        if let quote = cache[id], let val = (fiat == .usd ? quote.usd : quote.cny) {
+                            result[id] = val
                         }
                     }
                 }
@@ -104,13 +111,19 @@ final class PriceService {
         return result
     }
 
-    private func fetch(ids: [String], providers: ProviderConfig) async throws -> [String: Double] {
+    /// Returns CNY prices for the requested ids, using cache when fresh.
+    /// On fetch failure, stale cached values are returned when available.
+    func pricesCNY(ids: [String]) async -> [String: Double] {
+        await prices(ids: ids, fiat: .cny)
+    }
+
+    private func fetch(ids: [String], providers: ProviderConfig) async throws -> [String: (cny: Double, usd: Double?)] {
         let trimmedBase = providers.priceApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveBase = trimmedBase.isEmpty ? "https://api.coingecko.com/api/v3" : trimmedBase
         var components = URLComponents(string: effectiveBase.appending("/simple/price"))
         components?.queryItems = [
             URLQueryItem(name: "ids", value: ids.joined(separator: ",")),
-            URLQueryItem(name: "vs_currencies", value: "cny"),
+            URLQueryItem(name: "vs_currencies", value: "cny,usd"),
         ]
         guard let url = components?.url else {
             throw NSError(domain: "PriceService", code: -1, userInfo: [NSLocalizedDescriptionKey: "价格 API URL 无效"])
@@ -127,10 +140,14 @@ final class PriceService {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
             throw NSError(domain: "PriceService", code: -1, userInfo: [NSLocalizedDescriptionKey: "价格响应解析失败"])
         }
-        var out: [String: Double] = [:]
+        var out: [String: (cny: Double, usd: Double?)] = [:]
         for (id, value) in json {
-            if let cny = value["cny"] as? NSNumber {
-                out[id] = cny.doubleValue
+            let cny = (value["cny"] as? NSNumber)?.doubleValue
+            let usd = (value["usd"] as? NSNumber)?.doubleValue
+            if let cny {
+                out[id] = (cny: cny, usd: usd)
+            } else if let usd {
+                out[id] = (cny: usd * 7.2, usd: usd)
             }
         }
         return out
