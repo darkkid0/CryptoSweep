@@ -24,6 +24,24 @@ enum TxService {
         }
     }
 
+    static func safeUInt64Ceil(_ value: Double) -> UInt64 {
+        guard value.isFinite, value > 0 else { return 0 }
+        let rounded = value.rounded(.up)
+        let cap = Double(UInt64.max - 1)
+        if rounded >= cap { return UInt64.max - 1 }
+        return UInt64(rounded)
+    }
+
+    static func safeFeeSats(vsize: Int, rate: Int, factor: Double, addOne: Bool = true) -> UInt64 {
+        let safeVsize = max(0, vsize)
+        let safeRate = max(0, rate)
+        let safeFactor = factor.isFinite ? max(1.0, factor) : 1.0
+        let base = safeUInt64Ceil(Double(safeVsize) * Double(safeRate) * safeFactor)
+        guard addOne else { return base }
+        let (sum, ov) = base.addingReportingOverflow(1)
+        return ov ? UInt64.max : sum
+    }
+
     static func btcVsizeConstants(for type: BTCAddressType, compressed: Bool) -> (input: Int, output: Int, overhead: Int) {
         switch type {
         case .p2wpkh:     return (68, 31, 11)
@@ -56,7 +74,7 @@ enum TxService {
             }
             let factor = max(1.0, settings.feeSafetyFactor)
             let dims = btcVsizeConstants(for: btcType, compressed: rt.resolved.btcCompressed)
-            let perInputFee = UInt64((Double(dims.input) * Double(rate) * factor).rounded(.up))
+            let perInputFee = safeFeeSats(vsize: dims.input, rate: rate, factor: factor, addOne: false)
             let usable = allUtxos.filter { $0.valueSats > perInputFee }
             let inCount = max(1, usable.count)
             let outCount: Int = {
@@ -64,18 +82,21 @@ enum TxService {
                 return 2
             }()
             let vsize = inCount * dims.input + outCount * dims.output + dims.overhead
-            let feeSats = Int((Double(vsize) * Double(rate) * factor).rounded(.up)) + 1
+            let feeSats = safeFeeSats(vsize: vsize, rate: rate, factor: factor, addOne: true)
             let feeBTC = Double(feeSats) / 1e8
             let feeFiat = nativePriceFiat.map { feeBTC * $0 }
-            let totalSats = usable.reduce(UInt64(0)) { $0 &+ $1.valueSats }
+            let totalSats = usable.reduce(UInt64(0)) { acc, u in
+                let (sum, overflow) = acc.addingReportingOverflow(u.valueSats)
+                return overflow ? UInt64.max : sum
+            }
             var netText: String?
-            if case .all = amountMode, totalSats > UInt64(feeSats) {
-                netText = String(format: "%.8g BTC", Double(totalSats - UInt64(feeSats)) / 1e8)
+            if case .all = amountMode, totalSats > feeSats {
+                netText = String(format: "%.8g BTC", Double(totalSats - feeSats) / 1e8)
             } else if case .exact(let raw) = amountMode {
                 netText = String(format: "%.8g BTC", raw.toDouble(decimals: 8))
             }
             return TransferFeeEstimate(
-                feeText: String(format: "≈ %d sat (%.8g BTC)", feeSats, feeBTC),
+                feeText: String(format: "≈ %llu sat (%.8g BTC)", feeSats, feeBTC),
                 feeFiat: feeFiat,
                 netReceiveText: netText,
                 detailNote: "费率约 \(rate) sat/vB（安全系数 \(String(format: "%.2g", factor))×）· 共 \(usable.count) 个可用 UTXO",
@@ -205,7 +226,7 @@ enum TxService {
         }
         let factor = max(1.0, settings.feeSafetyFactor)
         let dims = btcVsizeConstants(for: btcType, compressed: rt.resolved.btcCompressed)
-        let perInputFee = UInt64((Double(dims.input) * Double(rate) * factor).rounded(.up))
+        let perInputFee = safeFeeSats(vsize: dims.input, rate: rate, factor: factor, addOne: false)
         let utxos = allUtxos.filter { $0.valueSats > perInputFee }
         guard !utxos.isEmpty else {
             throw txError("所有 UTXO 面额均低于其自身输入手续费（约 \(perInputFee) sat）")
@@ -219,8 +240,7 @@ enum TxService {
 
         let feeForOutputs: (Int) -> U256 = { outCount in
             let vsize = utxos.count * dims.input + outCount * dims.output + dims.overhead
-            let feeSats = Int((Double(vsize) * Double(rate) * factor).rounded(.up)) + 1
-            return U256(UInt64(feeSats))
+            return U256(safeFeeSats(vsize: vsize, rate: rate, factor: factor, addOne: true))
         }
 
         let sendU256: U256

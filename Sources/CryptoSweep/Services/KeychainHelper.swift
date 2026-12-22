@@ -63,11 +63,13 @@ enum KeychainHelper {
         }
     }
 
-    static func saveWalletSecrets(_ wallet: WalletConfig) {
-        store(wallet.mnemonic, walletID: wallet.id, field: "mnemonic")
-        store(wallet.mnemonicPassphrase, walletID: wallet.id, field: "mnemonicPassphrase")
-        store(wallet.xprv, walletID: wallet.id, field: "xprv")
-        store(wallet.privateKey, walletID: wallet.id, field: "privateKey")
+    @discardableResult
+    static func saveWalletSecrets(_ wallet: WalletConfig) -> Bool {
+        let ok1 = store(wallet.mnemonic, walletID: wallet.id, field: "mnemonic")
+        let ok2 = store(wallet.mnemonicPassphrase, walletID: wallet.id, field: "mnemonicPassphrase")
+        let ok3 = store(wallet.xprv, walletID: wallet.id, field: "xprv")
+        let ok4 = store(wallet.privateKey, walletID: wallet.id, field: "privateKey")
+        return ok1 && ok2 && ok3 && ok4
     }
 
     static func hydrate(_ wallet: WalletConfig) -> WalletConfig {

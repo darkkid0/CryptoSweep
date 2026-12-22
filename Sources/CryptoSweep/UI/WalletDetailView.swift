@@ -25,8 +25,11 @@ struct WalletDetailView: View {
     @State private var transferError: String?
     @State private var transferOutcome: TransferOutcome?
     @State private var feeEstimate: TransferFeeEstimate?
+    @State private var feeEstimateAssetID: String?
+    @State private var feeEstimateWasSendAll = false
     @State private var isEstimatingFee = false
     @State private var estimateTask: Task<Void, Never>?
+    @State private var recipientEstimateDebounce: Task<Void, Never>?
     @State private var savedContactNotice: String?
 
     private var runtime: WalletRuntime? {
@@ -34,6 +37,7 @@ struct WalletDetailView: View {
     }
 
     private var fiat: FiatCurrency { model.fiatCurrency }
+    private var displayFiat: FiatCurrency { liveSnapshot?.fiat ?? fiat }
 
     private struct DisplayHolding: Identifiable {
         let id: String
@@ -78,6 +82,7 @@ struct WalletDetailView: View {
         .onDisappear {
             queryTask?.cancel()
             estimateTask?.cancel()
+            recipientEstimateDebounce?.cancel()
         }
     }
 
@@ -223,7 +228,7 @@ struct WalletDetailView: View {
 
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("地址总估值（已识别币种 · \(fiat.rawValue)）")
+                            Text("地址总估值（已识别币种 · \(displayFiat.rawValue)）")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundColor(.secondary)
                             Text(unpriced.isEmpty
@@ -233,7 +238,7 @@ struct WalletDetailView: View {
                                 .foregroundColor(.secondary.opacity(0.85))
                         }
                         Spacer()
-                        Text(isTestnet ? "测试网（无真实市值）" : Format.fiat(totalFiat, currency: fiat))
+                        Text(isTestnet ? "测试网（无真实市值）" : Format.fiat(totalFiat, currency: displayFiat))
                             .font(.system(size: isTestnet ? 14 : 26, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(isTestnet ? .secondary : .primary)
@@ -458,7 +463,7 @@ struct WalletDetailView: View {
                     }
                     HStack(spacing: 6) {
                         if let price = item.priceCNY {
-                            Text(String(format: "单价 %@%.4g", fiat.symbol, price))
+                            Text(String(format: "单价 %@%.4g", displayFiat.symbol, price))
                                 .font(.system(size: 10.5, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(.secondary)
@@ -480,7 +485,7 @@ struct WalletDetailView: View {
                         .monospacedDigit()
                         .foregroundColor(.primary)
                     if let val = item.valueCNY {
-                        Text("≈ " + Format.fiat(val, currency: fiat))
+                        Text("≈ " + Format.fiat(val, currency: displayFiat))
                             .font(.system(size: 11.5, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(.secondary)
@@ -597,6 +602,20 @@ struct WalletDetailView: View {
         )
         let contacts = model.config.addressBook.filter { $0.chain == baseChain }
         let amountCheck = parseTransferAmount(for: liveAsset)
+        let estimateMatches = (feeEstimateAssetID == liveAsset.id && feeEstimateWasSendAll == sendAll)
+        let displayedFeeEstimate = (feeEstimateAssetID == liveAsset.id) ? feeEstimate : nil
+        let displayedNetReceiveText: String? = {
+            if sendAll {
+                if liveAsset.isNative && (baseChain == .btc || baseChain == .eth) {
+                    return estimateMatches ? displayedFeeEstimate?.netReceiveText : nil
+                }
+                return liveAsset.balanceText
+            }
+            if case .exact(let raw) = amountCheck.mode {
+                return String(format: "%.8g %@", raw.toDouble(decimals: liveAsset.decimals), liveAsset.symbol)
+            }
+            return nil
+        }()
         let canSubmit = transferOutcome == nil
             && !isSending
             && eligibility.isAvailable
@@ -611,6 +630,7 @@ struct WalletDetailView: View {
         ) {
             Button {
                 estimateTask?.cancel()
+                recipientEstimateDebounce?.cancel()
                 activeTransferAsset = nil
                 transferError = nil
                 transferOutcome = nil
@@ -680,8 +700,11 @@ struct WalletDetailView: View {
                                 let isPicked = h.asset.id == liveAsset.id
                                 Button {
                                     activeTransferAsset = h.asset
+                                    recipientEstimateDebounce?.cancel()
                                     transferError = nil
                                     amountInput = ""
+                                    feeEstimate = nil
+                                    feeEstimateAssetID = nil
                                     refreshFeeEstimate(rt: rt, asset: h.asset)
                                 } label: {
                                     HStack(spacing: 9) {
@@ -752,7 +775,13 @@ struct WalletDetailView: View {
                             Spacer()
                             if recipientValidation.isValid && !recipientValidation.isSelfTransfer {
                                 let trimmed = recipientInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !model.config.addressBook.contains(where: { $0.chain == baseChain && $0.address.lowercased() == trimmed.lowercased() }) {
+                                let isDuplicate = model.config.addressBook.contains { entry in
+                                    guard entry.chain == baseChain else { return false }
+                                    return baseChain == .eth
+                                        ? entry.address.lowercased() == trimmed.lowercased()
+                                        : entry.address == trimmed
+                                }
+                                if !isDuplicate {
                                     Button {
                                         let entry = AddressBookEntry(label: Format.shortAddress(trimmed), chain: baseChain, address: trimmed)
                                         model.saveContact(entry)
@@ -807,8 +836,26 @@ struct WalletDetailView: View {
                                 TextField(recipientPlaceholder(for: baseChain), text: $recipientInput)
                                     .font(.system(size: 12, design: .monospaced))
                                     .textFieldStyle(.plain)
-                                    .onChange(of: recipientInput) { _ in
+                                    .onChange(of: recipientInput) { newValue in
                                         savedContactNotice = nil
+                                        recipientEstimateDebounce?.cancel()
+                                        if baseChain == .eth && !liveAsset.isNative {
+                                            let check = MonitorEngine.validateRecipient(
+                                                newValue,
+                                                baseChain: baseChain,
+                                                sourceAddress: rt.resolved.address,
+                                                testnet: model.config.settings.testnet
+                                            )
+                                            if check.isValid {
+                                                recipientEstimateDebounce = Task {
+                                                    try? await Task.sleep(nanoseconds: 500_000_000)
+                                                    guard !Task.isCancelled else { return }
+                                                    await MainActor.run {
+                                                        refreshFeeEstimate(rt: rt, asset: liveAsset)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 if !recipientInput.isEmpty {
                                     Button {
@@ -948,7 +995,7 @@ struct WalletDetailView: View {
                                 }
                                 Spacer()
                                 if let estFiat = amountCheck.estimatedFiat {
-                                    Text("≈ " + Format.fiat(estFiat, currency: fiat))
+                                    Text("≈ " + Format.fiat(estFiat, currency: displayFiat))
                                         .font(.system(size: 11, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
@@ -988,20 +1035,20 @@ struct WalletDetailView: View {
                             }
                         }
 
-                        if let est = feeEstimate {
+                        if let est = displayedFeeEstimate {
                             HStack {
                                 Text(est.feeText)
                                     .font(.system(size: 11.5, weight: .medium, design: .rounded))
                                     .monospacedDigit()
                                 Spacer()
                                 if let feeFiat = est.feeFiat {
-                                    Text("≈ " + Format.fiat(feeFiat, currency: fiat))
+                                    Text("≈ " + Format.fiat(feeFiat, currency: displayFiat))
                                         .font(.system(size: 11, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
                                 }
                             }
-                            if let net = est.netReceiveText {
+                            if let net = displayedNetReceiveText {
                                 Text("预计实到：\(net)")
                                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
                                     .monospacedDigit()
@@ -1058,6 +1105,7 @@ struct WalletDetailView: View {
             } else {
                 Button("返回详情") {
                     estimateTask?.cancel()
+                    recipientEstimateDebounce?.cancel()
                     activeTransferAsset = nil
                     transferError = nil
                 }
@@ -1104,10 +1152,10 @@ struct WalletDetailView: View {
             let amountText = sendAll
                 ? "全部可用余额（\(liveAsset.balanceText)\(liveAsset.isNative && (baseChain == .btc || baseChain == .eth) ? "，扣除手续费" : "")）"
                 : "\(amountInput.trimmingCharacters(in: .whitespacesAndNewlines)) \(liveAsset.symbol)"
-            let feeLine = feeEstimate.map {
-                "\n预估费用：\($0.feeText)" + ($0.feeFiat.map { " (≈ \(Format.fiat($0, currency: fiat)))" } ?? "")
+            let feeLine = displayedFeeEstimate.map {
+                "\n预估费用：\($0.feeText)" + ($0.feeFiat.map { " (≈ \(Format.fiat($0, currency: displayFiat)))" } ?? "")
             } ?? ""
-            let netLine = feeEstimate?.netReceiveText.map { "\n预计实到：\($0)" } ?? ""
+            let netLine = displayedNetReceiveText.map { "\n预计实到：\($0)" } ?? ""
             let warn = model.config.settings.sweepDryRun
                 ? "当前为 dry-run 模式，不会真正广播。"
                 : "交易一旦广播不可撤回，请核对目标地址。"
@@ -1116,6 +1164,7 @@ struct WalletDetailView: View {
     }
 
     private func openTransfer(rt: WalletRuntime, asset: TransferAsset) {
+        recipientEstimateDebounce?.cancel()
         activeTransferAsset = asset
         recipientInput = ""
         sendAll = false
@@ -1124,12 +1173,15 @@ struct WalletDetailView: View {
         transferOutcome = nil
         savedContactNotice = nil
         feeEstimate = nil
+        feeEstimateAssetID = nil
+        feeEstimateWasSendAll = false
         refreshFeeEstimate(rt: rt, asset: asset)
     }
 
     private func refreshFeeEstimate(rt: WalletRuntime, asset: TransferAsset) {
         estimateTask?.cancel()
-        let mode = parseTransferAmount(for: asset).mode ?? (sendAll ? .all : .exact(asset.balanceRaw))
+        let requestedSendAll = sendAll
+        let mode = parseTransferAmount(for: asset).mode ?? (requestedSendAll ? .all : .exact(asset.balanceRaw))
         let to = recipientInput.trimmingCharacters(in: .whitespacesAndNewlines)
         isEstimatingFee = true
         estimateTask = Task {
@@ -1142,6 +1194,8 @@ struct WalletDetailView: View {
             guard !Task.isCancelled else { return }
             isEstimatingFee = false
             feeEstimate = est
+            feeEstimateAssetID = asset.id
+            feeEstimateWasSendAll = requestedSendAll
             if let r = est?.tronResource {
                 tronResource = r
             }
@@ -1392,12 +1446,14 @@ struct WalletDetailView: View {
         isRequerying = true
         let providers = model.config.providers
         let priceService = model.engine.priceService
+        let activeFiat = model.fiatCurrency
         queryTask = Task {
             do {
                 let res = try await AddressLookupService.lookup(
                     rawAddress: address,
                     providers: providers,
-                    priceService: priceService
+                    priceService: priceService,
+                    fiat: activeFiat
                 )
                 guard !Task.isCancelled else { return }
                 isRequerying = false

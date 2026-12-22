@@ -9,9 +9,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popover: NSPopover!
     private var model: AppModel!
     private var globalClickMonitor: Any?
+    private var wakeObserver: NSObjectProtocol?
 
     deinit {
         removeGlobalClickMonitor()
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -38,24 +42,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if let id = sweepWalletID {
                     await model.engine.manualSweep(walletID: id)
                 }
+                let fiat = model.fiatCurrency
                 for rt in model.runtimes {
                     var line = "\(rt.displayName): \(rt.balanceText)"
                     if let v = rt.valueCNY {
-                        line += String(format: " ≈ ¥%.2f", v)
+                        line += " ≈ " + Format.fiat(v, currency: fiat)
                     }
                     if let err = rt.lastError {
                         line += " [错误: \(err)]"
                     }
                     print(line)
                     for h in rt.extraHoldings {
-                        let hv = h.valueCNY.map { String(format: " ≈ ¥%.2f", $0) } ?? " (暂无报价)"
+                        let hv = h.valueCNY.map { " ≈ " + Format.fiat($0, currency: fiat) } ?? " (暂无报价)"
                         print("  + \(h.balanceText)\(hv)")
                     }
                     if rt.unpricedTokenCount > 0 {
                         print("  （另含 \(rt.unpricedTokenCount) 个未识别/未定价代币）")
                     }
                 }
-                print(String(format: "总计 ≈ ¥%.2f", model.totalCNY))
+                print("总计 ≈ " + Format.fiat(model.totalCNY, currency: fiat))
                 NSApp.terminate(nil)
             }
             return
@@ -80,6 +85,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         model.start()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.model.engine.refreshAfterWake()
+            }
+        }
         updateStatusTitle()
     }
 

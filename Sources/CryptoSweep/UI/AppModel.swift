@@ -164,10 +164,15 @@ final class AppModel: ObservableObject {
 
     func deleteWallet(id: String) {
         var newConfig = config
+        let wasKeychain = config.settings.useKeychainForSecrets
         let name = newConfig.wallet(id: id)?.name ?? id
         newConfig.remove(id: id)
-        writeConfig(newConfig)
-        eventLog.log("info", "删除钱包「\(name)」")
+        if writeConfig(newConfig) {
+            if wasKeychain {
+                KeychainHelper.delete(walletID: id)
+            }
+            eventLog.log("info", "删除钱包「\(name)」")
+        }
     }
 
     func setWalletSweep(id: String, enabled: Bool) {
@@ -201,8 +206,9 @@ final class AppModel: ObservableObject {
     func updateSettings(_ settings: Settings) {
         var newConfig = config
         newConfig.settings = settings
-        writeConfig(newConfig)
-        applyLaunchAtLogin(settings.launchAtLogin)
+        if writeConfig(newConfig) {
+            applyLaunchAtLogin(settings.launchAtLogin)
+        }
     }
 
     func updateProviders(_ providers: ProviderConfig) {

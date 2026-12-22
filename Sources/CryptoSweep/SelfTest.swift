@@ -1346,5 +1346,41 @@ enum SelfTest {
         abCfg.wallets = [wA, wB]
         abCfg.moveWallet(fromID: "B", toID: "A")
         expect(abCfg.wallets.map(\.id) == ["B", "A"], "wallet reorder moves B before A")
+
+        // Regression tests for DNS/network retry, host error context, safe fee arithmetic & token casing.
+        expect(HTTP.isRetryableURLError(URLError(.cannotFindHost)), "retryable: cannotFindHost")
+        expect(HTTP.isRetryableURLError(URLError(.dnsLookupFailed)), "retryable: dnsLookupFailed")
+        expect(HTTP.isRetryableURLError(URLError(.timedOut)), "retryable: timedOut")
+        expect(HTTP.isRetryableURLError(URLError(.networkConnectionLost)), "retryable: networkConnectionLost")
+        expect(HTTP.isRetryableURLError(URLError(.cannotConnectToHost)), "retryable: cannotConnectToHost")
+        expect(!HTTP.isRetryableURLError(URLError(.badURL)), "non-retryable: badURL")
+        expect(!HTTP.isRetryableURLError(URLError(.cancelled)), "non-retryable: cancelled")
+        let hostErr = HTTP.formatNetworkError(URLError(.cannotFindHost), url: URL(string: "https://api.trongrid.io/v1/accounts/x")!)
+        expect(hostErr.localizedDescription.hasPrefix("[api.trongrid.io] "), "formatNetworkError prefixes host")
+
+        expect(TxService.safeUInt64Ceil(Double.nan) == 0, "safeUInt64Ceil handles NaN")
+        expect(TxService.safeUInt64Ceil(-5.0) == 0, "safeUInt64Ceil handles negative")
+        expect(TxService.safeUInt64Ceil(Double.infinity) == 0, "safeUInt64Ceil handles infinity")
+        expect(TxService.safeUInt64Ceil(1e30) == UInt64.max - 1, "safeUInt64Ceil caps huge float")
+        expect(TxService.safeUInt64Ceil(10.1) == 11, "safeUInt64Ceil rounds up")
+        expect(TxService.safeFeeSats(vsize: 140, rate: 2, factor: 1.15, addOne: true) == 323, "safeFeeSats normal calculation")
+        expect(TxService.safeFeeSats(vsize: Int.max, rate: Int.max, factor: 1e10, addOne: true) == UInt64.max, "safeFeeSats caps extreme overflow")
+
+        expect(TokenCatalog.lookupTron(contract: TokenConfig.tronUsdt.contract.lowercased())?.contract == TokenConfig.tronUsdt.contract,
+               "TokenCatalog preserves canonical TRON contract case")
+        expect(AddressLookupResult(
+            address: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+            baseChain: .tron,
+            chainLabel: "TRON",
+            isTestnet: false,
+            isActivated: true,
+            fiat: .usd,
+            holdings: [],
+            unpricedItems: [],
+            totalCNY: 12.34,
+            priceWarning: nil,
+            note: nil,
+            queriedAt: Date()
+        ).fiat == .usd, "AddressLookupResult preserves queried fiat currency")
     }
 }

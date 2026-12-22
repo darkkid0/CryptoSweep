@@ -69,6 +69,36 @@ actor HostRateLimiter {
 enum HTTP {
     static let userAgent = "CryptoSweep/1.0"
     private static let retryableStatusCodes: Set<Int> = [429, 502, 503, 504]
+    private static let retryableURLErrorCodes: Set<URLError.Code> = [
+        .cannotFindHost,
+        .dnsLookupFailed,
+        .timedOut,
+        .networkConnectionLost,
+        .cannotConnectToHost,
+        .resourceUnavailable,
+    ]
+
+    static func isRetryableURLError(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError {
+            return retryableURLErrorCodes.contains(urlErr.code)
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain {
+            return retryableURLErrorCodes.contains(URLError.Code(rawValue: nsErr.code))
+        }
+        return false
+    }
+
+    static func formatNetworkError(_ error: Error, url: URL) -> NSError {
+        let host = url.host ?? url.absoluteString
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain || error is URLError {
+            let desc = error.localizedDescription
+            return NSError(domain: nsErr.domain, code: nsErr.code,
+                           userInfo: [NSLocalizedDescriptionKey: "[\(host)] \(desc)"])
+        }
+        return nsErr
+    }
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -97,11 +127,27 @@ enum HTTP {
 
     private static func execute(request: URLRequest, url: URL, headers: [String: String], maxRetries: Int) async throws -> Data {
         var attempt = 0
+        let host = url.host ?? url.absoluteString
         while true {
             try await HostRateLimiter.shared.acquire(url: url, headers: headers)
-            let (data, response) = try await session.data(for: request)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await session.data(for: request)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if attempt < maxRetries, isRetryableURLError(error) {
+                    let wait = min(1.2 * pow(2.0, Double(attempt)), 5.0)
+                    await HostRateLimiter.shared.backoff(url: url, wait: wait)
+                    attempt += 1
+                    try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    continue
+                }
+                throw formatNetworkError(error, url: url)
+            }
             guard let http = response as? HTTPURLResponse else {
-                throw NSError(domain: "HTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效响应"])
+                throw NSError(domain: "HTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "[\(host)] 无效响应"])
             }
             if (200..<300).contains(http.statusCode) {
                 return data
@@ -125,9 +171,9 @@ enum HTTP {
             let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
             let message: String
             if http.statusCode == 429 {
-                message = "HTTP 429: 请求过于频繁（已自动重试），请调大检查频率或配置 API Key"
+                message = "[\(host)] HTTP 429: 请求过于频繁（已自动重试），请调大检查频率或配置 API Key"
             } else {
-                message = "HTTP \(http.statusCode): \(snippet)"
+                message = "[\(host)] HTTP \(http.statusCode): \(snippet)"
             }
             throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
         }

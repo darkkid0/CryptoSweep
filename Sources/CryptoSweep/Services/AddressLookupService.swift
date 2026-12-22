@@ -15,9 +15,10 @@ struct AddressLookupResult: Equatable {
     let chainLabel: String
     let isTestnet: Bool
     let isActivated: Bool?
+    let fiat: FiatCurrency
     let holdings: [TokenHolding]
     let unpricedItems: [UnpricedTokenItem]
-    let totalCNY: Double
+    let totalCNY: Double // total in `fiat` currency
     let priceWarning: String?
     let note: String?
     let queriedAt: Date
@@ -95,11 +96,12 @@ enum AddressLookupService {
         NSError(domain: "AddressLookup", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    /// Queries all discovered balances and CNY values for any BTC / ETH / TRON address.
+    /// Queries all discovered balances and fiat values for any BTC / ETH / TRON address.
     static func lookup(
         rawAddress: String,
         providers: ProviderConfig,
-        priceService: PriceService? = nil
+        priceService: PriceService? = nil,
+        fiat: FiatCurrency = .cny
     ) async throws -> AddressLookupResult {
         let target: ParsedTarget
         switch parseAddress(rawAddress) {
@@ -137,18 +139,18 @@ enum AddressLookupService {
             )
             var priceWarning: String?
             if !isTestnet {
-                let prices = await ps.pricesCNY(ids: ["bitcoin"])
+                let prices = await ps.prices(ids: ["bitcoin"], fiat: fiat)
                 if let p = prices["bitcoin"] {
                     holding.priceCNY = p
                     holding.valueCNY = btcDisplay * p
                 } else {
-                    priceWarning = "暂时无法获取 BTC 人民币报价（可能触发价格接口限流）"
+                    priceWarning = "暂时无法获取 BTC \(fiat.rawValue) 报价（可能触发价格接口限流）"
                 }
             }
             let typeLabel = WalletAutoDetector.btcTypeLabel(btcType)
             let label = isTestnet ? "Bitcoin 测试网 · \(typeLabel)" : "Bitcoin · \(typeLabel)"
             let note = isTestnet
-                ? "测试网 BTC 无真实市值（未折算 RMB）"
+                ? "测试网 BTC 无真实市值"
                 : (utxos.isEmpty ? "当前地址暂无 UTXO" : "共 \(utxos.count) 个 UTXO")
             return AddressLookupResult(
                 address: address,
@@ -156,6 +158,7 @@ enum AddressLookupService {
                 chainLabel: label,
                 isTestnet: isTestnet,
                 isActivated: nil,
+                fiat: fiat,
                 holdings: [holding],
                 unpricedItems: [],
                 totalCNY: holding.valueCNY ?? 0,
@@ -289,13 +292,14 @@ enum AddressLookupService {
                 }
             }
 
-            let priced = await applyPrices(to: holdings, priceService: ps)
+            let priced = await applyPrices(to: holdings, priceService: ps, fiat: fiat)
             return AddressLookupResult(
                 address: checksum,
                 baseChain: .eth,
                 chainLabel: chainId == 1 ? "Ethereum" : "EVM (Chain \(chainId))",
                 isTestnet: false,
                 isActivated: nil,
+                fiat: fiat,
                 holdings: priced.holdings,
                 unpricedItems: unpricedItems,
                 totalCNY: priced.totalCNY,
@@ -326,7 +330,7 @@ enum AddressLookupService {
                 if let known = TokenCatalog.lookupTron(contract: item.contract) {
                     holdings.append(TokenHolding(
                         id: key,
-                        contract: key,
+                        contract: known.contract,
                         symbol: known.symbol,
                         decimals: known.decimals,
                         balanceRaw: item.raw,
@@ -345,7 +349,7 @@ enum AddressLookupService {
                 }
             }
 
-            let priced = await applyPrices(to: holdings, priceService: ps)
+            let priced = await applyPrices(to: holdings, priceService: ps, fiat: fiat)
             let note = overview.isActivated ? nil : "该波场地址尚未在链上激活"
             return AddressLookupResult(
                 address: base58,
@@ -353,6 +357,7 @@ enum AddressLookupService {
                 chainLabel: "TRON",
                 isTestnet: false,
                 isActivated: overview.isActivated,
+                fiat: fiat,
                 holdings: priced.holdings,
                 unpricedItems: unpricedItems,
                 totalCNY: priced.totalCNY,
@@ -365,21 +370,22 @@ enum AddressLookupService {
 
     private static func applyPrices(
         to rawHoldings: [TokenHolding],
-        priceService: PriceService
+        priceService: PriceService,
+        fiat: FiatCurrency
     ) async -> (holdings: [TokenHolding], totalCNY: Double, priceWarning: String?) {
         var ids: Set<String> = []
         var needsTetherFX = false
         for h in rawHoldings {
             if let pid = h.priceId, !pid.isEmpty {
                 ids.insert(pid)
-            } else if h.usdPrice != nil {
+            } else if h.usdPrice != nil && fiat == .cny {
                 needsTetherFX = true
             }
         }
         if needsTetherFX { ids.insert("tether") }
 
-        let prices = await priceService.pricesCNY(ids: Array(ids))
-        let tetherCNY = prices["tether"]
+        let prices = await priceService.prices(ids: Array(ids), fiat: fiat)
+        let tetherFiat = prices["tether"]
 
         var out = rawHoldings
         var missingQuotes = 0
@@ -388,16 +394,22 @@ enum AddressLookupService {
             if let pid = h.priceId, !pid.isEmpty, let p = prices[pid] {
                 out[i].priceCNY = p
                 out[i].valueCNY = h.balanceDisplay * p
-            } else if let usd = h.usdPrice, let fx = tetherCNY {
-                let cnyRate = usd * fx
-                out[i].priceCNY = cnyRate
-                out[i].valueCNY = h.balanceDisplay * cnyRate
+            } else if let usd = h.usdPrice {
+                if fiat == .usd {
+                    out[i].priceCNY = usd
+                    out[i].valueCNY = h.balanceDisplay * usd
+                } else if let fx = tetherFiat {
+                    let rate = usd * fx
+                    out[i].priceCNY = rate
+                    out[i].valueCNY = h.balanceDisplay * rate
+                } else if !h.balanceRaw.isZero {
+                    missingQuotes += 1
+                }
             } else if !h.balanceRaw.isZero {
                 missingQuotes += 1
             }
         }
 
-        // Keep native coin first, then sort tokens by CNY value descending (ties by symbol).
         out.sort { lhs, rhs in
             if (lhs.id == "native") != (rhs.id == "native") {
                 return lhs.id == "native"
@@ -410,7 +422,7 @@ enum AddressLookupService {
 
         let total = out.reduce(0.0) { $0 + ($1.valueCNY ?? 0) }
         let warning = missingQuotes > 0
-            ? "有 \(missingQuotes) 种代币暂时未获取到人民币报价（可能触发价格接口限流）"
+            ? "有 \(missingQuotes) 种代币暂时未获取到 \(fiat.rawValue) 报价（可能触发价格接口限流）"
             : nil
         return (out, total, warning)
     }

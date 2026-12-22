@@ -535,7 +535,13 @@ struct AppConfig: Codable, Equatable {
         var toWrite = self
         if settings.useKeychainForSecrets {
             for wallet in wallets {
-                KeychainHelper.saveWalletSecrets(wallet)
+                guard KeychainHelper.saveWalletSecrets(wallet) else {
+                    throw NSError(
+                        domain: "AppConfig",
+                        code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: "写入 macOS 钥匙串失败，已中止保存以避免丢失钱包私钥/助记词"]
+                    )
+                }
             }
             toWrite.wallets = wallets.map { KeychainHelper.stripped($0) }
         }
@@ -576,9 +582,6 @@ struct AppConfig: Codable, Equatable {
 
     mutating func remove(id: String) {
         wallets.removeAll { $0.id == id }
-        if settings.useKeychainForSecrets {
-            KeychainHelper.delete(walletID: id)
-        }
     }
 
     mutating func moveWallet(fromID: String, toID: String) {

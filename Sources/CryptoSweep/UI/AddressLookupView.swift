@@ -22,7 +22,7 @@ struct AddressLookupView: View {
                 icon: "magnifyingglass.circle.fill",
                 tint: .accentColor,
                 title: "查询地址余额",
-                subtitle: "查看 BTC / ETH / TRON 公开地址的全部持仓与人民币估值"
+                subtitle: "查看 BTC / ETH / TRON 公开地址的全部持仓与 \(model.fiatCurrency.rawValue) 估值"
             ) {
                 HStack(spacing: 4) {
                     PillTag(text: "BTC", color: ChainStyle.forChain(.btc).color)
@@ -129,7 +129,7 @@ struct AddressLookupView: View {
                 if isLoading {
                     VStack(spacing: 10) {
                         ProgressView().controlSize(.regular)
-                        Text("正在查询链上余额与人民币报价…")
+                        Text("正在查询链上余额与 \(model.fiatCurrency.rawValue) 报价…")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                     }
@@ -143,7 +143,7 @@ struct AddressLookupView: View {
                         VStack(spacing: 4) {
                             Text("输入或粘贴公开地址查看全部持仓")
                                 .font(.system(size: 13.5, weight: .semibold))
-                            Text("支持自动识别 BTC / ETH / TRON 链，并汇总已知代币的人民币总价值")
+                            Text("支持自动识别 BTC / ETH / TRON 链，并汇总已知代币的 \(model.fiatCurrency.rawValue) 总价值")
                                 .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
@@ -230,11 +230,11 @@ struct AddressLookupView: View {
                     Divider()
 
                     HStack(alignment: .firstTextBaseline) {
-                        Text("总市值（已知币种）")
+                        Text("总市值（已知币种 · \(res.fiat.rawValue)）")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text(res.isTestnet ? "测试网（无真实市值）" : Format.cny(res.totalCNY))
+                        Text(res.isTestnet ? "测试网（无真实市值）" : Format.fiat(res.totalCNY, currency: res.fiat))
                             .font(.system(size: res.isTestnet ? 14 : 24, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(res.isTestnet ? .secondary : .primary)
@@ -286,7 +286,7 @@ struct AddressLookupView: View {
                                     )
                                 }
                                 if let unitPrice = h.priceCNY {
-                                    Text(String(format: "单价 ¥%.4g", unitPrice))
+                                    Text(String(format: "单价 %@%.4g", res.fiat.symbol, unitPrice))
                                         .font(.system(size: 10.5, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
@@ -300,7 +300,7 @@ struct AddressLookupView: View {
                                     .font(.system(size: 12.5, weight: .medium, design: .rounded))
                                     .monospacedDigit()
                                 if let v = h.valueCNY {
-                                    Text("≈ " + Format.cny(v))
+                                    Text("≈ " + Format.fiat(v, currency: res.fiat))
                                         .font(.system(size: 11, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
@@ -332,7 +332,7 @@ struct AddressLookupView: View {
                 if !res.unpricedItems.isEmpty {
                     DisclosureGroup(isExpanded: $showUnpriced) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("谨防空投或仿盘假币，以下资产未纳入人民币总值。")
+                            Text("谨防空投或仿盘假币，以下资产未纳入总估值。")
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                                 .padding(.top, 4)
@@ -409,12 +409,14 @@ struct AddressLookupView: View {
 
         let providers = model.config.providers
         let priceService = model.engine.priceService
+        let activeFiat = model.fiatCurrency
         lookupTask = Task {
             do {
                 let res = try await AddressLookupService.lookup(
                     rawAddress: trimmed,
                     providers: providers,
-                    priceService: priceService
+                    priceService: priceService,
+                    fiat: activeFiat
                 )
                 guard !Task.isCancelled, myToken == lookupToken else { return }
                 isLoading = false

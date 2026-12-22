@@ -127,6 +127,7 @@ enum CLI {
             return MonitorEngine(config: frozenConfig, eventLog: log)
         }.runReadOnlySnapshot()
 
+        let sym = config.settings.fiatCurrency.symbol
         var failures = 0
         for rt in runtimes {
             if !rt.config.enabled {
@@ -138,11 +139,11 @@ enum CLI {
                 failures += 1
                 continue
             }
-            let unitText = rt.priceCNY.map { String(format: " (@¥%.4g/%@)", $0, rt.resolved.symbol) } ?? ""
-            let valueText = rt.valueCNY.map { String(format: " ≈ ¥%.2f", $0) } ?? " (暂无报价)"
+            let unitText = rt.priceCNY.map { String(format: " (@%@%.4g/%@)", sym, $0, rt.resolved.symbol) } ?? ""
+            let valueText = rt.valueCNY.map { String(format: " ≈ %@%.2f", sym, $0) } ?? " (暂无报价)"
             print("✓ \(rt.displayName): \(rt.balanceText)\(valueText)\(unitText)")
             for h in rt.extraHoldings {
-                let hv = h.valueCNY.map { String(format: " ≈ ¥%.2f", $0) } ?? " (暂无报价)"
+                let hv = h.valueCNY.map { String(format: " ≈ %@%.2f", sym, $0) } ?? " (暂无报价)"
                 print("  + \(h.balanceText)\(hv)")
             }
             if rt.unpricedTokenCount > 0 {
@@ -150,24 +151,26 @@ enum CLI {
             }
         }
         if totalCNY > 0 {
-            print(String(format: "\n总计 ≈ ¥%.2f", totalCNY))
+            print(String(format: "\n总计 ≈ %@%.2f", sym, totalCNY))
         }
         return failures == 0 ? 0 : 1
     }
 
-    /// `cryptosweep lookup <address>` — direct balance + CNY lookup for any public address.
+    /// `cryptosweep lookup <address>` — direct balance + fiat lookup for any public address.
     static func lookup(address: String) async -> Int32 {
         let config = AppConfig.loadOrCreate().sanitized()
+        let fiat = config.settings.fiatCurrency
         do {
-            let result = try await AddressLookupService.lookup(rawAddress: address, providers: config.providers)
+            let result = try await AddressLookupService.lookup(rawAddress: address, providers: config.providers, fiat: fiat)
+            let sym = result.fiat.symbol
             var header = "[\(result.chainLabel)] \(result.address)"
             if let activated = result.isActivated, !activated {
                 header += " (未激活)"
             }
             print(header)
             for h in result.holdings {
-                let unit = h.priceCNY.map { String(format: " @¥%.4g", $0) } ?? ""
-                let value = h.valueCNY.map { String(format: " ≈ ¥%.2f", $0) } ?? (result.isTestnet ? "" : " (暂无报价)")
+                let unit = h.priceCNY.map { String(format: " @%@%.4g", sym, $0) } ?? ""
+                let value = h.valueCNY.map { String(format: " ≈ %@%.2f", sym, $0) } ?? (result.isTestnet ? "" : " (暂无报价)")
                 print("  • \(h.balanceText)\(value)\(unit)")
             }
             if !result.unpricedItems.isEmpty {
@@ -184,7 +187,7 @@ enum CLI {
                 print("ℹ️ \(note)")
             }
             if !result.isTestnet {
-                print(String(format: "总市值 ≈ ¥%.2f", result.totalCNY))
+                print(String(format: "总市值 ≈ %@%.2f", sym, result.totalCNY))
             }
             return 0
         } catch {

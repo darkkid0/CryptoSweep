@@ -173,6 +173,11 @@ final class MonitorEngine {
     private var pendingTick = false
     private var sweepingIDs: Set<String> = []
     private var configRevision = 0
+    private var errorRecoveryAttempts = 0
+    private let maxErrorRecoveryAttempts = 3
+    private let errorRecoveryIntervalSeconds = 30
+    private var lastWakeRefreshAt: Date?
+    private let wakeRefreshCooldownSeconds: TimeInterval = 15
     /// Short-lived cross-tick TRON account overview cache so adding/editing a second wallet
     /// shortly after startup does not immediately re-query already fresh addresses.
     private var recentTronOverviews: [String: (overview: TronApi.AccountOverview, fetchedAt: Date)] = [:]
@@ -257,14 +262,17 @@ final class MonitorEngine {
 
     // MARK: - Lifecycle
 
+    private var hasTransientWalletError: Bool {
+        runtimesByID.values.contains { $0.config.enabled && $0.resolved.error == nil && $0.lastError != nil }
+    }
+
     func start() {
         guard loopTask == nil else { return }
         eventLog.log("info", "监测引擎启动（间隔 \(config.settings.clampedInterval)s，钱包 \(config.wallets.count) 个）")
-        loopTask = Task { [weak self] in
-            await self?.loop()
-        }
         Task { await Notifier.shared.requestIfNeeded(enabled: config.settings.notifyEnabled) }
-        Task { await tick() } // initial refresh
+        loopTask = Task { [weak self] in
+            await self?.loop(runImmediately: true)
+        }
     }
 
     func stop() {
@@ -273,12 +281,28 @@ final class MonitorEngine {
         eventLog.log("info", "监测引擎停止")
     }
 
-    private func loop() async {
+    private func loop(runImmediately: Bool) async {
+        if runImmediately && !Task.isCancelled {
+            await tick()
+            if !hasTransientWalletError {
+                errorRecoveryAttempts = 0
+            }
+        }
         while !Task.isCancelled {
-            let interval = UInt64(config.settings.clampedInterval) * 1_000_000_000
-            try? await Task.sleep(nanoseconds: interval)
+            let baseInterval = config.settings.clampedInterval
+            let sleepSeconds: Int
+            if hasTransientWalletError && errorRecoveryAttempts < maxErrorRecoveryAttempts {
+                sleepSeconds = min(errorRecoveryIntervalSeconds, baseInterval)
+                errorRecoveryAttempts += 1
+            } else {
+                sleepSeconds = baseInterval
+            }
+            try? await Task.sleep(nanoseconds: UInt64(sleepSeconds) * 1_000_000_000)
             if Task.isCancelled { break }
             await tick()
+            if !hasTransientWalletError {
+                errorRecoveryAttempts = 0
+            }
         }
     }
 
@@ -286,7 +310,27 @@ final class MonitorEngine {
         guard loopTask != nil else { return }
         loopTask?.cancel()
         loopTask = Task { [weak self] in
-            await self?.loop()
+            await self?.loop(runImmediately: false)
+        }
+    }
+
+    /// Trigger a delayed refresh after macOS wakes from sleep so stale balances/errors recover automatically.
+    func refreshAfterWake() {
+        let now = Date()
+        if let last = lastWakeRefreshAt, now.timeIntervalSince(last) < wakeRefreshCooldownSeconds {
+            return
+        }
+        lastWakeRefreshAt = now
+        errorRecoveryAttempts = 0
+        recentTronOverviews.removeAll()
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await self.tick()
+            if !self.hasTransientWalletError {
+                self.errorRecoveryAttempts = 0
+            }
+            self.restartLoop()
         }
     }
 
@@ -342,6 +386,18 @@ final class MonitorEngine {
         explorerApi = ExplorerApi(explorerApiKey: self.config.providers.explorerApiKey)
         tronApi = TronApi(base: self.config.providers.tronApiBase, apiKey: self.config.providers.tronApiKey)
         rebuildRuntimes()
+        if fiatChanged {
+            for id in runtimesByID.keys {
+                guard var rt = runtimesByID[id] else { continue }
+                rt.priceCNY = nil
+                rt.valueCNY = nil
+                for i in rt.extraHoldings.indices {
+                    rt.extraHoldings[i].priceCNY = nil
+                    rt.extraHoldings[i].valueCNY = nil
+                }
+                runtimesByID[id] = rt
+            }
+        }
         if intervalChanged {
             restartLoop()
         }
@@ -411,8 +467,13 @@ final class MonitorEngine {
 
     func refreshNow() async {
         // Explicit user refresh should not reuse short cross-tick TRON snapshots.
+        errorRecoveryAttempts = 0
         recentTronOverviews.removeAll()
         await tick()
+        if !hasTransientWalletError {
+            errorRecoveryAttempts = 0
+        }
+        restartLoop()
     }
 
     /// Runs a single balance + price discovery pass and returns the resulting runtimes and deduplicated total CNY.
@@ -465,6 +526,7 @@ final class MonitorEngine {
         }
 
         // Phase 1b: batch-fetch CoinGecko CNY quotes for primary assets + verified extra holdings.
+        let activeFiat = config.settings.fiatCurrency
         var priceIDs: Set<String> = []
         var needsTetherFX = false
         for id in snapshotIDs {
@@ -473,13 +535,13 @@ final class MonitorEngine {
             for holding in rt.extraHoldings {
                 if let pid = holding.priceId, !pid.isEmpty {
                     priceIDs.insert(pid)
-                } else if holding.usdPrice != nil {
+                } else if holding.usdPrice != nil && activeFiat == .cny {
                     needsTetherFX = true
                 }
             }
         }
         if needsTetherFX { priceIDs.insert("tether") }
-        let prices = await priceService.prices(ids: Array(priceIDs), fiat: config.settings.fiatCurrency)
+        let prices = await priceService.prices(ids: Array(priceIDs), fiat: activeFiat)
         let tetherCNY = prices["tether"]
 
         // Phase 1c: apply prices to primary assets (skipping errored wallets) and discovered extra holdings.
@@ -495,10 +557,15 @@ final class MonitorEngine {
                     if let pid = h.priceId, !pid.isEmpty, let p = prices[pid] {
                         rt.extraHoldings[i].priceCNY = p
                         rt.extraHoldings[i].valueCNY = h.balanceDisplay * p
-                    } else if let usd = h.usdPrice, let fx = tetherCNY {
-                        let cnyRate = usd * fx
-                        rt.extraHoldings[i].priceCNY = cnyRate
-                        rt.extraHoldings[i].valueCNY = h.balanceDisplay * cnyRate
+                    } else if let usd = h.usdPrice {
+                        if activeFiat == .usd {
+                            rt.extraHoldings[i].priceCNY = usd
+                            rt.extraHoldings[i].valueCNY = h.balanceDisplay * usd
+                        } else if let fx = tetherCNY {
+                            let cnyRate = usd * fx
+                            rt.extraHoldings[i].priceCNY = cnyRate
+                            rt.extraHoldings[i].valueCNY = h.balanceDisplay * cnyRate
+                        }
                     }
                 }
             }
@@ -1285,11 +1352,14 @@ final class MonitorEngine {
         newWallet.generatedBy = rt.config.id
         newWallet.generatedAt = Self.isoFormatter.string(from: Date())
         newWallet.enabled = true
+        let previousConfig = config
         config.upsert(newWallet)
         do {
             try config.save()
         } catch {
-            eventLog.log("error", "保存自动生成的钱包失败: \(error.localizedDescription)")
+            config = previousConfig
+            eventLog.log("error", "保存自动生成的冷钱包失败，已中止归集: \(error.localizedDescription)")
+            throw engineError("保存自动生成的冷钱包失败，已中止归集（防止资金转入未保存地址）: \(error.localizedDescription)")
         }
         rebuildRuntimes()
         onConfigChange?()

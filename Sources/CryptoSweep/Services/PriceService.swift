@@ -3,7 +3,7 @@ import Foundation
 /// Coin price service (CoinGecko-compatible) with caching and optional API key.
 final class PriceService {
     struct Quote {
-        let cny: Double
+        let cny: Double?
         let usd: Double?
         let fetchedAt: Date
     }
@@ -117,7 +117,7 @@ final class PriceService {
         await prices(ids: ids, fiat: .cny)
     }
 
-    private func fetch(ids: [String], providers: ProviderConfig) async throws -> [String: (cny: Double, usd: Double?)] {
+    private func fetch(ids: [String], providers: ProviderConfig) async throws -> [String: (cny: Double?, usd: Double?)] {
         let trimmedBase = providers.priceApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveBase = trimmedBase.isEmpty ? "https://api.coingecko.com/api/v3" : trimmedBase
         var components = URLComponents(string: effectiveBase.appending("/simple/price"))
@@ -140,14 +140,12 @@ final class PriceService {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
             throw NSError(domain: "PriceService", code: -1, userInfo: [NSLocalizedDescriptionKey: "价格响应解析失败"])
         }
-        var out: [String: (cny: Double, usd: Double?)] = [:]
+        var out: [String: (cny: Double?, usd: Double?)] = [:]
         for (id, value) in json {
             let cny = (value["cny"] as? NSNumber)?.doubleValue
             let usd = (value["usd"] as? NSNumber)?.doubleValue
-            if let cny {
+            if cny != nil || usd != nil {
                 out[id] = (cny: cny, usd: usd)
-            } else if let usd {
-                out[id] = (cny: usd * 7.2, usd: usd)
             }
         }
         return out
