@@ -360,12 +360,34 @@ struct AppConfig: Codable, Equatable {
 
     // MARK: Paths
 
-    static var appSupportDirectory: URL {
+    static var defaultConfigDirectory: URL {
+        let fm = FileManager.default
+        let base: URL
+        if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !xdg.isEmpty, xdg.hasPrefix("/") {
+            base = URL(fileURLWithPath: xdg, isDirectory: true)
+        } else {
+            base = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(".config", isDirectory: true)
+        }
+        let dir = base.appendingPathComponent("cryptosweep", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        chmod(dir.path, 0o700)
+        return dir
+    }
+
+    static var legacyAppSupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        let dir = base.appendingPathComponent("CryptoSweep", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        return base.appendingPathComponent("CryptoSweep", isDirectory: true)
+    }
+
+    private static var hasConfigOverride: Bool {
+        if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
+            return true
+        }
+        return false
     }
 
     static var configURL: URL {
@@ -373,13 +395,14 @@ struct AppConfig: Codable, Equatable {
         if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
             return URL(fileURLWithPath: override)
         }
-        return appSupportDirectory.appendingPathComponent("config.json")
+        return defaultConfigDirectory.appendingPathComponent("config.json")
     }
+
     static var eventsLogURL: URL {
         if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
             return URL(fileURLWithPath: override).deletingLastPathComponent().appendingPathComponent("events.log")
         }
-        return appSupportDirectory.appendingPathComponent("events.log")
+        return defaultConfigDirectory.appendingPathComponent("events.log")
     }
 
     // MARK: Persistence
@@ -418,8 +441,29 @@ struct AppConfig: Codable, Equatable {
         }
     }
 
+    /// Migrates legacy config/log from `~/Library/Application Support/CryptoSweep/` when the new
+    /// XDG path does not exist yet (copies safely with 0600 permissions without deleting the source).
+    private static func migrateLegacyFilesIfNeeded(to targetConfigURL: URL) {
+        guard !hasConfigOverride else { return }
+        let fm = FileManager.default
+        let legacyConfig = legacyAppSupportDirectory.appendingPathComponent("config.json")
+        if fm.fileExists(atPath: legacyConfig.path), !fm.fileExists(atPath: targetConfigURL.path),
+           let data = try? Data(contentsOf: legacyConfig) {
+            try? SecureFile.writeAtomic(data, to: targetConfigURL)
+        }
+        let legacyEvents = legacyAppSupportDirectory.appendingPathComponent("events.log")
+        let targetEvents = eventsLogURL
+        if fm.fileExists(atPath: legacyEvents.path), !fm.fileExists(atPath: targetEvents.path),
+           let logData = try? Data(contentsOf: legacyEvents) {
+            try? SecureFile.writeAtomic(logData, to: targetEvents)
+        }
+    }
+
     static func loadOrCreate() -> AppConfig {
         let url = configURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            migrateLegacyFilesIfNeeded(to: url)
+        }
         if !FileManager.default.fileExists(atPath: url.path) {
             lastLoadError = nil
             let config = AppConfig()

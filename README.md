@@ -106,11 +106,14 @@ open CryptoSweep.app
 
 ## 配置与默认频率限制
 
-配置文件默认位于（可通过环境变量 `CRYPTOSWEEP_CONFIG` 覆盖）：
+配置文件默认位于 XDG 规范目录（支持 `XDG_CONFIG_HOME` 与 `CRYPTOSWEEP_CONFIG` 环境变量覆盖）：
 
 ```text
-~/Library/Application Support/CryptoSweep/config.json
+~/.config/cryptosweep/config.json
+~/.config/cryptosweep/events.log
 ```
+
+> 若新路径下尚无配置且检测到旧版 `~/Library/Application Support/CryptoSweep/config.json`，启动时会自动以 `0600` 权限安全迁移复制（不会删除旧文件）。
 
 可参考仓库中的 [`config.example.json`](config.example.json)。
 
@@ -131,7 +134,7 @@ open CryptoSweep.app
 
 ## 安全说明
 
-- **本地明文存储**：按当前设计，助记词与私钥以明文 JSON 保存在本机 `config.json` 中，写入采用 `O_CREAT | O_EXCL` + `0600` 权限 + 原子替换；若已有配置损坏，不会覆盖原文件而是生成 `.corrupt-<时间戳>.bak` 备份。**仅建议用于小额测试或受信任的个人设备，请勿存放大额主资产。**
+- **本地明文存储**：按当前设计，助记词与私钥以明文 JSON 保存在本机 `~/.config/cryptosweep/config.json` 中（目录权限 `0700`，文件写入采用 `O_CREAT | O_EXCL` + `0600` 权限 + 原子替换）；**若使用 Git 管理 `~/.config` dotfiles，请务必将 `cryptosweep/` 加入 `.gitignore`。**若已有配置损坏，不会覆盖原文件而是生成 `.corrupt-<时间戳>.bak` 备份。**仅建议用于小额测试或受信任的个人设备，请勿存放大额主资产。**
 - **公开查询安全**：地址余额查询与多链自动识别仅向链上节点发送推导出的公开地址，不会上传私钥或助记词。
 - **不可逆风险**：区块链转账一旦广播不可撤回；首次测试归集或手动转账前建议先开启 `dry-run`。
 

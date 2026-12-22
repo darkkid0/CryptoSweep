@@ -2833,7 +2833,7 @@ struct SettingsView: View {
 
                     BannerCard(
                         style: .warning,
-                        message: "私钥/助记词以明文保存在本地配置文件（~/Library/Application Support/CryptoSweep/config.json，权限 0600），请妥善保管设备与备份。",
+                        message: "私钥/助记词以明文保存在本地配置文件（~/.config/cryptosweep/config.json，目录 0700 / 文件 0600），请勿同步到公开 dotfiles 仓库。",
                         selectable: false
                     )
                 }
