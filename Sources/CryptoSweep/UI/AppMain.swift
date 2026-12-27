@@ -79,7 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             image?.isTemplate = true
             button.image = image
             button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-            button.toolTip = "CryptoSweep — 点击打开钱包面板"
+            // Omit NSStatusBarButton.toolTip: AppKit's NSToolTipPanel frequently gets
+            // mispositioned or orphaned on variable-length menu bar items across macOS versions.
+            button.toolTip = nil
+            button.setAccessibilityLabel("CryptoSweep")
             button.action = #selector(statusItemClicked(_:))
             button.target = self
         }
@@ -150,17 +153,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             symbolName = "bitcoinsign.circle"
             statusHint = ""
         }
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "CryptoSweep")
+        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "CryptoSweep\(statusHint)")
         image?.isTemplate = true
         button.image = image
-        button.toolTip = "CryptoSweep\(statusHint) — 点击打开钱包面板"
+        button.toolTip = nil
+        button.setAccessibilityLabel("CryptoSweep\(statusHint)")
 
+        let newTitle: String
+        let newPosition: NSControl.ImagePosition
         if model.config.settings.showValueInMenuBar && model.totalCNY > 0 {
-            button.title = " " + Format.fiatCompact(model.totalCNY, currency: model.fiatCurrency)
-            button.imagePosition = .imageLeading
+            newTitle = " " + Format.fiatCompact(model.totalCNY, currency: model.fiatCurrency)
+            newPosition = .imageLeading
         } else {
-            button.title = ""
-            button.imagePosition = .imageOnly
+            newTitle = ""
+            newPosition = .imageOnly
+        }
+        if button.title != newTitle {
+            button.title = newTitle
+        }
+        if button.imagePosition != newPosition {
+            button.imagePosition = newPosition
         }
     }
 
