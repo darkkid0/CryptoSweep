@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var totalTriggerText: String
     @State private var chainIdInput: String
     @State private var validationError: String?
+    @State private var showAbout = false
 
     // Inline quick-add contact state
     @State private var newContactLabel = ""
@@ -345,6 +346,26 @@ struct SettingsView: View {
                         selectable: false
                     )
                 }
+
+                Section("关于") {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("CryptoSweep \(AppInfo.versionLabel)")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                PillTag(text: AppInfo.licenseShortName, color: .red)
+                            }
+                            Text("纯 Swift 零依赖 macOS 菜单栏加密钱包监控与安全转出工具")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Button("关于 CryptoSweep…") {
+                            showAbout = true
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
             .formStyle(.grouped)
 
@@ -373,6 +394,9 @@ struct SettingsView: View {
         }
         .frame(width: 560)
         .frame(minHeight: 560, maxHeight: 740)
+        .sheet(isPresented: $showAbout) {
+            AboutView()
+        }
     }
 
     private func addContact() {

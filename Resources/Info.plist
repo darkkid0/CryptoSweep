@@ -19,7 +19,7 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -27,7 +27,7 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>本地钱包监测/归集工具。私钥仅保存在本机配置文件中。</string>
+    <string>Copyright © 2026 CryptoSweep Contributors. MIT + NO CLAUDE License (MITNC-1.0).</string>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
 </dict>

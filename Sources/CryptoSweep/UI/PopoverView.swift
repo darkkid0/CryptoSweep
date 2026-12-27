@@ -11,6 +11,7 @@ enum ActiveSheet: Identifiable {
     case lookup
     case settings
     case events
+    case about
 
     var id: String {
         switch self {
@@ -20,6 +21,7 @@ enum ActiveSheet: Identifiable {
         case .lookup: return "lookup"
         case .settings: return "settings"
         case .events: return "events"
+        case .about: return "about"
         }
     }
 }
@@ -194,6 +196,8 @@ struct PopoverRootView: View {
                 SettingsView(model: model)
             case .events:
                 EventsView(model: model)
+            case .about:
+                AboutView()
             }
         }
     }
@@ -240,6 +244,11 @@ struct PopoverRootView: View {
                     isDisabled: model.isRefreshing,
                     isSpinning: model.isRefreshing,
                     action: { model.refresh() }
+                )
+                ToolbarIconButton(
+                    systemName: "info.circle",
+                    help: "关于 CryptoSweep",
+                    action: { activeSheet = .about }
                 )
             }
         }

@@ -186,6 +186,7 @@ git push origin v1.1.0
     │   ├── AddressLookupView.swift # 地址余额直查
     │   ├── SettingsView.swift      # 法币、自动转账策略、熔断次数、EVM 预设与安全存储
     │   ├── EventsView.swift        # 日志筛选、导出与清空
+    │   ├── AboutView.swift         # 关于窗口、版本诊断信息与 MITNC-1.0 协议展示
     │   ├── AppMain.swift           # 菜单栏状态反馈、休眠唤醒刷新与失焦自动收起
     │   └── AppModel.swift          # 视图模型、配置监听与安全删库联动
     ├── CLI.swift                   # CLI 子命令实现
