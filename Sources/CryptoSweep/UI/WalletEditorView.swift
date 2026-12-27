@@ -642,6 +642,20 @@ struct WalletEditorView: View {
             validationError = error
             return
         }
+        if wallet.sweepEnabled {
+            let resolved = WalletResolver.resolve(wallet, testnet: model.config.settings.testnet)
+            let previewRT = WalletRuntime(configID: wallet.id, resolved: resolved)
+            let readiness = MonitorEngine.evaluateAutoTransferReadiness(
+                rt: previewRT,
+                settings: model.config.settings,
+                allWallets: model.config.wallets,
+                addressBook: model.config.addressBook
+            )
+            if !readiness.isReady {
+                validationError = readiness.issues.first ?? "自动转账配置尚未就绪"
+                return
+            }
+        }
         detectTask?.cancel()
         model.saveWallet(wallet)
         dismiss()

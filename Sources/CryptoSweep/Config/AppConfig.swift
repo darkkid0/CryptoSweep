@@ -622,6 +622,42 @@ struct AppConfig: Codable, Equatable {
         wallets.removeAll { $0.id == id }
     }
 
+    /// Finds all other wallets whose `targetAddress` points to the wallet with `id`.
+    func walletsTargeting(walletID: String, testnet: Bool) -> [WalletConfig] {
+        guard let targetWallet = wallet(id: walletID) else { return [] }
+        let resolved = WalletResolver.resolve(targetWallet, testnet: testnet)
+        guard resolved.error == nil, !resolved.address.isEmpty else { return [] }
+        let baseChain = WalletGenerator.baseChain(for: targetWallet.chain)
+        return wallets.filter { w in
+            guard w.id != walletID, WalletGenerator.baseChain(for: w.chain) == baseChain else { return false }
+            let t = w.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return false }
+            let check = MonitorEngine.validateRecipient(t, baseChain: baseChain, sourceAddress: resolved.address, testnet: testnet)
+            return check.isValid && check.isSelfTransfer
+        }
+    }
+
+    /// Removes wallet `id` and automatically pauses + detaches any source wallets whose
+    /// `targetAddress` pointed to the deleted wallet, preventing transfers to a deleted key.
+    /// Returns the names of affected dependent wallets.
+    @discardableResult
+    mutating func removeAndDetachDependents(id: String, testnet: Bool) -> [String] {
+        let deletedName = wallet(id: id).map { $0.name.isEmpty ? $0.id : $0.name } ?? id
+        let dependentIDs = Set(walletsTargeting(walletID: id, testnet: testnet).map(\.id))
+        var affectedNames: [String] = []
+        if !dependentIDs.isEmpty {
+            for i in wallets.indices where dependentIDs.contains(wallets[i].id) {
+                let depName = wallets[i].name.isEmpty ? wallets[i].id : wallets[i].name
+                affectedNames.append(depName)
+                wallets[i].targetAddress = ""
+                wallets[i].sweepEnabled = false
+                wallets[i].autoTransferPausedReason = "原收款钱包「\(deletedName)」已被删除，已自动暂停自动转账并清空目标，请重新绑定收款钱包"
+            }
+        }
+        wallets.removeAll { $0.id == id }
+        return affectedNames
+    }
+
     mutating func moveWallet(fromID: String, toID: String) {
         guard fromID != toID,
               let fromIdx = wallets.firstIndex(where: { $0.id == fromID }),

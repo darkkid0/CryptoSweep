@@ -418,6 +418,8 @@ final class MonitorEngine {
         let testnetChanged = oldConfig.settings.testnet != sanitized.settings.testnet
         let intervalChanged = oldConfig.settings.clampedInterval != sanitized.settings.clampedInterval
         let fiatChanged = oldConfig.settings.fiatCurrency != sanitized.settings.fiatCurrency
+        let autoModeChanged = oldConfig.settings.autoTransferMode != sanitized.settings.autoTransferMode
+            || oldConfig.settings.autoSweepMaster != sanitized.settings.autoSweepMaster
 
         let needsWalletRefresh = sanitized.wallets.contains { wallet in
             guard wallet.enabled else { return false }
@@ -449,6 +451,20 @@ final class MonitorEngine {
         explorerApi = ExplorerApi(explorerApiKey: self.config.providers.explorerApiKey)
         tronApi = TronApi(base: self.config.providers.tronApiBase, apiKey: self.config.providers.tronApiKey)
         rebuildRuntimes()
+        if autoModeChanged {
+            for id in runtimesByID.keys {
+                if var rt = runtimesByID[id] {
+                    rt.pendingAutoTransferApproval = false
+                    runtimesByID[id] = rt
+                }
+            }
+        }
+        for id in runtimesByID.keys {
+            if var rt = runtimesByID[id], !rt.config.sweepEnabled && rt.pendingAutoTransferApproval {
+                rt.pendingAutoTransferApproval = false
+                runtimesByID[id] = rt
+            }
+        }
         if fiatChanged {
             for id in runtimesByID.keys {
                 guard var rt = runtimesByID[id] else { continue }
@@ -1202,6 +1218,21 @@ final class MonitorEngine {
         }
         if rt.config.threshold <= 0 {
             issues.append("未设置触发阈值（需大于 0）")
+        } else if (rt.config.chain == .eth || rt.config.chain == .tron) && rt.config.nativeGasReserve >= rt.config.threshold {
+            issues.append("原生币保底 Gas 留存（\(String(format: "%g", rt.config.nativeGasReserve))）必须小于触发阈值（\(String(format: "%g", rt.config.threshold))）")
+        }
+
+        // Prevent incoming-target loop: if another auto-transfer wallet already sends to THIS wallet.
+        if !rt.resolved.address.isEmpty {
+            let myKey = normalizedAddressKey(rt.resolved.address, baseChain: rt.baseChain)
+            for other in allWallets where other.id != rt.config.id && other.sweepEnabled && WalletGenerator.baseChain(for: other.chain) == rt.baseChain {
+                let otherTarget = other.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !otherTarget.isEmpty && normalizedAddressKey(otherTarget, baseChain: rt.baseChain) == myKey {
+                    let otherName = other.name.isEmpty ? other.id : other.name
+                    issues.append("钱包「\(otherName)」已将本钱包设为自动转账目标，本钱包不可同时开启自动转出（防止链式/循环转账）")
+                    break
+                }
+            }
         }
 
         let targetTrim = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1704,6 +1735,7 @@ final class MonitorEngine {
 
         rt.status = .sweeping
         rt.lastError = nil
+        rt.pendingAutoTransferApproval = false
         runtimesByID[walletID] = rt
         onStateChange?()
 
@@ -1847,6 +1879,7 @@ final class MonitorEngine {
 
         rt.status = .sweeping
         rt.lastError = nil
+        rt.pendingAutoTransferApproval = false
         runtimesByID[walletID] = rt
         onStateChange?()
 

@@ -408,6 +408,15 @@ struct TransferWizardView: View {
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
                     )
+
+                    if let strandedWarn = strandedTokenWarning(entries: entries, selected: orderedSelected, baseChain: baseChain) {
+                        BannerCard(
+                            style: .warning,
+                            title: "留心燃料风险",
+                            message: strandedWarn,
+                            selectable: false
+                        )
+                    }
                 }
 
                 // Ineligible recognized assets + unpriced tokens
@@ -1211,6 +1220,15 @@ struct TransferWizardView: View {
                     .monospacedDigit()
                 }
 
+                if let strandedWarn = strandedTokenWarning(entries: entries, selected: plan.map(\.asset), baseChain: baseChain) {
+                    BannerCard(
+                        style: .warning,
+                        title: "留心燃料风险",
+                        message: strandedWarn,
+                        selectable: false
+                    )
+                }
+
                 if !model.config.settings.sweepDryRun {
                     BannerCard(
                         style: .warning,
@@ -1496,6 +1514,26 @@ struct TransferWizardView: View {
             return "保底留存不能大于或等于当前可用余额（\(asset.balanceText)）"
         }
         return nil
+    }
+
+    private func strandedTokenWarning(
+        entries: [WalletTransferAssetEntry],
+        selected: [TransferAsset],
+        baseChain: Chain
+    ) -> String? {
+        guard baseChain == .eth || baseChain == .tron else { return nil }
+        guard let nativeAsset = selected.first(where: \.isNative),
+              isSendAll(for: nativeAsset.id),
+              parseNativeGasReserveRaw(for: nativeAsset) == nil else {
+            return nil
+        }
+        let selectedIDs = Set(selected.map(\.id))
+        let leftoverTokens = entries
+            .map(\.asset)
+            .filter { !$0.isNative && $0.isKnown && !$0.balanceRaw.isZero && !selectedIDs.contains($0.id) }
+        guard !leftoverTokens.isEmpty else { return nil }
+        let syms = leftoverTokens.map(\.symbol).joined(separator: "、")
+        return "该地址还持有未勾选转出的代币（\(syms)）。若不设置保底 Gas 而全部转空 \(nativeAsset.symbol)，剩余代币可能因缺少燃料无法转出；建议同时勾选代币（将自动先转代币后转原生币）或填写保底留存。"
     }
 
     private func validateStep1(entries: [WalletTransferAssetEntry]) -> (ok: Bool, error: String?) {

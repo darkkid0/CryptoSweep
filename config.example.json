@@ -1,8 +1,10 @@
 {
   "settings": {
-    "checkIntervalSeconds": 60,
+    "checkIntervalSeconds": 120,
     "autoSweepMaster": false,
-    "sweepDryRun": false,
+    "autoTransferMode": "confirm",
+    "maxConsecutiveAutoTransferFailures": 3,
+    "sweepDryRun": true,
     "notifyEnabled": true,
     "showValueInMenuBar": true,
     "launchAtLogin": false,
@@ -13,7 +15,9 @@
     "testnet": false,
     "soundAlertEnabled": true,
     "soundAlertName": "Ping",
-    "tronFeeLimitSun": 30000000
+    "tronFeeLimitSun": 30000000,
+    "fiatCurrency": "CNY",
+    "useKeychainForSecrets": false
   },
   "providers": {
     "btcApiBase": "https://mempool.space/api",
@@ -22,10 +26,19 @@
     "explorerApiKey": "",
     "priceApiBase": "https://api.coingecko.com/api/v3",
     "priceApiKey": "",
-    "priceCacheSeconds": 60,
+    "priceCacheSeconds": 120,
     "tronApiBase": "https://api.trongrid.io",
     "tronApiKey": ""
   },
+  "addressBook": [
+    {
+      "id": "contact-example-tron",
+      "label": "外部冷钱包",
+      "chain": "tron",
+      "address": "T你的外部收款地址",
+      "note": ""
+    }
+  ],
   "wallets": [
     {
       "id": "example-btc-mnemonic",
@@ -36,9 +49,10 @@
       "derivationPath": "",
       "btcAddressType": "",
       "threshold": 0.01,
-      "targetAddress": "bc1q你的冷钱包地址",
+      "targetAddress": "bc1q你的已验证收款冷钱包地址",
       "sweepEnabled": false,
       "sweepMode": "all",
+      "isVault": false,
       "priceId": "",
       "enabled": true
     },
@@ -49,26 +63,12 @@
       "xprv": "xprv你的扩展私钥",
       "derivationPath": "0/0",
       "threshold": 0.05,
-      "targetAddress": "0x你的冷钱包地址",
+      "targetAddress": "0x你的已验证收款冷钱包地址",
       "sweepEnabled": false,
       "sweepMode": "excess",
-      "enabled": true
-    },
-    {
-      "id": "example-usdt-eth",
-      "name": "USDT (ERC20) 归集钱包",
-      "chain": "erc20",
-      "privateKey": "你的64位hex私钥",
-      "token": {
-        "symbol": "USDT",
-        "contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
-        "decimals": 6,
-        "priceId": "tether"
-      },
-      "threshold": 100,
-      "targetAddress": "0x你的冷钱包地址",
-      "sweepEnabled": false,
-      "sweepMode": "all",
+      "includeExtraTokensOnAutoTransfer": true,
+      "nativeGasReserve": 0.005,
+      "isVault": false,
       "enabled": true
     },
     {
@@ -77,39 +77,23 @@
       "chain": "tron",
       "mnemonic": "your twelve or twenty-four word mnemonic here",
       "derivationPath": "",
-      "threshold": 50,
-      "targetAddress": "T你的冷钱包地址",
-      "sweepEnabled": false,
-      "sweepMode": "all",
-      "enabled": true
-    },
-    {
-      "id": "example-usdt-tron",
-      "name": "USDT (TRC20) 归集钱包",
-      "chain": "trc20",
-      "privateKey": "你的64位hex私钥",
-      "token": {
-        "symbol": "USDT",
-        "contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
-        "decimals": 6,
-        "priceId": "tether"
-      },
       "threshold": 100,
-      "targetAddress": "T你的冷钱包地址",
+      "targetAddress": "T你的已验证收款冷钱包地址",
       "sweepEnabled": false,
       "sweepMode": "all",
+      "includeExtraTokensOnAutoTransfer": true,
+      "nativeGasReserve": 20,
+      "isVault": false,
       "enabled": true
     },
     {
-      "id": "example-eth-autocold",
-      "name": "ETH 钱包（自动生成冷钱包归集）",
-      "chain": "eth",
-      "mnemonic": "your twelve or twenty-four word mnemonic here",
-      "threshold": 0.05,
-      "targetAddress": "",
-      "autoGenerateTarget": true,
-      "sweepEnabled": true,
-      "sweepMode": "excess",
+      "id": "example-tron-vault",
+      "name": "TRON 收款冷钱包",
+      "chain": "tron",
+      "mnemonic": "your verified vault mnemonic here",
+      "isVault": true,
+      "verifiedLocally": true,
+      "sweepEnabled": false,
       "enabled": true
     },
     {

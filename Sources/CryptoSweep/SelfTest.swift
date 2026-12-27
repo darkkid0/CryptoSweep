@@ -1486,5 +1486,41 @@ enum SelfTest {
         let cleanVaultCfg = vaultSanitize.sanitized()
         expect(cleanVaultCfg.wallets.first?.sweepEnabled == false && cleanVaultCfg.wallets.first?.nativeGasReserve == 0 && cleanVaultCfg.settings.maxConsecutiveAutoTransferFailures == 1,
                "sanitized forces vault sweepEnabled=false and clamps gas reserve & failure limit")
+
+        // Additional logic safety guards: gasReserve >= threshold, incoming-target loop,
+        // non-sweep invalid target validation, and safe detachment when deleting a target wallet.
+        var badReserveW = srcW
+        badReserveW.nativeGasReserve = 100 // == threshold (100)
+        expect(WalletResolver.validate(badReserveW, testnet: false) != nil,
+               "WalletResolver.validate rejects nativeGasReserve >= threshold")
+        let rtBadReserve = WalletRuntime(configID: badReserveW.id, resolved: WalletResolver.resolve(badReserveW, testnet: false))
+        expect(!MonitorEngine.evaluateAutoTransferReadiness(rt: rtBadReserve, settings: Settings(), allWallets: [badReserveW, vaultW]).isReady,
+               "autoTransferReadiness rejects nativeGasReserve >= threshold")
+
+        var incomingTargetW = vaultW
+        incomingTargetW.isVault = false
+        incomingTargetW.threshold = 50
+        incomingTargetW.targetAddress = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        let rtIncomingTarget = WalletRuntime(configID: incomingTargetW.id, resolved: WalletResolver.resolve(incomingTargetW, testnet: false))
+        expect(!MonitorEngine.evaluateAutoTransferReadiness(rt: rtIncomingTarget, settings: Settings(), allWallets: [srcW, incomingTargetW]).isReady,
+               "autoTransferReadiness rejects wallet already targeted by another auto-transfer wallet")
+
+        var badTargetNoSweep = srcW
+        badTargetNoSweep.sweepEnabled = false
+        badTargetNoSweep.targetAddress = "not-a-valid-tron-addr"
+        expect(WalletResolver.validate(badTargetNoSweep, testnet: false) != nil,
+               "WalletResolver.validate rejects malformed targetAddress even when sweepEnabled is false")
+
+        var detachCfg = AppConfig()
+        detachCfg.wallets = [srcW, vaultW]
+        expect(detachCfg.walletsTargeting(walletID: vaultW.id, testnet: false).map(\.id) == [srcW.id],
+               "walletsTargeting identifies source wallets referencing a vault")
+        let affectedNames = detachCfg.removeAndDetachDependents(id: vaultW.id, testnet: false)
+        expect(affectedNames == ["热钱包"]
+               && detachCfg.wallets.count == 1
+               && detachCfg.wallets[0].targetAddress.isEmpty
+               && !detachCfg.wallets[0].sweepEnabled
+               && detachCfg.wallets[0].autoTransferPausedReason != nil,
+               "removeAndDetachDependents pauses & clears target on dependent source wallets")
     }
 }

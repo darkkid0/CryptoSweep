@@ -25,6 +25,20 @@ final class AppModel: ObservableObject {
     var hasAnyReady: Bool { runtimes.contains { $0.config.enabled && ($0.status == .ready || $0.pendingAutoTransferApproval) } }
     var hasAnyPendingApproval: Bool { runtimes.contains { $0.config.enabled && $0.pendingAutoTransferApproval } }
 
+    var readyAutoTransferRuntimes: [WalletRuntime] {
+        runtimes.filter { rt in
+            rt.config.enabled && rt.config.sweepEnabled && autoTransferReadiness(for: rt).isReady
+        }
+    }
+
+    var firstConfigurableSpendableWallet: WalletRuntime? {
+        // Prefer an enabled wallet with sweepEnabled that isn't ready yet, then any enabled non-vault spendable wallet.
+        if let pending = runtimes.first(where: { $0.config.enabled && !$0.config.isVault && $0.resolved.canSweep && $0.config.sweepEnabled && !autoTransferReadiness(for: $0).isReady }) {
+            return pending
+        }
+        return runtimes.first(where: { $0.config.enabled && !$0.config.isVault && $0.resolved.canSweep })
+    }
+
     let engine: MonitorEngine
     let eventLog: EventLog
 
@@ -163,33 +177,57 @@ final class AppModel: ObservableObject {
         eventLog.log("info", "保存钱包「\(wallet.name.isEmpty ? wallet.id : wallet.name)」")
     }
 
+    func walletsTargeting(walletID: String) -> [WalletConfig] {
+        config.walletsTargeting(walletID: walletID, testnet: config.settings.testnet)
+    }
+
     func deleteWallet(id: String) {
         var newConfig = config
         let wasKeychain = config.settings.useKeychainForSecrets
         let name = newConfig.wallet(id: id)?.name ?? id
-        newConfig.remove(id: id)
+        let affected = newConfig.removeAndDetachDependents(id: id, testnet: config.settings.testnet)
         if writeConfig(newConfig) {
             if wasKeychain {
                 KeychainHelper.delete(walletID: id)
             }
             eventLog.log("info", "删除钱包「\(name)」")
+            if !affected.isEmpty {
+                let joined = affected.joined(separator: "、")
+                eventLog.log("warn", "因收款钱包「\(name)」被删除，已自动暂停并清空以下钱包的自动转账目标：\(joined)")
+                showRefreshNotice("已自动暂停「\(joined)」的自动转账（原收款钱包已删除）")
+            }
         }
     }
 
-    func setWalletSweep(id: String, enabled: Bool) {
+    @discardableResult
+    func setWalletSweep(id: String, enabled: Bool) -> (allowed: Bool, reason: String?) {
         var newConfig = config
-        guard let idx = newConfig.wallets.firstIndex(where: { $0.id == id }) else { return }
-        if enabled && newConfig.wallets[idx].isVault {
-            showRefreshNotice("收款冷钱包默认禁止自动转出（可在编辑页取消勾选）")
-            return
+        guard let idx = newConfig.wallets.firstIndex(where: { $0.id == id }) else { return (false, "未找到钱包") }
+        if enabled {
+            if let rt = runtimes.first(where: { $0.id == id }) {
+                let readiness = autoTransferReadiness(for: rt)
+                if !readiness.isReady {
+                    let reason = readiness.issues.first ?? "请先完善自动转账配置（阈值与收款钱包）"
+                    showRefreshNotice("无法开启自动转账：\(reason)")
+                    return (false, reason)
+                }
+            } else if newConfig.wallets[idx].isVault {
+                let reason = "收款冷钱包默认禁止自动转出（可在编辑页取消勾选）"
+                showRefreshNotice(reason)
+                return (false, reason)
+            }
         }
         newConfig.wallets[idx].sweepEnabled = enabled
         if enabled {
             newConfig.wallets[idx].autoTransferPausedReason = nil
         }
-        if writeConfig(newConfig) && enabled {
-            engine.resetAutoTransferFailures(walletID: id)
+        if writeConfig(newConfig) {
+            if enabled {
+                engine.resetAutoTransferFailures(walletID: id)
+            }
+            return (true, nil)
         }
+        return (false, "配置保存失败")
     }
 
     func setWalletTarget(walletID: String, targetAddress: String) {

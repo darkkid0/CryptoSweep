@@ -104,16 +104,8 @@ enum WalletResolver {
                 guard token.decimals >= 0 && token.decimals <= 18 else { return "decimals 应在 0-18 之间" }
             }
         }
-        if config.sweepEnabled {
-            guard !config.isVault else {
-                return "收款冷钱包默认禁止自动转出（防止循环互转）"
-            }
-            guard !config.isQueryOnly else { return "仅查询钱包无法自动转出（需要私钥）" }
-            guard config.threshold > 0 else { return "开启自动转账需要设置大于 0 的触发阈值" }
-            let target = trimmed(config.targetAddress)
-            guard !target.isEmpty else {
-                return "开启自动转账需要先绑定收款目标钱包（可选择已有钱包或新建并验证冷钱包）"
-            }
+        let target = trimmed(config.targetAddress)
+        if !target.isEmpty {
             let resolvedSource = resolve(config, testnet: testnet)
             let targetCheck = MonitorEngine.validateRecipient(
                 target,
@@ -123,6 +115,19 @@ enum WalletResolver {
             )
             guard targetCheck.isValid else { return targetCheck.message }
             guard !targetCheck.isSelfTransfer else { return "收款目标地址不能与当前源钱包相同" }
+        }
+        if config.sweepEnabled {
+            guard !config.isVault else {
+                return "收款冷钱包默认禁止自动转出（防止循环互转）"
+            }
+            guard !config.isQueryOnly else { return "仅查询钱包无法自动转出（需要私钥）" }
+            guard config.threshold > 0 else { return "开启自动转账需要设置大于 0 的触发阈值" }
+            guard !target.isEmpty else {
+                return "开启自动转账需要先绑定收款目标钱包（可选择已有钱包或新建并验证冷钱包）"
+            }
+            if (config.chain == .eth || config.chain == .tron) && config.nativeGasReserve >= config.threshold {
+                return "原生币保底 Gas 留存必须小于触发阈值，否则触发时可转余额为 0"
+            }
         }
         guard config.threshold >= 0 else { return "阈值不能为负" }
         guard config.nativeGasReserve >= 0 else { return "原生币保底留存不能为负" }

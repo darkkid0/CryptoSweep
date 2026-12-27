@@ -48,6 +48,31 @@ struct PopoverRootView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 8)
 
+            if model.config.settings.autoSweepMaster && model.readyAutoTransferRuntimes.isEmpty {
+                let targetWallet = model.firstConfigurableSpendableWallet
+                let msg: String = {
+                    if model.runtimes.isEmpty {
+                        return "已开启总开关，但尚未添加任何钱包。请先添加被监控钱包并绑定收款目标。"
+                    }
+                    if targetWallet != nil {
+                        return "已开启总开关，但尚无配置就绪的钱包（请先设置触发阈值并选择/新建收款冷钱包）。"
+                    }
+                    return "已开启总开关，但当前仅有仅查询钱包或收款冷钱包，暂无可供自动转出的钱包。"
+                }()
+                BannerCard(style: .warning, title: "自动转账尚未生效", message: msg, selectable: false) {
+                    Button(targetWallet != nil ? "去配置" : "添加钱包") {
+                        if let targetWallet {
+                            activeSheet = .editor(targetWallet.config)
+                        } else {
+                            activeSheet = .editor(nil)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
+
             if let notice = model.refreshNotice {
                 ToastPill(message: notice)
                     .padding(.horizontal, 12)
@@ -200,7 +225,8 @@ struct PopoverRootView: View {
 
     private var portfolioHero: some View {
         let allocation = portfolioAllocation
-        let isLiveAuto = model.config.settings.autoSweepMaster && !model.config.settings.sweepDryRun
+        let readyAutoCount = model.readyAutoTransferRuntimes.count
+        let isLiveAuto = model.config.settings.autoSweepMaster && !model.config.settings.sweepDryRun && readyAutoCount > 0
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -244,7 +270,9 @@ struct PopoverRootView: View {
                     if model.config.settings.sweepDryRun {
                         PillTag(text: "DRY-RUN 模拟", color: .orange, icon: "testtube.2")
                     } else if model.config.settings.autoSweepMaster {
-                        if model.config.settings.autoTransferMode == .confirmNotify {
+                        if readyAutoCount == 0 {
+                            PillTag(text: "待配置钱包", color: .orange, icon: "exclamationmark.triangle.fill")
+                        } else if model.config.settings.autoTransferMode == .confirmNotify {
                             PillTag(text: "通知确认", color: .orange, icon: "bell.badge.fill")
                         } else {
                             PillTag(text: "全自动广播", color: .green, icon: "bolt.fill")
@@ -274,6 +302,23 @@ struct PopoverRootView: View {
         Binding(
             get: { model.config.settings.autoSweepMaster },
             set: { newValue in
+                if newValue {
+                    if model.runtimes.isEmpty {
+                        model.showRefreshNotice("请先添加钱包并设置收款目标，再开启自动转账")
+                        activeSheet = .editor(nil)
+                        return
+                    }
+                    if model.readyAutoTransferRuntimes.isEmpty {
+                        if let target = model.firstConfigurableSpendableWallet {
+                            model.showRefreshNotice("请先为「\(target.displayName)」设置阈值并选择或新建收款冷钱包")
+                            activeSheet = .editor(target.config)
+                        } else {
+                            model.showRefreshNotice("当前没有带私钥的可转出钱包，请先添加监控钱包")
+                            activeSheet = .editor(nil)
+                        }
+                        return
+                    }
+                }
                 var settings = model.config.settings
                 settings.autoSweepMaster = newValue
                 model.updateSettings(settings)
@@ -767,9 +812,19 @@ struct WalletRowView: View {
                 isHovered = hovering
             }
         }
-        .confirmationDialog("删除钱包「\(rt.displayName)」？", isPresented: $confirmDelete) {
-            Button("删除", role: .destructive) { model.deleteWallet(id: rt.id) }
+        .confirmationDialog("删除钱包「\(rt.displayName)」？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("确认删除", role: .destructive) { model.deleteWallet(id: rt.id) }
             Button("取消", role: .cancel) {}
+        } message: {
+            let dependents = model.walletsTargeting(walletID: rt.id)
+            if !dependents.isEmpty {
+                let names = dependents.map { $0.name.isEmpty ? $0.id : $0.name }.joined(separator: "、")
+                Text("⚠️ 该钱包正被「\(names)」设为自动转账收款目标。删除后将自动暂停相关钱包的自动转账并清空其目标地址，防止资金误转至已删除钱包。")
+            } else if rt.config.isVault {
+                Text("这是一个本地收款冷钱包，请确保已妥善备份助记词/私钥后再删除。")
+            } else {
+                Text("将从本机配置中移除该钱包记录（不会影响链上资产）。")
+            }
         }
     }
 
@@ -907,7 +962,12 @@ struct WalletRowView: View {
     private var sweepBinding: Binding<Bool> {
         Binding(
             get: { rt.config.sweepEnabled },
-            set: { model.setWalletSweep(id: rt.id, enabled: $0) }
+            set: { newValue in
+                let result = model.setWalletSweep(id: rt.id, enabled: newValue)
+                if newValue && !result.allowed {
+                    onEdit()
+                }
+            }
         )
     }
 
