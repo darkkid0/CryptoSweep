@@ -148,7 +148,6 @@ struct WalletConfig: Codable, Equatable, Identifiable {
     var targetAddress: String = ""
     var sweepEnabled: Bool = false
     var sweepMode: SweepMode = .all
-    var autoGenerateTarget: Bool = false // legacy flag kept for config compatibility
     var includeExtraTokensOnAutoTransfer: Bool = false // also transfer recognized tokens on the same address (tokens first)
     var nativeGasReserve: Double = 0 // native coin buffer kept for gas (ETH / TRX); 0 = none
     var isVault: Bool = false        // receiving/cold vault wallet (auto-transfer source disabled to prevent loops)
@@ -171,7 +170,7 @@ struct WalletConfig: Codable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, chain, mnemonic, mnemonicPassphrase, xprv, privateKey
         case derivationPath, addressOverride, btcAddressType, token
-        case threshold, targetAddress, sweepEnabled, sweepMode, autoGenerateTarget
+        case threshold, targetAddress, sweepEnabled, sweepMode
         case includeExtraTokensOnAutoTransfer, nativeGasReserve, isVault, verifiedLocally, autoTransferPausedReason
         case priceId, enabled
         case generated, generatedBy, generatedAt
@@ -196,7 +195,6 @@ struct WalletConfig: Codable, Equatable, Identifiable {
         targetAddress = try c.orDefault(String.self, .targetAddress, "")
         sweepEnabled = try c.orDefault(Bool.self, .sweepEnabled, false)
         sweepMode = try c.orDefault(SweepMode.self, .sweepMode, .all)
-        autoGenerateTarget = try c.orDefault(Bool.self, .autoGenerateTarget, false)
         includeExtraTokensOnAutoTransfer = try c.orDefault(Bool.self, .includeExtraTokensOnAutoTransfer, false)
         nativeGasReserve = try c.orDefault(Double.self, .nativeGasReserve, 0)
         isVault = try c.orDefault(Bool.self, .isVault, false)
@@ -226,7 +224,6 @@ struct WalletConfig: Codable, Equatable, Identifiable {
         try c.encode(targetAddress, forKey: .targetAddress)
         try c.encode(sweepEnabled, forKey: .sweepEnabled)
         try c.encode(sweepMode, forKey: .sweepMode)
-        try c.encode(autoGenerateTarget, forKey: .autoGenerateTarget)
         try c.encode(includeExtraTokensOnAutoTransfer, forKey: .includeExtraTokensOnAutoTransfer)
         try c.encode(nativeGasReserve, forKey: .nativeGasReserve)
         try c.encode(isVault, forKey: .isVault)

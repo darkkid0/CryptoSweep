@@ -233,19 +233,6 @@ final class AppModel: ObservableObject {
         )
     }
 
-    func setWalletEnabled(id: String, enabled: Bool) {
-        var newConfig = config
-        guard let idx = newConfig.wallets.firstIndex(where: { $0.id == id }) else { return }
-        newConfig.wallets[idx].enabled = enabled
-        writeConfig(newConfig)
-    }
-
-    func manualSweep(id: String) {
-        Task { [weak self] in
-            await self?.engine.manualSweep(walletID: id)
-        }
-    }
-
     func loadHistory(id: String) {
         Task { [weak self] in
             await self?.engine.loadHistory(walletID: id)
@@ -260,12 +247,6 @@ final class AppModel: ObservableObject {
         if writeConfig(newConfig) {
             applyLaunchAtLogin(settings.launchAtLogin)
         }
-    }
-
-    func updateProviders(_ providers: ProviderConfig) {
-        var newConfig = config
-        newConfig.providers = providers
-        writeConfig(newConfig)
     }
 
     func updateSettingsAndProviders(_ settings: Settings, providers: ProviderConfig) {
@@ -438,11 +419,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func resolvePreview(_ wallet: WalletConfig) -> (address: String, error: String?) {
-        let resolved = WalletResolver.resolve(wallet, testnet: config.settings.testnet)
-        return (resolved.address, resolved.error)
-    }
-
     // MARK: - Wallet backup export
 
     private static let backupStampFormatter: DateFormatter = {
@@ -506,10 +482,6 @@ enum Format {
         return currency.symbol + s
     }
 
-    static func cny(_ value: Double) -> String {
-        fiat(value, currency: .cny)
-    }
-
     /// Compact fiat for the menu bar title (¥1.2万 / $12.3k style).
     static func fiatCompact(_ value: Double, currency: FiatCurrency = .cny) -> String {
         if currency == .usd {
@@ -517,11 +489,6 @@ enum Format {
             if value >= 1_000 { return String(format: "$%.1fk", value / 1_000) }
             return String(format: "$%.0f", value)
         }
-        return cnyCompact(value)
-    }
-
-    /// Compact CNY for the menu bar title (¥1.2万 style).
-    static func cnyCompact(_ value: Double) -> String {
         if value >= 100_000_000 {
             return String(format: "¥%.1f亿", value / 100_000_000)
         }

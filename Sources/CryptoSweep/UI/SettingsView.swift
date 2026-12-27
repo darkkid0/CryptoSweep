@@ -111,9 +111,17 @@ struct SettingsView: View {
                 }
 
                 Section("自动转账与网络") {
-                    Picker("达阈值执行策略", selection: $settings.autoTransferMode) {
-                        Text("全自动广播（预检通过后直接转出）").tag(AutoTransferExecutionMode.autoBroadcast)
-                        Text("通知人工确认（高亮待确认，点一下转出）").tag(AutoTransferExecutionMode.confirmNotify)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Picker("达阈值执行策略", selection: $settings.autoTransferMode) {
+                            Text("全自动广播").tag(AutoTransferExecutionMode.autoBroadcast)
+                            Text("通知人工确认").tag(AutoTransferExecutionMode.confirmNotify)
+                        }
+                        Text(settings.autoTransferMode == .autoBroadcast
+                             ? "达到阈值且通过前置校验与链上燃料预检后直接签名广播。"
+                             : "达到阈值后发送桌面通知并在卡片高亮「确认转出」，点击核对后再广播。")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     LabeledContent("连续失败自动熔断") {
                         HStack(spacing: 6) {
@@ -346,7 +354,7 @@ struct SettingsView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .frame(width: 540)
+        .frame(width: 560)
         .frame(minHeight: 560, maxHeight: 740)
     }
 

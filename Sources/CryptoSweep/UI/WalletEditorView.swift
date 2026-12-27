@@ -338,13 +338,18 @@ struct WalletEditorView: View {
 
                         if wallet.chain == .eth || wallet.chain == .tron {
                             Toggle("达阈值时顺带转出同地址已识别代币（先代币后原生币）", isOn: $wallet.includeExtraTokensOnAutoTransfer)
-                            LabeledContent("原生币保底 Gas 留存（\(wallet.chain == .tron ? "TRX" : "ETH")）") {
-                                TextField("", value: $wallet.nativeGasReserve, formatter: decimalFormatter, prompt: Text("0 = 不额外留存"))
-                                    .labelsHidden()
-                                    .textFieldStyle(.roundedBorder)
-                                    .multilineTextAlignment(.trailing)
-                                    .monospacedDigit()
-                                    .frame(width: 140)
+                            LabeledContent("原生币保底 Gas 留存") {
+                                HStack(spacing: 6) {
+                                    TextField("", value: $wallet.nativeGasReserve, formatter: decimalFormatter, prompt: Text("0 = 不额外留存"))
+                                        .labelsHidden()
+                                        .textFieldStyle(.roundedBorder)
+                                        .multilineTextAlignment(.trailing)
+                                        .monospacedDigit()
+                                        .frame(width: 120)
+                                    Text(wallet.chain == .tron ? "TRX" : "ETH")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
+                                }
                             }
                         }
 
@@ -413,8 +418,8 @@ struct WalletEditorView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .frame(width: 520)
-        .frame(minHeight: 520, maxHeight: 700)
+        .frame(width: 560)
+        .frame(minHeight: 540, maxHeight: 720)
         .onDisappear {
             detectTask?.cancel()
             probeTask?.cancel()

@@ -178,8 +178,8 @@ struct AddressLookupView: View {
                 .keyboardShortcut(.cancelAction)
             }
         }
-        .frame(width: 520)
-        .frame(minHeight: 400, maxHeight: 650)
+        .frame(width: 540)
+        .frame(minHeight: 420, maxHeight: 660)
         .onDisappear {
             lookupTask?.cancel()
         }
@@ -240,15 +240,8 @@ struct AddressLookupView: View {
                             .foregroundColor(res.isTestnet ? .secondary : .primary)
                     }
                 }
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.78))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
+                .padding(14)
+                .surfaceCard(cornerRadius: 12, fillOpacity: 0.85)
 
                 if let warning = res.priceWarning {
                     BannerCard(style: .warning, message: warning)
@@ -319,14 +312,7 @@ struct AddressLookupView: View {
                         }
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
+                .surfaceCard(cornerRadius: 11, fillOpacity: 0.78)
 
                 // Unpriced / unknown tokens card
                 if !res.unpricedItems.isEmpty {

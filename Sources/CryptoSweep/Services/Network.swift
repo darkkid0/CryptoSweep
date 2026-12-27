@@ -222,11 +222,4 @@ enum HexUtil {
         if t.isEmpty { return .zero }
         return U256(hex: t)
     }
-
-    static func bytesFromHex(_ any: Any) -> [UInt8]? {
-        guard let s = any as? String else { return nil }
-        var t = s
-        if t.hasPrefix("0x") || t.hasPrefix("0X") { t.removeFirst(2) }
-        return Hex.decode(t)
-    }
 }

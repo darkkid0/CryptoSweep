@@ -158,22 +158,151 @@ struct ChainBadge: View {
 struct PillTag: View {
     let text: String
     var color: Color = .secondary
+    var icon: String? = nil
     var filled: Bool = false
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundColor(filled ? .white : color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+            Text(text)
+                .font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundColor(filled ? .white : color)
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 2.5)
+        .background(
+            Capsule()
+                .fill(filled ? color : color.opacity(0.12))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(filled ? Color.clear : color.opacity(0.20), lineWidth: 0.5)
+        )
+    }
+}
+
+// MARK: - Surface Cards & Visual Gauges
+
+struct SurfaceCardModifier: ViewModifier {
+    var cornerRadius: CGFloat = 11
+    var fillOpacity: Double = 0.82
+    var tint: Color? = nil
+    var borderColor: Color = Color.primary.opacity(0.08)
+    var borderWidth: CGFloat = 0.75
+    var elevated: Bool = false
+
+    func body(content: Content) -> some View {
+        content
             .background(
-                Capsule()
-                    .fill(filled ? color : color.opacity(0.13))
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(fillOpacity))
+                    if let tint {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(tint)
+                    }
+                }
             )
             .overlay(
-                Capsule()
-                    .strokeBorder(filled ? Color.clear : color.opacity(0.20), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
             )
+            .shadow(color: elevated ? Color.black.opacity(0.06) : Color.black.opacity(0.025), radius: elevated ? 5 : 2, x: 0, y: elevated ? 2 : 1)
+    }
+}
+
+extension View {
+    func surfaceCard(
+        cornerRadius: CGFloat = 11,
+        fillOpacity: Double = 0.82,
+        tint: Color? = nil,
+        borderColor: Color = Color.primary.opacity(0.08),
+        borderWidth: CGFloat = 0.75,
+        elevated: Bool = false
+    ) -> some View {
+        modifier(SurfaceCardModifier(
+            cornerRadius: cornerRadius,
+            fillOpacity: fillOpacity,
+            tint: tint,
+            borderColor: borderColor,
+            borderWidth: borderWidth,
+            elevated: elevated
+        ))
+    }
+}
+
+/// Multi-segment portfolio allocation bar (razor-thin native macOS style).
+struct AllocationBar: View {
+    struct Segment: Identifiable {
+        let id: String
+        let symbol: String
+        let share: Double
+        let color: Color
+    }
+
+    let segments: [Segment]
+
+    var body: some View {
+        if !segments.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                GeometryReader { proxy in
+                    let gap: CGFloat = segments.count > 1 ? 2 : 0
+                    let usableWidth = max(0, proxy.size.width - gap * CGFloat(max(0, segments.count - 1)))
+                    HStack(spacing: gap) {
+                        ForEach(segments) { seg in
+                            Capsule()
+                                .fill(seg.color.opacity(0.85))
+                                .frame(width: max(4, usableWidth * CGFloat(seg.share)))
+                        }
+                    }
+                }
+                .frame(height: 4.5)
+
+                HStack(spacing: 10) {
+                    ForEach(segments.prefix(4)) { seg in
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(seg.color)
+                                .frame(width: 6, height: 6)
+                            Text(seg.symbol)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.primary.opacity(0.82))
+                            Text(String(format: "%.0f%%", seg.share * 100))
+                                .font(.system(size: 10, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+}
+
+/// Single-metric capsule gauge (e.g. TRON Energy ratio or holding share).
+struct MetricBar: View {
+    let ratio: Double
+    let color: Color
+    var height: CGFloat = 4
+
+    var body: some View {
+        let clamped = min(max(ratio, 0), 1)
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.07))
+                if clamped > 0 {
+                    Capsule()
+                        .fill(color.opacity(0.80))
+                        .frame(width: max(4, proxy.size.width * CGFloat(clamped)))
+                }
+            }
+        }
+        .frame(height: height)
     }
 }
 
@@ -595,7 +724,7 @@ struct SheetHeader<Trailing: View>: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+            .background(.ultraThinMaterial)
             Divider()
         }
     }
@@ -612,7 +741,7 @@ struct SheetFooter<Content: View>: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+            .background(.ultraThinMaterial)
         }
     }
 }

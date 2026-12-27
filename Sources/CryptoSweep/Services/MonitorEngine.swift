@@ -344,12 +344,6 @@ final class MonitorEngine {
         }
     }
 
-    func stop() {
-        loopTask?.cancel()
-        loopTask = nil
-        eventLog.log("info", "监测引擎停止")
-    }
-
     private func loop(runImmediately: Bool) async {
         if runImmediately && !Task.isCancelled {
             await tick()
@@ -666,16 +660,6 @@ final class MonitorEngine {
         }
     }
 
-    private func decimals(for rt: WalletRuntime) -> Int {
-        switch rt.config.chain {
-        case .btc: return 8
-        case .eth: return 18
-        case .tron: return 6
-        case .erc20: return rt.config.token?.decimals ?? 18
-        case .trc20: return rt.config.token?.decimals ?? 6
-        }
-    }
-
     private func updateBalance(
         walletID: String,
         tronOverviewCache: inout [String: TronApi.AccountOverview],
@@ -699,12 +683,12 @@ final class MonitorEngine {
                 var total: U256 = .zero
                 for u in utxos { total = total.adding(U256(u.valueSats)) }
                 newRaw = total
-                newDisplay = u256ToDouble(total, decimals: 8)
+                newDisplay = total.toDouble(decimals: 8)
             case .eth:
                 guard let addr = initial.resolved.ethAddress else { throw engineError("缺少 ETH 地址") }
                 let wei = try await ethApi.balance(address: addr)
                 newRaw = wei
-                newDisplay = u256ToDouble(wei, decimals: 18)
+                newDisplay = wei.toDouble(decimals: 18)
                 let (extras, unknown) = await fetchEthExtraHoldings(owner: addr, excludingContract: nil, cache: &ethTokenCache)
                 discoveredExtras = extras
                 discoveredUnpriced = unknown
@@ -716,7 +700,7 @@ final class MonitorEngine {
                 }
                 let raw = try await ethApi.erc20Balance(contract: contract, owner: addr)
                 newRaw = raw
-                newDisplay = u256ToDouble(raw, decimals: token.decimals)
+                newDisplay = raw.toDouble(decimals: token.decimals)
                 var extras: [TokenHolding] = []
                 if let nativeWei = try? await ethApi.balance(address: addr), !nativeWei.isZero {
                     extras.append(TokenHolding(
@@ -725,7 +709,7 @@ final class MonitorEngine {
                         symbol: "ETH",
                         decimals: 18,
                         balanceRaw: nativeWei,
-                        balanceDisplay: u256ToDouble(nativeWei, decimals: 18),
+                        balanceDisplay: nativeWei.toDouble(decimals: 18),
                         priceId: "ethereum",
                         usdPrice: nil,
                         isKnown: true
@@ -783,7 +767,7 @@ final class MonitorEngine {
                 if let overview {
                     let found = overview.trc20Balances.first { $0.contract.lowercased() == targetContractLower }
                     newRaw = found?.raw ?? .zero
-                    newDisplay = u256ToDouble(newRaw, decimals: token.decimals)
+                    newDisplay = newRaw.toDouble(decimals: token.decimals)
                     let (extras, unknown) = Self.extractTronExtraHoldings(from: overview, includeNative: true, excludingContract: token.contract)
                     discoveredExtras = extras
                     discoveredUnpriced = unknown
@@ -791,7 +775,7 @@ final class MonitorEngine {
                     let ownerTvm = Array(tronRaw[1...])
                     let raw = try await tronApi.trc20Balance(contract21: contract, ownerTvm20: ownerTvm)
                     newRaw = raw
-                    newDisplay = u256ToDouble(raw, decimals: token.decimals)
+                    newDisplay = raw.toDouble(decimals: token.decimals)
                 }
             }
             // Re-read latest state so concurrent edits or history loads are not clobbered.
@@ -988,9 +972,9 @@ final class MonitorEngine {
 
     /// Logs and (optionally) sounds an alert when a monitored balance changed.
     private func announceBalanceChange(_ rt: WalletRuntime, from previous: U256) {
-        let decimals = decimals(for: rt)
-        let oldText = String(format: "%.6f", u256ToDouble(previous, decimals: decimals))
-        let newText = String(format: "%.6f", u256ToDouble(rt.balanceRaw, decimals: decimals))
+        let decimals = rt.decimals
+        let oldText = String(format: "%.6f", previous.toDouble(decimals: decimals))
+        let newText = String(format: "%.6f", rt.balanceRaw.toDouble(decimals: decimals))
         eventLog.log("info", "余额变动 [\(rt.displayName)]: \(oldText) → \(newText) \(rt.resolved.symbol)")
         if config.settings.soundAlertEnabled {
             let sound = NSSound(named: NSSound.Name(config.settings.soundAlertName))
@@ -1679,109 +1663,6 @@ final class MonitorEngine {
         try? await tronApi.accountResource(address: address)
     }
 
-    /// Executes an explicit user-initiated transfer of either the primary coin or any verified token on the wallet.
-    func manualTransfer(
-        walletID: String,
-        asset: TransferAsset,
-        recipient: String,
-        amountMode: TransferAmountMode
-    ) async throws -> TransferOutcome {
-        guard !sweepingIDs.contains(walletID) else {
-            throw engineError("钱包正在执行转账，请稍候")
-        }
-        guard var rt = runtimesByID[walletID] else {
-            throw engineError("未找到该钱包")
-        }
-        guard rt.resolved.error == nil else {
-            throw engineError("钱包配置无效，无法转账")
-        }
-        guard rt.resolved.canSweep else {
-            throw engineError("仅查询钱包（无私钥），无法发起转账")
-        }
-        let trimmedTarget = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validation = Self.validateRecipient(
-            trimmedTarget,
-            baseChain: asset.baseChain,
-            sourceAddress: rt.resolved.address,
-            testnet: config.settings.testnet
-        )
-        guard validation.isValid else {
-            throw engineError(validation.message)
-        }
-        if case .exact(let raw) = amountMode, raw.isZero {
-            throw engineError("转账金额必须大于 0")
-        }
-
-        sweepingIDs.insert(walletID)
-        defer { sweepingIDs.remove(walletID) }
-
-        rt.status = .sweeping
-        rt.lastError = nil
-        runtimesByID[walletID] = rt
-        onStateChange?()
-
-        let dryRun = config.settings.sweepDryRun
-        eventLog.log("sweep", "手动转账开始 [\(rt.displayName)] \(asset.symbol) → \(trimmedTarget)")
-
-        do {
-            let outcome: TransferOutcome
-            switch asset.baseChain {
-            case .btc:
-                outcome = try await TxService.sendBTC(
-                    rt: rt, target: trimmedTarget, symbol: asset.symbol,
-                    plan: TxService.BTCPlan(mode: amountMode, reserveThresholdSats: .zero, isExcessSweep: false),
-                    settings: config.settings, btcApi: btcApi, dryRun: dryRun,
-                    logTag: "转账", eventLog: eventLog
-                )
-            case .eth:
-                outcome = try await TxService.sendETH(
-                    rt: rt, isToken: !asset.isNative, contractAddress: asset.contract,
-                    symbol: asset.symbol, decimals: asset.decimals, target: trimmedTarget,
-                    amountMode: amountMode, excessReserveRaw: nil,
-                    ethApi: ethApi, dryRun: dryRun, logTag: "转账", eventLog: eventLog
-                )
-            case .tron:
-                outcome = try await TxService.sendTRON(
-                    rt: rt, isToken: !asset.isNative, contractAddress: asset.contract,
-                    symbol: asset.symbol, decimals: asset.decimals, target: trimmedTarget,
-                    amountMode: amountMode, excessReserveRaw: nil,
-                    settings: config.settings, tronApi: tronApi, dryRun: dryRun,
-                    logTag: "转账", eventLog: eventLog
-                )
-            default:
-                throw engineError("不支持的链类型")
-            }
-
-            if !dryRun {
-                recentTronOverviews.removeValue(forKey: rt.resolved.address)
-            }
-            if var updated = runtimesByID[walletID] {
-                updated.lastSweepTx = outcome.txid
-                updated.lastSweepAt = Date()
-                updated.status = .idle
-                runtimesByID[walletID] = updated
-            }
-            eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")手动转账成功 [\(rt.displayName)]: \(outcome.sentAmountText) → \(trimmedTarget) (\(outcome.txid))")
-            if config.settings.notifyEnabled {
-                Notifier.shared.notify(
-                    title: dryRun ? "CryptoSweep 模拟转账完成" : "CryptoSweep 转账已广播",
-                    body: "\(rt.displayName): \(outcome.sentAmountText) → \(Format.shortAddress(trimmedTarget))"
-                )
-            }
-            onStateChange?()
-            return outcome
-        } catch {
-            if var updated = runtimesByID[walletID] {
-                updated.status = .error
-                updated.lastError = "转账失败: \(error.localizedDescription)"
-                runtimesByID[walletID] = updated
-            }
-            eventLog.log("error", "手动转账失败 [\(rt.displayName)]: \(error.localizedDescription)")
-            onStateChange?()
-            throw error
-        }
-    }
-
     /// Executes one or more user-selected asset transfers in safe order (tokens FIRST, native coin LAST).
     func manualTransferBatch(
         walletID: String,
@@ -2251,10 +2132,5 @@ final class MonitorEngine {
             throw engineError("阈值数值无效或超出范围: \(display)")
         }
         return raw
-    }
-
-    /// Converts raw units to a display Double (approximate, for UI/messages).
-    private func u256ToDouble(_ raw: U256, decimals: Int) -> Double {
-        raw.toDouble(decimals: decimals)
     }
 }

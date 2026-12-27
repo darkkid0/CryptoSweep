@@ -1,15 +1,15 @@
 import Foundation
 
 let usageText = """
-CryptoSweep — macOS 菜单栏加密钱包监测 / 归集工具
+CryptoSweep — macOS 菜单栏加密钱包监测 / 自动转账工具
 
 用法:
   cryptosweep              启动菜单栏应用（后台运行）
-  cryptosweep --tick       无界面执行一次监测轮询（含归集判断）后退出，便于脚本/测试
+  cryptosweep --tick       无界面执行一次监测轮询（含自动转账判断）后退出，便于脚本/测试
   cryptosweep selftest     运行密码学核心自检（离线）
   cryptosweep derive       从配置文件推导各钱包地址
-  cryptosweep check        一次性查询配置中所有钱包余额与 RMB 价值
-  cryptosweep lookup <地址> 直接查询任意 BTC / ETH / TRON 地址全部币种余额与 RMB 价值
+  cryptosweep check        一次性查询配置中所有钱包余额与法币估值
+  cryptosweep lookup <地址> 直接查询任意 BTC / ETH / TRON 地址全部币种余额与法币估值
   cryptosweep generate     生成新钱包（--chain btc|eth|tron，--testnet 测试网，--save 写入配置，--show-secrets 显示助记词/私钥）
   cryptosweep help         显示本帮助
 """
@@ -20,11 +20,6 @@ if args.count >= 2 && !isSpecialFlag {
     switch args[1] {
     case "selftest":
         exit(SelfTest.run() ? 0 : 1)
-#if DEBUG
-    case "debug-arith":
-        DebugArith.run()
-        exit(0)
-#endif
     case "derive":
         exit(CLI.derive())
     case "check":

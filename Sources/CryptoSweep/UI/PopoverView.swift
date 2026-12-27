@@ -68,7 +68,7 @@ struct PopoverRootView: View {
             footer
         }
         .animation(.easeInOut(duration: 0.16), value: model.refreshNotice)
-        .frame(width: 420)
+        .frame(width: 444)
         // Invisible shortcut buttons (active while popover window is key)
         .background(shortcutButtons)
         .sheet(item: $activeSheet) { sheet in
@@ -157,71 +157,116 @@ struct PopoverRootView: View {
                 )
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
     }
 
-    private var portfolioHero: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("总资产估值（\(fiat.rawValue)）")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.secondary)
-                Text(Format.fiat(model.totalCNY, currency: fiat))
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                HStack(spacing: 4) {
-                    Text("\(enabledCount) 个启用")
-                    if let updated = model.lastUpdated {
-                        Text("·")
-                        Text("更新于 " + Format.timeAgo(updated))
-                    }
-                }
-                .font(.system(size: 10.5))
-                .foregroundColor(.secondary)
+    private var portfolioAllocation: [AllocationBar.Segment] {
+        guard model.totalCNY > 0 else { return [] }
+        // Deduplicate by (baseChain, address, contract) just like MonitorEngine.computeTotalCNY.
+        var seen: [String: (symbol: String, chain: Chain, value: Double)] = [:]
+        for rt in model.runtimes where rt.config.enabled {
+            let pKey = TokenCatalog.portfolioAssetKey(baseChain: rt.baseChain, address: rt.resolved.address, contract: rt.primaryContractKey)
+            if let v = rt.valueCNY, v > 0, (rt.lastError == nil || seen[pKey] == nil) {
+                seen[pKey] = (rt.resolved.symbol, rt.baseChain, v)
             }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 5) {
-                Toggle(isOn: masterBinding) {
-                    Text("自动转账")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .help("开启后，达到阈值且配置就绪的钱包将按策略执行自动转账")
-
-                if model.config.settings.sweepDryRun {
-                    PillTag(text: "DRY-RUN 模拟", color: .orange)
-                } else if model.config.settings.autoSweepMaster {
-                    if model.config.settings.autoTransferMode == .confirmNotify {
-                        PillTag(text: "达阈值通知确认", color: .orange)
-                    } else {
-                        PillTag(text: "全自动广播", color: .green)
-                    }
-                } else {
-                    PillTag(text: "已暂停", color: .secondary)
+            for h in rt.extraHoldings {
+                let eKey = TokenCatalog.portfolioAssetKey(baseChain: rt.baseChain, address: rt.resolved.address, contract: h.contract)
+                if let v = h.valueCNY, v > 0, seen[eKey] == nil {
+                    seen[eKey] = (h.symbol, rt.baseChain, v)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    (model.config.settings.autoSweepMaster && !model.config.settings.sweepDryRun)
-                        ? Color.green.opacity(0.32)
-                        : Color.primary.opacity(0.08),
-                    lineWidth: 0.75
+        var bySymbol: [String: (chain: Chain, value: Double)] = [:]
+        for item in seen.values {
+            let prev = bySymbol[item.symbol]?.value ?? 0
+            bySymbol[item.symbol] = (item.chain, prev + item.value)
+        }
+        let sum = bySymbol.values.reduce(0.0) { $0 + $1.value }
+        guard sum > 0 else { return [] }
+        return bySymbol
+            .sorted { $0.value.value > $1.value.value }
+            .map { sym, info in
+                let fallback = ChainStyle.forChain(info.chain).color
+                return AllocationBar.Segment(
+                    id: sym,
+                    symbol: sym,
+                    share: info.value / sum,
+                    color: ChainStyle.tokenColor(symbol: sym, fallback: fallback)
                 )
+            }
+    }
+
+    private var portfolioHero: some View {
+        let allocation = portfolioAllocation
+        let isLiveAuto = model.config.settings.autoSweepMaster && !model.config.settings.sweepDryRun
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("总资产估值")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                        PillTag(text: fiat.rawValue, color: .secondary)
+                    }
+                    Text(Format.fiat(model.totalCNY, currency: fiat))
+                        .font(.system(size: 27, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(model.hasAnyError ? Color.red : (model.hasAnyPendingApproval ? Color.orange : Color.green))
+                            .frame(width: 6, height: 6)
+                        Text("\(enabledCount) 个启用")
+                        if let updated = model.lastUpdated {
+                            Text("·")
+                            Text("更新于 " + Format.timeAgo(updated))
+                        }
+                    }
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    Toggle(isOn: masterBinding) {
+                        Text("自动转账")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("开启后，达到阈值且配置就绪的钱包将按策略执行自动转账")
+
+                    if model.config.settings.sweepDryRun {
+                        PillTag(text: "DRY-RUN 模拟", color: .orange, icon: "testtube.2")
+                    } else if model.config.settings.autoSweepMaster {
+                        if model.config.settings.autoTransferMode == .confirmNotify {
+                            PillTag(text: "通知确认", color: .orange, icon: "bell.badge.fill")
+                        } else {
+                            PillTag(text: "全自动广播", color: .green, icon: "bolt.fill")
+                        }
+                    } else {
+                        PillTag(text: "已暂停", color: .secondary, icon: "pause.fill")
+                    }
+                }
+            }
+
+            if allocation.count > 1 {
+                Divider().opacity(0.55)
+                AllocationBar(segments: allocation)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .surfaceCard(
+            cornerRadius: 12,
+            fillOpacity: 0.84,
+            tint: isLiveAuto ? Color.green.opacity(0.03) : nil,
+            borderColor: isLiveAuto ? Color.green.opacity(0.32) : Color.primary.opacity(0.08)
         )
     }
 
@@ -428,9 +473,9 @@ struct PopoverRootView: View {
                 }
                 .help("退出 CryptoSweep (⌘Q)")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.35))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(.ultraThinMaterial)
         }
     }
 }
@@ -472,12 +517,12 @@ struct WalletRowView: View {
     private var readiness: AutoTransferReadiness { model.autoTransferReadiness(for: rt) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 10) {
                 ChainBadge(
                     chain: rt.config.chain,
                     symbol: rt.resolved.symbol,
-                    size: 32,
+                    size: 34,
                     statusColor: statusColor
                 )
 
@@ -552,7 +597,26 @@ struct WalletRowView: View {
                     .help("点击查看全部币种与合约地址详情")
             }
 
-            if let paused = rt.config.autoTransferPausedReason, !paused.isEmpty {
+            if let err = rt.lastError, rt.status == .error {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.red)
+                        .padding(.top, 1)
+                    Text(err)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.red.opacity(0.95))
+                        .lineLimit(2)
+                        .help(err)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.red.opacity(0.08))
+                )
+            } else if let paused = rt.config.autoTransferPausedReason, !paused.isEmpty {
                 HStack(spacing: 5) {
                     Image(systemName: "pause.circle.fill")
                         .font(.system(size: 10.5))
@@ -603,11 +667,15 @@ struct WalletRowView: View {
                 HStack(spacing: 5) {
                     if rt.status == .sweeping {
                         ProgressView().controlSize(.mini)
+                    } else {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
                     }
-                    Text(statusText)
-                        .font(.system(size: 11))
+                    Text(compactStatusText)
+                        .font(.system(size: 11, weight: rt.pendingAutoTransferApproval ? .medium : .regular))
                         .foregroundColor(statusTextColor)
-                        .lineLimit(2)
+                        .lineLimit(1)
                         .help(statusText)
                 }
 
@@ -639,6 +707,11 @@ struct WalletRowView: View {
                             .controlSize(.mini)
                             .help("诊断可转币种，选择已保存收款钱包或新建冷钱包后转出")
                     }
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.10))
+                        .frame(width: 0.75, height: 14)
+                        .padding(.horizontal, 1)
                 }
 
                 HStack(spacing: 1) {
@@ -676,20 +749,17 @@ struct WalletRowView: View {
                 historyList
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.92 : 0.72))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    rt.status == .error
-                        ? Color.red.opacity(0.32)
-                        : (isHovered ? Color.primary.opacity(0.14) : Color.primary.opacity(0.08)),
-                    lineWidth: 0.75
-                )
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .surfaceCard(
+            cornerRadius: 11,
+            fillOpacity: isHovered ? 0.94 : 0.80,
+            borderColor: rt.status == .error
+                ? Color.red.opacity(0.32)
+                : (rt.pendingAutoTransferApproval
+                   ? Color.orange.opacity(0.40)
+                   : (isHovered ? Color.primary.opacity(0.15) : Color.primary.opacity(0.08))),
+            elevated: isHovered
         )
         .opacity(rt.config.enabled ? 1.0 : 0.72)
         .onHover { hovering in
@@ -859,6 +929,22 @@ struct WalletRowView: View {
         case .ready: return .orange
         case .sweeping: return .blue
         default: return .secondary
+        }
+    }
+
+    private var compactStatusText: String {
+        if rt.pendingAutoTransferApproval { return "待确认转出" }
+        switch rt.status {
+        case .error: return "查询异常"
+        case .queryOnly: return "仅查询"
+        case .disabled: return "已停用"
+        case .ready: return rt.config.sweepEnabled ? "已达阈值" : "已达阈值 · 未开启自动"
+        case .sweeping: return "转账中…"
+        case .idle:
+            if let checked = rt.lastChecked {
+                return "正常 · " + Format.timeAgo(checked)
+            }
+            return "等待查询…"
         }
     }
 

@@ -54,8 +54,8 @@ struct WalletDetailView: View {
                 }
             }
         }
-        .frame(width: 590)
-        .frame(minHeight: 490, maxHeight: 720)
+        .frame(width: 600)
+        .frame(minHeight: 500, maxHeight: 730)
         .onAppear {
             loadTronResourceIfNeeded()
         }
@@ -181,27 +181,43 @@ struct WalletDetailView: View {
                             .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
                     )
 
-                    // TRON Energy / Bandwidth resource bar
+                    // TRON Energy / Bandwidth resource telemetry
                     if baseChain == .tron, let res = tronResource {
-                        HStack(spacing: 12) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(res.energyAvailable >= 65_000 ? .green : .orange)
-                                Text("能量 \(res.energyAvailable) / \(res.energyLimit)")
-                                    .font(.system(size: 11, design: .rounded))
-                                    .monospacedDigit()
+                        let energyRatio = res.energyLimit > 0 ? Double(res.energyAvailable) / Double(res.energyLimit) : 0
+                        let energyColor: Color = res.energyAvailable >= 65_000 ? .green : .orange
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 12) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(energyColor)
+                                    Text("能量 \(res.energyAvailable) / \(res.energyLimit)")
+                                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                                        .monospacedDigit()
+                                }
+                                HStack(spacing: 5) {
+                                    Image(systemName: "waveform.path")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(.accentColor)
+                                    Text("带宽 \(res.bandwidthAvailable)")
+                                        .font(.system(size: 11, design: .rounded))
+                                        .monospacedDigit()
+                                }
+                                Spacer()
+                                if res.energyAvailable >= 65_000 {
+                                    PillTag(text: "能量充足", color: .green)
+                                }
                             }
-                            HStack(spacing: 5) {
-                                Image(systemName: "waveform.path")
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.accentColor)
-                                Text("带宽 \(res.bandwidthAvailable)")
-                                    .font(.system(size: 11, design: .rounded))
-                                    .monospacedDigit()
+                            if res.energyLimit > 0 {
+                                MetricBar(ratio: energyRatio, color: energyColor, height: 3.5)
                             }
-                            Spacer()
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.primary.opacity(0.03))
+                        )
                         .foregroundColor(.secondary)
                     }
 
@@ -226,14 +242,7 @@ struct WalletDetailView: View {
                     }
                 }
                 .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.82))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
+                .surfaceCard(cornerRadius: 12, fillOpacity: 0.85)
 
                 if let err = rt.lastError, liveSnapshot == nil {
                     BannerCard(style: .error, title: "最近查询异常", message: err)
@@ -279,14 +288,7 @@ struct WalletDetailView: View {
                         }
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.70))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
+                .surfaceCard(cornerRadius: 11, fillOpacity: 0.78)
 
                 // Unpriced / unknown tokens
                 if !unpriced.isEmpty {
@@ -478,14 +480,8 @@ struct WalletDetailView: View {
             }
 
             if let share {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.06))
-                        Capsule().fill(color.opacity(0.72)).frame(width: max(3, proxy.size.width * share))
-                    }
-                }
-                .frame(height: 3)
-                .padding(.leading, 38)
+                MetricBar(ratio: share, color: color, height: 3.5)
+                    .padding(.leading, 38)
             }
 
             if !item.contract.isEmpty {

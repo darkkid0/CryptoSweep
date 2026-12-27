@@ -135,32 +135,6 @@ struct U256: Equatable, Hashable, Comparable, CustomStringConvertible {
 
     // MARK: shifts
 
-    func shiftedLeft(_ k: Int) -> U256 {
-        if k >= 256 { return .zero }
-        if k == 0 { return self }
-        var out = [UInt64](repeating: 0, count: 4)
-        if k < 64 {
-            for i in 0..<4 {
-                var v = w[i] << UInt64(k)
-                if i < 3 { v |= w[i + 1] >> UInt64(64 - k) }
-                out[i] = v
-            }
-        } else {
-            let limbShift = k / 64
-            let bitShift = k % 64
-            for i in 0..<4 {
-                let src = i - limbShift
-                if src < 0 || src >= 4 { continue }
-                var v = w[src] << UInt64(bitShift)
-                if bitShift > 0 && src + 1 < 4 {
-                    v |= w[src + 1] >> UInt64(64 - bitShift)
-                }
-                out[i] = v
-            }
-        }
-        return U256(limbsMSB: out)
-    }
-
     func shiftedRight(_ k: Int) -> U256 {
         if k >= 256 { return .zero }
         if k == 0 { return self }

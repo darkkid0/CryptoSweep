@@ -57,7 +57,6 @@ struct TransferWizardView: View {
     @State private var tronResource: TronApi.AccountResource?
 
     // Step 4: batch execution state
-    @State private var isExecuting = false
     @State private var executionPlan: [BatchTransferPlanItem] = []
     @State private var executionResults: [String: BatchTransferOutcomeItem] = [:]
     @State private var executionFinished = false
@@ -318,11 +317,20 @@ struct TransferWizardView: View {
                     )
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text("可转出币种")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.secondary)
                             PillTag(text: "\(eligible.count) 可转", color: .green)
+                            if !orderedSelected.isEmpty {
+                                let selectedFiat = orderedSelected.reduce(0.0) { acc, a in
+                                    acc + (parseAmount(for: a).estimatedFiat ?? 0)
+                                }
+                                let summary = selectedFiat > 0
+                                    ? "已选 \(orderedSelected.count) 项 · ≈ \(Format.fiat(selectedFiat, currency: displayFiat))"
+                                    : "已选 \(orderedSelected.count) 项"
+                                PillTag(text: summary, color: .accentColor)
+                            }
                             Spacer()
                             if eligible.count > 1 {
                                 Button(selectedAssetIDs.count == eligible.count ? "取消全选" : "全选可转币种") {
@@ -1064,56 +1072,59 @@ struct TransferWizardView: View {
                 }
 
                 // Route card: From -> To
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("转出钱包")
-                            .font(.system(size: 10.5, weight: .semibold))
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("转出钱包")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text(rt.displayName)
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        Text(rt.resolved.address)
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(.secondary)
-                        Spacer()
-                        Text(rt.displayName)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .textSelection(.enabled)
                     }
-                    Text(rt.resolved.address)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .textSelection(.enabled)
 
-                    Divider()
-
-                    HStack(spacing: 6) {
-                        Text("收款钱包")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.secondary)
-                        PillTag(text: targetBadge, color: (targetDest?.isVerified ?? false) ? .green : .accentColor)
-                        Spacer()
-                        Text(targetTitle)
-                            .font(.system(size: 11.5, weight: .semibold))
-                        CopyIconButton(textToCopy: targetAddr, help: "复制收款完整地址")
-                        ExplorerLinkButton(
-                            url: ExplorerURL.address(
-                                targetAddr,
-                                baseChain: baseChain,
-                                testnet: model.config.settings.testnet,
-                                evmChainId: model.config.providers.ethChainId
-                            ),
-                            help: "在区块浏览器中查看收款地址"
-                        )
+                    HStack(spacing: 8) {
+                        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.75)
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(.accentColor)
+                        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.75)
                     }
-                    Text(targetAddr)
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundColor(.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("收款钱包")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            PillTag(text: targetBadge, color: (targetDest?.isVerified ?? false) ? .green : .accentColor)
+                            Spacer()
+                            Text(targetTitle)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            CopyIconButton(textToCopy: targetAddr, help: "复制收款完整地址")
+                            ExplorerLinkButton(
+                                url: ExplorerURL.address(
+                                    targetAddr,
+                                    baseChain: baseChain,
+                                    testnet: model.config.settings.testnet,
+                                    evmChainId: model.config.providers.ethChainId
+                                ),
+                                help: "在区块浏览器中查看收款地址"
+                            )
+                        }
+                        Text(targetAddr)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundColor(.primary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
+                .padding(13)
+                .surfaceCard(cornerRadius: 11, fillOpacity: 0.84)
 
                 // Ordered transfer items with live fee estimates
                 VStack(alignment: .leading, spacing: 8) {
@@ -1645,7 +1656,6 @@ struct TransferWizardView: View {
         executionPlan = plan
         executionResults = [:]
         executionFinished = false
-        isExecuting = true
         step = .execute
 
         let dryRun = model.config.settings.sweepDryRun
@@ -1660,7 +1670,6 @@ struct TransferWizardView: View {
             for r in results {
                 executionResults[r.id] = r
             }
-            isExecuting = false
             executionFinished = true
             if !dryRun && results.contains(where: \.succeeded) {
                 Task {
