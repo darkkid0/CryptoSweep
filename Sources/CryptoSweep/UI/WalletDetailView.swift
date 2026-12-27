@@ -7,6 +7,7 @@ struct WalletDetailView: View {
     @ObservedObject var model: AppModel
     let walletID: String
     let onEdit: (WalletConfig) -> Void
+    let onTransfer: (String?) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var isRequerying = false
@@ -14,23 +15,6 @@ struct WalletDetailView: View {
     @State private var queryError: String?
     @State private var queryTask: Task<Void, Never>?
     @State private var tronResource: TronApi.AccountResource?
-
-    // Transfer panel state (inline navigation avoids macOS 13 nested-sheet quirks)
-    @State private var activeTransferAsset: TransferAsset?
-    @State private var recipientInput = ""
-    @State private var sendAll = false
-    @State private var amountInput = ""
-    @State private var confirmTransfer = false
-    @State private var isSending = false
-    @State private var transferError: String?
-    @State private var transferOutcome: TransferOutcome?
-    @State private var feeEstimate: TransferFeeEstimate?
-    @State private var feeEstimateAssetID: String?
-    @State private var feeEstimateWasSendAll = false
-    @State private var isEstimatingFee = false
-    @State private var estimateTask: Task<Void, Never>?
-    @State private var recipientEstimateDebounce: Task<Void, Never>?
-    @State private var savedContactNotice: String?
 
     private var runtime: WalletRuntime? {
         model.runtimes.first(where: { $0.id == walletID })
@@ -56,11 +40,7 @@ struct WalletDetailView: View {
         VStack(spacing: 0) {
             if let rt = runtime {
                 let holdings = buildHoldings(for: rt)
-                if let asset = activeTransferAsset {
-                    transferPanel(rt: rt, selectedAsset: asset, holdings: holdings)
-                } else {
-                    detailPanel(rt: rt, holdings: holdings)
-                }
+                detailPanel(rt: rt, holdings: holdings)
             } else {
                 SheetHeader(icon: "wallet.pass", tint: .secondary, title: "钱包详情")
                 Text("未找到该钱包（可能已被删除）")
@@ -81,8 +61,6 @@ struct WalletDetailView: View {
         }
         .onDisappear {
             queryTask?.cancel()
-            estimateTask?.cancel()
-            recipientEstimateDebounce?.cancel()
         }
     }
 
@@ -96,7 +74,7 @@ struct WalletDetailView: View {
         let updatedAt = liveSnapshot?.queriedAt ?? rt.lastChecked
         let transferableHoldings = holdings.filter { $0.eligibility.isAvailable }
         let footerDisableReason = transferableHoldings.isEmpty
-            ? (holdings.first?.eligibility.reason ?? "当前没有可转账的资产")
+            ? (holdings.first?.eligibility.reason ?? "当前没有可转出的资产")
             : nil
 
         SheetHeader(
@@ -136,6 +114,9 @@ struct WalletDetailView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 PillTag(text: baseStyle.shortLabel, color: baseStyle.color)
+                                if rt.config.isVault {
+                                    PillTag(text: rt.config.verifiedLocally ? "已验证冷钱包" : "收款冷钱包", color: rt.config.verifiedLocally ? .green : .indigo)
+                                }
                                 if liveSnapshot != nil {
                                     PillTag(text: "实时快照", color: .green)
                                 }
@@ -267,8 +248,8 @@ struct WalletDetailView: View {
                     BannerCard(style: .info, message: note)
                 }
 
-                if rt.config.threshold > 0 || !rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rt.config.autoGenerateTarget {
-                    sweepSummaryCard(for: rt, isTestnet: isTestnet)
+                if !rt.config.isVault && (rt.config.threshold > 0 || !rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rt.config.sweepEnabled || rt.config.autoTransferPausedReason != nil) {
+                    autoTransferSummaryCard(for: rt, isTestnet: isTestnet)
                 }
 
                 // All recognized holdings
@@ -350,11 +331,11 @@ struct WalletDetailView: View {
                                     Text("暂无估值")
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.secondary)
-                                    Button("转账") {}
+                                    Button("转出") {}
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
                                         .disabled(true)
-                                        .help("未识别合约或缺少小数位，暂不支持转账")
+                                        .help("未识别合约或缺少小数位，暂不支持转出")
                                 }
                                 HStack(alignment: .top, spacing: 4) {
                                     Text("合约")
@@ -373,7 +354,7 @@ struct WalletDetailView: View {
                                         help: "在区块浏览器中查看该合约"
                                     )
                                 }
-                                Text("不可转账：未识别合约或缺少小数位")
+                                Text("不可转出：未识别合约或缺少小数位")
                                     .font(.system(size: 10))
                                     .foregroundColor(.secondary.opacity(0.85))
                             }
@@ -423,15 +404,14 @@ struct WalletDetailView: View {
             Spacer(minLength: 8)
 
             Button {
-                if let first = transferableHoldings.first {
-                    openTransfer(rt: rt, asset: first.asset)
-                }
+                queryTask?.cancel()
+                onTransfer(nil)
             } label: {
-                Label("转账到指定地址", systemImage: "paperplane.fill")
+                Label("转出资产…", systemImage: "paperplane.fill")
             }
             .buttonStyle(.borderedProminent)
             .disabled(transferableHoldings.isEmpty)
-            .help(footerDisableReason ?? "向指定公开地址发起转账")
+            .help(footerDisableReason ?? "进入 4 步转出向导：选择币种 → 选择或创建收款钱包 → 确认转入")
 
             Button("关闭") {
                 queryTask?.cancel()
@@ -541,30 +521,31 @@ struct WalletDetailView: View {
                             .foregroundColor(.orange)
                             .lineLimit(2)
                     } else {
-                        Text("支持直接转出到指定地址")
+                        Text("支持转出到已保存钱包或新冷钱包")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary.opacity(0.75))
                     }
                     Spacer(minLength: 8)
                     Button {
-                        if let rt = runtime { openTransfer(rt: rt, asset: item.asset) }
+                        queryTask?.cancel()
+                        onTransfer(item.asset.id)
                     } label: {
-                        Label("转账", systemImage: "paperplane")
+                        Label("转出", systemImage: "paperplane")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("将 \(item.symbol) 转账到指定地址")
+                    .help("将 \(item.symbol) 转出到收款钱包")
                 case .unavailable(let reason):
                     Image(systemName: "info.circle")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
-                    Text("不可转账：\(reason)")
+                    Text("不可转出：\(reason)")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                         .lineLimit(2)
                     Spacer(minLength: 8)
                     Button {} label: {
-                        Label("转账", systemImage: "paperplane")
+                        Label("转出", systemImage: "paperplane")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -578,720 +559,30 @@ struct WalletDetailView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Inline Transfer Panel
-
-    @ViewBuilder
-    private func transferPanel(rt: WalletRuntime, selectedAsset: TransferAsset, holdings: [DisplayHolding]) -> some View {
-        let baseChain = rt.baseChain
-        let baseStyle = ChainStyle.forChain(baseChain)
-        let currentHolding = holdings.first(where: { $0.asset.id == selectedAsset.id })
-        let liveAsset = currentHolding?.asset ?? selectedAsset
-        let eligibility = currentHolding?.eligibility ?? MonitorEngine.evaluateTransferEligibility(
-            canSweep: rt.resolved.canSweep,
-            isBusy: rt.status == .sweeping,
-            hasConfigError: rt.resolved.error != nil,
-            asset: liveAsset,
-            nativeBalanceRaw: nil,
-            tronFeeLimitSun: model.config.settings.tronFeeLimitSun
-        )
-        let recipientValidation = MonitorEngine.validateRecipient(
-            recipientInput,
-            baseChain: baseChain,
-            sourceAddress: rt.resolved.address,
-            testnet: model.config.settings.testnet
-        )
-        let contacts = model.config.addressBook.filter { $0.chain == baseChain }
-        let amountCheck = parseTransferAmount(for: liveAsset)
-        let estimateMatches = (feeEstimateAssetID == liveAsset.id && feeEstimateWasSendAll == sendAll)
-        let displayedFeeEstimate = (feeEstimateAssetID == liveAsset.id) ? feeEstimate : nil
-        let displayedNetReceiveText: String? = {
-            if sendAll {
-                if liveAsset.isNative && (baseChain == .btc || baseChain == .eth) {
-                    return estimateMatches ? displayedFeeEstimate?.netReceiveText : nil
-                }
-                return liveAsset.balanceText
-            }
-            if case .exact(let raw) = amountCheck.mode {
-                return String(format: "%.8g %@", raw.toDouble(decimals: liveAsset.decimals), liveAsset.symbol)
-            }
-            return nil
-        }()
-        let canSubmit = transferOutcome == nil
-            && !isSending
-            && eligibility.isAvailable
-            && recipientValidation.isValid
-            && amountCheck.mode != nil
-
-        SheetHeader(
-            icon: "paperplane.fill",
-            tint: ChainStyle.tokenColor(symbol: liveAsset.symbol, fallback: baseStyle.color),
-            title: "转账 · \(liveAsset.symbol)",
-            subtitle: "从「\(rt.displayName)」转出至指定地址"
-        ) {
-            Button {
-                estimateTask?.cancel()
-                recipientEstimateDebounce?.cancel()
-                activeTransferAsset = nil
-                transferError = nil
-                transferOutcome = nil
-            } label: {
-                Label("返回详情", systemImage: "chevron.left")
-            }
-            .controlSize(.small)
-            .disabled(isSending)
-        }
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if model.config.settings.sweepDryRun {
-                    BannerCard(style: .warning, title: "DRY-RUN 模拟模式", message: "当前开启了模拟模式，确认后仅记录日志与签名结果，不会真正广播上链。", selectable: false)
-                }
-
-                if let outcome = transferOutcome {
-                    VStack(alignment: .leading, spacing: 8) {
-                        BannerCard(
-                            style: .success,
-                            title: outcome.dryRun ? "模拟转账完成（未广播）" : "转账已广播至链上",
-                            message: "数量：\(outcome.sentAmountText)\n目标：\(outcome.recipient)",
-                            selectable: true
-                        )
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 2) {
-                                Text(outcome.dryRun ? "交易摘要 / 标记" : "交易哈希 (txid)")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                CopyIconButton(textToCopy: outcome.txid, help: "复制交易哈希")
-                                if !outcome.dryRun {
-                                    ExplorerLinkButton(
-                                        url: ExplorerURL.transaction(
-                                            outcome.txid,
-                                            baseChain: baseChain,
-                                            testnet: model.config.settings.testnet,
-                                            evmChainId: model.config.providers.ethChainId
-                                        ),
-                                        help: "在区块浏览器中查看该交易"
-                                    )
-                                }
-                            }
-                            Text(outcome.txid)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.8))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                        )
-                    }
-                } else {
-                    // Asset selection
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("选择转出币种")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(.secondary)
-                        VStack(spacing: 6) {
-                            ForEach(holdings) { h in
-                                let isPicked = h.asset.id == liveAsset.id
-                                Button {
-                                    activeTransferAsset = h.asset
-                                    recipientEstimateDebounce?.cancel()
-                                    transferError = nil
-                                    amountInput = ""
-                                    feeEstimate = nil
-                                    feeEstimateAssetID = nil
-                                    refreshFeeEstimate(rt: rt, asset: h.asset)
-                                } label: {
-                                    HStack(spacing: 9) {
-                                        ChainBadge(symbol: h.symbol, chain: baseChain, size: 24)
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            HStack(spacing: 5) {
-                                                Text(h.symbol)
-                                                    .font(.system(size: 12, weight: .semibold))
-                                                    .foregroundColor(h.eligibility.isAvailable ? .primary : .secondary)
-                                                PillTag(text: h.typeLabel, color: h.typeLabel == "原生" ? baseStyle.color : .secondary)
-                                            }
-                                            if let r = h.eligibility.reason {
-                                                Text(r)
-                                                    .font(.system(size: 10))
-                                                    .foregroundColor(.secondary)
-                                            }
-                                        }
-                                        Spacer()
-                                        Text(h.balanceText)
-                                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                                            .monospacedDigit()
-                                            .foregroundColor(h.eligibility.isAvailable ? .primary : .secondary)
-                                        Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 14))
-                                            .foregroundColor(isPicked ? .accentColor : .secondary.opacity(0.45))
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isPicked ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.025))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(isPicked ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: isPicked ? 1 : 0.75)
-                                    )
-                                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!h.eligibility.isAvailable)
-                                .opacity(h.eligibility.isAvailable ? 1.0 : 0.62)
-                                .help(h.eligibility.reason ?? "选择转出 \(h.symbol)")
-                            }
-                        }
-                    }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.70))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                    )
-
-                    if let warning = eligibility.warning {
-                        BannerCard(style: .warning, title: "注意", message: warning, selectable: false)
-                    } else if let reason = eligibility.reason {
-                        BannerCard(style: .error, title: "当前无法转账", message: reason, selectable: false)
-                    }
-
-                    // Recipient address input + Address Book quick picker
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("接收地址")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            if recipientValidation.isValid && !recipientValidation.isSelfTransfer {
-                                let trimmed = recipientInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let isDuplicate = model.config.addressBook.contains { entry in
-                                    guard entry.chain == baseChain else { return false }
-                                    return baseChain == .eth
-                                        ? entry.address.lowercased() == trimmed.lowercased()
-                                        : entry.address == trimmed
-                                }
-                                if !isDuplicate {
-                                    Button {
-                                        let entry = AddressBookEntry(label: Format.shortAddress(trimmed), chain: baseChain, address: trimmed)
-                                        model.saveContact(entry)
-                                        savedContactNotice = "已存入常用地址簿"
-                                    } label: {
-                                        Label("存为常用", systemImage: "bookmark")
-                                            .font(.system(size: 10.5))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .foregroundColor(.accentColor)
-                                }
-                            }
-                            if let savedContactNotice {
-                                Text(savedContactNotice)
-                                    .font(.system(size: 10))
-                                    .foregroundColor(.green)
-                            }
-                        }
-
-                        if !contacts.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    Text("常用：")
-                                        .font(.system(size: 10))
-                                        .foregroundColor(.secondary)
-                                    ForEach(contacts) { c in
-                                        Button {
-                                            recipientInput = c.address
-                                            savedContactNotice = nil
-                                            refreshFeeEstimate(rt: rt, asset: liveAsset)
-                                        } label: {
-                                            HStack(spacing: 3) {
-                                                Image(systemName: "bookmark.fill")
-                                                    .font(.system(size: 8.5))
-                                                Text(c.label)
-                                                    .font(.system(size: 10.5))
-                                            }
-                                            .foregroundColor(.primary.opacity(0.85))
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(Capsule().fill(Color.primary.opacity(0.06)))
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help(c.address)
-                                    }
-                                }
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            HStack(spacing: 6) {
-                                TextField(recipientPlaceholder(for: baseChain), text: $recipientInput)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .textFieldStyle(.plain)
-                                    .onChange(of: recipientInput) { newValue in
-                                        savedContactNotice = nil
-                                        recipientEstimateDebounce?.cancel()
-                                        if baseChain == .eth && !liveAsset.isNative {
-                                            let check = MonitorEngine.validateRecipient(
-                                                newValue,
-                                                baseChain: baseChain,
-                                                sourceAddress: rt.resolved.address,
-                                                testnet: model.config.settings.testnet
-                                            )
-                                            if check.isValid {
-                                                recipientEstimateDebounce = Task {
-                                                    try? await Task.sleep(nanoseconds: 500_000_000)
-                                                    guard !Task.isCancelled else { return }
-                                                    await MainActor.run {
-                                                        refreshFeeEstimate(rt: rt, asset: liveAsset)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                if !recipientInput.isEmpty {
-                                    Button {
-                                        recipientInput = ""
-                                        savedContactNotice = nil
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 12))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color(nsColor: .textBackgroundColor))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(
-                                        recipientInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                            ? Color.primary.opacity(0.16)
-                                            : (recipientValidation.isValid ? Color.green.opacity(0.45) : Color.red.opacity(0.45)),
-                                        lineWidth: 0.75
-                                    )
-                            )
-
-                            Button {
-                                if let str = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   !str.isEmpty {
-                                    recipientInput = str
-                                    savedContactNotice = nil
-                                    refreshFeeEstimate(rt: rt, asset: liveAsset)
-                                }
-                            } label: {
-                                Label("粘贴", systemImage: "doc.on.clipboard")
-                            }
-                            .controlSize(.small)
-                        }
-
-                        HStack(spacing: 5) {
-                            if recipientInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text(recipientValidation.message)
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.secondary)
-                            } else if recipientValidation.isSelfTransfer {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.orange)
-                                Text(recipientValidation.message)
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.orange)
-                            } else if recipientValidation.isValid {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.green)
-                                Text(recipientValidation.message)
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.green)
-                            } else {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.red)
-                                Text(recipientValidation.message)
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.red)
-                            }
-                        }
-                    }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.70))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                    )
-
-                    // Amount input
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("转账金额")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Picker("", selection: $sendAll) {
-                                Text("指定金额").tag(false)
-                                Text("全部转出").tag(true)
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(width: 170)
-                            .onChange(of: sendAll) { _ in
-                                refreshFeeEstimate(rt: rt, asset: liveAsset)
-                            }
-                        }
-
-                        if sendAll {
-                            HStack {
-                                Text("可用余额：\(liveAsset.balanceText)")
-                                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
-                                    .monospacedDigit()
-                                Spacer()
-                                if liveAsset.isNative && (baseChain == .btc || baseChain == .eth) {
-                                    Text("将自动扣除矿工费 / gas")
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                        } else {
-                            HStack(spacing: 8) {
-                                TextField("输入 \(liveAsset.symbol) 数量", text: $amountInput)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 12.5, design: .rounded))
-                                    .monospacedDigit()
-                                Text(liveAsset.symbol)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(.secondary)
-                                Button("最大") {
-                                    sendAll = true
-                                }
-                                .controlSize(.small)
-                            }
-
-                            HStack {
-                                if let errMsg = amountCheck.error, !amountInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text(errMsg)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.red)
-                                } else {
-                                    Text("可用：\(liveAsset.balanceText)")
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                if let estFiat = amountCheck.estimatedFiat {
-                                    Text("≈ " + Format.fiat(estFiat, currency: displayFiat))
-                                        .font(.system(size: 11, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.70))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                    )
-
-                    // Live fee / energy estimate card
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "gauge.medium")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                            Text("预估网络费用 / 资源")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            if isEstimatingFee {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Button("刷新估算") {
-                                    refreshFeeEstimate(rt: rt, asset: liveAsset)
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 10))
-                                .foregroundColor(.accentColor)
-                            }
-                        }
-
-                        if let est = displayedFeeEstimate {
-                            HStack {
-                                Text(est.feeText)
-                                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                                    .monospacedDigit()
-                                Spacer()
-                                if let feeFiat = est.feeFiat {
-                                    Text("≈ " + Format.fiat(feeFiat, currency: displayFiat))
-                                        .font(.system(size: 11, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            if let net = displayedNetReceiveText {
-                                Text("预计实到：\(net)")
-                                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundColor(.primary.opacity(0.85))
-                            }
-                            if let note = est.detailNote {
-                                Text(note)
-                                    .font(.system(size: 10))
-                                    .foregroundColor(.secondary)
-                            }
-                        } else {
-                            Text(isEstimatingFee ? "正在向节点估算实时费率与资源…" : "点击「刷新估算」查看链上预估费用")
-                                .font(.system(size: 10.5))
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.primary.opacity(0.03))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
-                    )
-
-                    if let transferError {
-                        BannerCard(style: .error, title: "转账失败", message: transferError)
-                    }
-
-                    if !model.config.settings.sweepDryRun {
-                        Text("提示：区块链交易一旦广播不可撤回，请务必核对接收地址、币种网络与预估费用。")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 2)
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-        }
-
-        SheetFooter {
-            if transferOutcome != nil {
-                Spacer()
-                Button("返回详情") {
-                    activeTransferAsset = nil
-                    transferOutcome = nil
-                    transferError = nil
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-            } else {
-                Button("返回详情") {
-                    estimateTask?.cancel()
-                    recipientEstimateDebounce?.cancel()
-                    activeTransferAsset = nil
-                    transferError = nil
-                }
-                .disabled(isSending)
-
-                Spacer()
-
-                Button("取消") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(isSending)
-
-                Button {
-                    confirmTransfer = true
-                } label: {
-                    if isSending {
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.mini)
-                            Text("发送中…")
-                        }
-                    } else {
-                        Text(model.config.settings.sweepDryRun ? "模拟转账" : "确认转账")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canSubmit)
-            }
-        }
-        .confirmationDialog(
-            model.config.settings.sweepDryRun ? "确认模拟转出 \(liveAsset.symbol)？" : "确认立即转出 \(liveAsset.symbol)？",
-            isPresented: $confirmTransfer,
-            titleVisibility: .visible
-        ) {
-            Button(
-                model.config.settings.sweepDryRun ? "执行 dry-run 模拟" : "确认广播转账",
-                role: model.config.settings.sweepDryRun ? nil : .destructive
-            ) {
-                executeTransfer(rt: rt, asset: liveAsset)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            let trimmedTo = recipientInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            let amountText = sendAll
-                ? "全部可用余额（\(liveAsset.balanceText)\(liveAsset.isNative && (baseChain == .btc || baseChain == .eth) ? "，扣除手续费" : "")）"
-                : "\(amountInput.trimmingCharacters(in: .whitespacesAndNewlines)) \(liveAsset.symbol)"
-            let feeLine = displayedFeeEstimate.map {
-                "\n预估费用：\($0.feeText)" + ($0.feeFiat.map { " (≈ \(Format.fiat($0, currency: displayFiat)))" } ?? "")
-            } ?? ""
-            let netLine = displayedNetReceiveText.map { "\n预计实到：\($0)" } ?? ""
-            let warn = model.config.settings.sweepDryRun
-                ? "当前为 dry-run 模式，不会真正广播。"
-                : "交易一旦广播不可撤回，请核对目标地址。"
-            Text("币种：\(liveAsset.symbol)\n数量：\(amountText)\(feeLine)\(netLine)\n目标：\(trimmedTo)\n\(warn)")
-        }
-    }
-
-    private func openTransfer(rt: WalletRuntime, asset: TransferAsset) {
-        recipientEstimateDebounce?.cancel()
-        activeTransferAsset = asset
-        recipientInput = ""
-        sendAll = false
-        amountInput = ""
-        transferError = nil
-        transferOutcome = nil
-        savedContactNotice = nil
-        feeEstimate = nil
-        feeEstimateAssetID = nil
-        feeEstimateWasSendAll = false
-        refreshFeeEstimate(rt: rt, asset: asset)
-    }
-
-    private func refreshFeeEstimate(rt: WalletRuntime, asset: TransferAsset) {
-        estimateTask?.cancel()
-        let requestedSendAll = sendAll
-        let mode = parseTransferAmount(for: asset).mode ?? (requestedSendAll ? .all : .exact(asset.balanceRaw))
-        let to = recipientInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        isEstimatingFee = true
-        estimateTask = Task {
-            let est = await model.engine.estimateTransferFee(
-                walletID: rt.id,
-                asset: asset,
-                amountMode: mode,
-                recipient: to.isEmpty ? nil : to
-            )
-            guard !Task.isCancelled else { return }
-            isEstimatingFee = false
-            feeEstimate = est
-            feeEstimateAssetID = asset.id
-            feeEstimateWasSendAll = requestedSendAll
-            if let r = est?.tronResource {
-                tronResource = r
-            }
-        }
-    }
-
-    private func loadTronResourceIfNeeded() {
-        guard let rt = runtime, rt.baseChain == .tron else { return }
-        let address = rt.resolved.address
-        Task {
-            if let res = await model.engine.fetchTronResource(address: address) {
-                tronResource = res
-            }
-        }
-    }
-
-    private func recipientPlaceholder(for baseChain: Chain) -> String {
-        switch baseChain {
-        case .btc: return model.config.settings.testnet ? "tb1… / m… / n… / 2…" : "bc1… / 1… / 3…"
-        case .eth: return "0x…"
-        case .tron: return "T… 或 41… hex"
-        default: return "输入目标地址"
-        }
-    }
-
-    private func parseTransferAmount(for asset: TransferAsset) -> (mode: TransferAmountMode?, error: String?, estimatedFiat: Double?) {
-        if sendAll {
-            return (.all, nil, asset.priceCNY.map { asset.balanceDisplay * $0 })
-        }
-        let trimmed = amountInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return (nil, "请输入转账金额", nil)
-        }
-        guard let value = Double(trimmed), value.isFinite, value > 0 else {
-            return (nil, "金额必须是大于 0 的数字", nil)
-        }
-        guard let raw = U256.fromDisplay(value, decimals: asset.decimals), !raw.isZero else {
-            return (nil, "金额超出精度或范围", nil)
-        }
-        if raw > asset.balanceRaw {
-            return (nil, "超过可用余额（\(asset.balanceText)）", nil)
-        }
-        if asset.baseChain == .btc && asset.isNative && raw < U256(546) {
-            return (nil, "BTC 转账金额不能低于 546 sat (0.00000546 BTC)", nil)
-        }
-        return (.exact(raw), nil, asset.priceCNY.map { value * $0 })
-    }
-
-    private func executeTransfer(rt: WalletRuntime, asset: TransferAsset) {
-        guard let mode = parseTransferAmount(for: asset).mode else { return }
-        let target = recipientInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        isSending = true
-        transferError = nil
-        Task {
-            do {
-                let outcome = try await model.engine.manualTransfer(
-                    walletID: rt.id,
-                    asset: asset,
-                    recipient: target,
-                    amountMode: mode
-                )
-                isSending = false
-                transferOutcome = outcome
-                if !outcome.dryRun {
-                    liveSnapshot = nil
-                    Task {
-                        try? await Task.sleep(nanoseconds: 2_000_000_000)
-                        await model.engine.refreshNow()
-                    }
-                }
-            } catch {
-                isSending = false
-                transferError = error.localizedDescription
-            }
-        }
-    }
-
-    private func sweepSummaryCard(for rt: WalletRuntime, isTestnet: Bool) -> some View {
+    private func autoTransferSummaryCard(for rt: WalletRuntime, isTestnet: Bool) -> some View {
         let target = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let readiness = model.autoTransferReadiness(for: rt)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right.circle")
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
-                Text("监测与归集配置")
+                Text("达阈值自动转账配置")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.secondary)
+                PillTag(
+                    text: readiness.isReady ? "已就绪" : "待补全",
+                    color: readiness.isReady ? .green : .orange
+                )
                 Spacer()
-                Text(rt.config.sweepMode == .all ? "全部归集" : "保留阈值，归集超出部分")
+                Text(rt.config.sweepMode == .all ? "全部转出" : "保留阈值，转出超出部分")
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
             }
 
             if rt.config.threshold > 0 {
                 HStack {
-                    Text("归集阈值")
+                    Text("触发阈值")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -1302,17 +593,38 @@ struct WalletDetailView: View {
                 }
             }
 
+            if rt.config.nativeGasReserve > 0 && (rt.baseChain == .eth || rt.baseChain == .tron) {
+                HStack {
+                    Text("原生币保底 Gas 留存")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(String(format: "%.6g", rt.config.nativeGasReserve)) \(rt.baseChain == .tron ? "TRX" : "ETH")")
+                        .font(.system(size: 11, design: .rounded))
+                        .monospacedDigit()
+                }
+            }
+
+            if rt.config.includeExtraTokensOnAutoTransfer && (rt.config.chain == .eth || rt.config.chain == .tron) {
+                Text("顺带转出同地址已识别代币（执行顺序：先代币，后原生币）")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+            }
+
             if !target.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 2) {
-                        Text("目标地址")
+                    HStack(spacing: 4) {
+                        Text("收款目标")
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
+                        if let label = readiness.resolvedTargetLabel {
+                            PillTag(text: label, color: .accentColor)
+                        }
                         Spacer()
-                        CopyIconButton(textToCopy: target, help: "复制完整目标地址")
+                        CopyIconButton(textToCopy: target, help: "复制完整收款地址")
                         ExplorerLinkButton(
                             url: ExplorerURL.address(target, baseChain: rt.baseChain, testnet: isTestnet, evmChainId: model.config.providers.ethChainId),
-                            help: "在区块浏览器中查看目标地址"
+                            help: "在区块浏览器中查看收款地址"
                         )
                     }
                     Text(target)
@@ -1321,16 +633,12 @@ struct WalletDetailView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if rt.config.autoGenerateTarget {
-                HStack {
-                    Text("目标地址")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Text("达到阈值时自动生成新冷钱包")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                }
+            }
+
+            if !readiness.issues.isEmpty {
+                Text("未就绪：\(readiness.issues.joined(separator: "；"))")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.orange)
             }
         }
         .padding(.horizontal, 12)
@@ -1346,97 +654,43 @@ struct WalletDetailView: View {
     }
 
     private func buildHoldings(for rt: WalletRuntime) -> [DisplayHolding] {
-        let primaryContract = rt.config.token?.contract.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let primaryContractLower = primaryContract.lowercased()
         let baseChain = rt.baseChain
         let tokenTypeLabel = (baseChain == .tron) ? "TRC20" : "ERC20"
-        let isBusy = (rt.status == .sweeping)
-        let hasConfigError = (rt.resolved.error != nil)
-        let tronFeeLimit = model.config.settings.tronFeeLimitSun
-
-        if let snap = liveSnapshot {
-            let nativeRaw: U256? = snap.holdings.first(where: { $0.id == "native" })?.balanceRaw ?? .zero
-            return snap.holdings.map { h in
-                let isNative = (h.id == "native")
-                let isPrimary: Bool
-                if isNative {
-                    isPrimary = (rt.config.chain == .btc || rt.config.chain == .eth || rt.config.chain == .tron)
-                } else {
-                    isPrimary = !primaryContractLower.isEmpty && h.contract.lowercased() == primaryContractLower
-                }
-                let asset = TransferAsset(
-                    id: h.id, baseChain: baseChain, symbol: h.symbol, contract: h.contract,
-                    decimals: h.decimals, balanceRaw: h.balanceRaw, balanceDisplay: h.balanceDisplay,
-                    priceCNY: h.priceCNY, isNative: isNative, isKnown: h.isKnown
-                )
-                let elig = MonitorEngine.evaluateTransferEligibility(
-                    canSweep: rt.resolved.canSweep, isBusy: isBusy, hasConfigError: hasConfigError,
-                    asset: asset, nativeBalanceRaw: isNative ? h.balanceRaw : nativeRaw, tronFeeLimitSun: tronFeeLimit
-                )
-                return DisplayHolding(
-                    id: h.id, symbol: h.symbol, typeLabel: isNative ? "原生" : tokenTypeLabel,
-                    contract: h.contract, balanceText: h.balanceText, priceCNY: h.priceCNY,
-                    valueCNY: h.valueCNY, isPrimary: isPrimary, asset: asset, eligibility: elig
-                )
-            }.sorted { lhs, rhs in
-                let lv = lhs.valueCNY ?? -1
-                let rv = rhs.valueCNY ?? -1
-                if lv != rv { return lv > rv }
-                return lhs.isPrimary && !rhs.isPrimary
-            }
-        }
-
-        let primaryIsNative = (rt.config.chain == .btc || rt.config.chain == .eth || rt.config.chain == .tron)
-        let nativeRaw: U256? = {
-            if primaryIsNative { return rt.balanceRaw }
-            if let nativeExtra = rt.extraHoldings.first(where: { $0.id == "native" }) { return nativeExtra.balanceRaw }
-            return rt.lastChecked != nil ? .zero : nil
-        }()
-
-        let primaryAsset = TransferAsset(
-            id: primaryIsNative ? "native" : primaryContractLower,
-            baseChain: baseChain, symbol: rt.resolved.symbol,
-            contract: primaryIsNative ? "" : primaryContract,
-            decimals: rt.decimals, balanceRaw: rt.balanceRaw, balanceDisplay: rt.balanceDisplay,
-            priceCNY: rt.priceCNY, isNative: primaryIsNative, isKnown: true
+        let entries = MonitorEngine.buildWalletTransferAssets(
+            rt: rt,
+            snapshot: liveSnapshot,
+            tronFeeLimitSun: model.config.settings.tronFeeLimitSun
         )
-        let primaryElig = MonitorEngine.evaluateTransferEligibility(
-            canSweep: rt.resolved.canSweep, isBusy: isBusy, hasConfigError: hasConfigError,
-            asset: primaryAsset, nativeBalanceRaw: primaryIsNative ? rt.balanceRaw : nativeRaw, tronFeeLimitSun: tronFeeLimit
-        )
-        var list: [DisplayHolding] = [
-            DisplayHolding(
-                id: primaryIsNative ? "native" : "primary-\(primaryContractLower)",
-                symbol: rt.resolved.symbol, typeLabel: primaryIsNative ? "原生" : tokenTypeLabel,
-                contract: primaryIsNative ? "" : primaryContract,
-                balanceText: rt.balanceText, priceCNY: rt.priceCNY, valueCNY: rt.valueCNY,
-                isPrimary: true, asset: primaryAsset, eligibility: primaryElig
+        return entries.map { entry in
+            let asset = entry.asset
+            let valueFiat = asset.priceCNY.map { asset.balanceDisplay * $0 }
+            return DisplayHolding(
+                id: asset.id,
+                symbol: asset.symbol,
+                typeLabel: asset.isNative ? "原生" : tokenTypeLabel,
+                contract: asset.contract,
+                balanceText: asset.balanceText,
+                priceCNY: asset.priceCNY,
+                valueCNY: valueFiat,
+                isPrimary: entry.isPrimary,
+                asset: asset,
+                eligibility: entry.eligibility
             )
-        ]
-
-        for h in rt.extraHoldings {
-            let isNative = (h.id == "native")
-            let asset = TransferAsset(
-                id: h.id, baseChain: baseChain, symbol: h.symbol, contract: h.contract,
-                decimals: h.decimals, balanceRaw: h.balanceRaw, balanceDisplay: h.balanceDisplay,
-                priceCNY: h.priceCNY, isNative: isNative, isKnown: h.isKnown
-            )
-            let elig = MonitorEngine.evaluateTransferEligibility(
-                canSweep: rt.resolved.canSweep, isBusy: isBusy, hasConfigError: hasConfigError,
-                asset: asset, nativeBalanceRaw: isNative ? h.balanceRaw : nativeRaw, tronFeeLimitSun: tronFeeLimit
-            )
-            list.append(DisplayHolding(
-                id: "extra-\(h.id)", symbol: h.symbol, typeLabel: isNative ? "原生" : tokenTypeLabel,
-                contract: h.contract, balanceText: h.balanceText, priceCNY: h.priceCNY,
-                valueCNY: h.valueCNY, isPrimary: false, asset: asset, eligibility: elig
-            ))
-        }
-
-        return list.sorted { lhs, rhs in
+        }.sorted { lhs, rhs in
             let lv = lhs.valueCNY ?? -1
             let rv = rhs.valueCNY ?? -1
             if lv != rv { return lv > rv }
             return lhs.isPrimary && !rhs.isPrimary
+        }
+    }
+
+    private func loadTronResourceIfNeeded() {
+        guard let rt = runtime, rt.baseChain == .tron else { return }
+        let address = rt.resolved.address
+        Task {
+            if let res = await model.engine.fetchTronResource(address: address) {
+                tronResource = res
+            }
         }
     }
 
@@ -1470,6 +724,7 @@ struct WalletDetailView: View {
     }
 
     private func statusColor(for rt: WalletRuntime) -> Color {
+        if rt.pendingAutoTransferApproval { return .orange }
         switch rt.status {
         case .idle: return .green
         case .ready: return .orange
@@ -1480,12 +735,13 @@ struct WalletDetailView: View {
     }
 
     private func statusText(for rt: WalletRuntime) -> String {
+        if rt.pendingAutoTransferApproval { return "已达阈值 · 待确认转出" }
         switch rt.status {
         case .error: return "查询异常"
         case .queryOnly: return "仅查询（无私钥）"
         case .disabled: return "已停用"
-        case .ready: return "已达阈值" + (rt.config.sweepEnabled ? "" : "（未开启归集）")
-        case .sweeping: return "归集中…"
+        case .ready: return "已达阈值" + (rt.config.sweepEnabled ? "" : "（未开启自动转账）")
+        case .sweeping: return "转账中…"
         case .idle: return "监测正常"
         }
     }

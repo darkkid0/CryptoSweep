@@ -146,6 +146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if model.hasAnyError {
             symbolName = "exclamationmark.circle"
             statusHint = "（存在查询异常）"
+        } else if model.hasAnyPendingApproval {
+            symbolName = "arrow.up.circle.fill"
+            statusHint = "（有钱包待确认转出）"
         } else if model.hasAnyReady {
             symbolName = "arrow.up.circle.fill"
             statusHint = "（有钱包已达阈值）"

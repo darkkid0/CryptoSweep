@@ -97,7 +97,7 @@ enum CLI {
                 failures += 1
             } else {
                 let typeSuffix = resolved.btcType.map { " (\($0.rawValue))" } ?? ""
-                let sweepSuffix = wallet.sweepEnabled ? " [归集开启]" : ""
+                let sweepSuffix = wallet.isVault ? " [收款冷钱包]" : (wallet.sweepEnabled ? " [自动转账开启]" : "")
                 print("✓ \(displayName): \(resolved.address)\(typeSuffix)\(sweepSuffix)")
             }
         }

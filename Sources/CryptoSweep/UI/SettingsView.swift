@@ -33,7 +33,7 @@ struct SettingsView: View {
                 icon: "gearshape.fill",
                 tint: .gray,
                 title: "设置",
-                subtitle: "监测频率、法币单位、常用地址簿、归集参数与节点接口"
+                subtitle: "监测频率、法币单位、常用地址簿、自动转账参数与节点接口"
             )
 
             Form {
@@ -110,7 +110,20 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("归集与网络") {
+                Section("自动转账与网络") {
+                    Picker("达阈值执行策略", selection: $settings.autoTransferMode) {
+                        Text("全自动广播（预检通过后直接转出）").tag(AutoTransferExecutionMode.autoBroadcast)
+                        Text("通知人工确认（高亮待确认，点一下转出）").tag(AutoTransferExecutionMode.confirmNotify)
+                    }
+                    LabeledContent("连续失败自动熔断") {
+                        HStack(spacing: 6) {
+                            Text("\(settings.maxConsecutiveAutoTransferFailures) 次后暂停")
+                                .monospacedDigit()
+                                .foregroundColor(.primary)
+                            Stepper("", value: $settings.maxConsecutiveAutoTransferFailures, in: 1...10)
+                                .labelsHidden()
+                        }
+                    }
                     Toggle("dry-run（只记录，不真正广播交易）", isOn: $settings.sweepDryRun)
                     LabeledContent("BTC 手续费安全系数") {
                         HStack(spacing: 6) {

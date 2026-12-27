@@ -105,25 +105,27 @@ enum WalletResolver {
             }
         }
         if config.sweepEnabled {
+            guard !config.isVault else {
+                return "收款冷钱包默认禁止自动转出（防止循环互转）"
+            }
+            guard !config.isQueryOnly else { return "仅查询钱包无法自动转出（需要私钥）" }
+            guard config.threshold > 0 else { return "开启自动转账需要设置大于 0 的触发阈值" }
             let target = trimmed(config.targetAddress)
-            guard !target.isEmpty || config.autoGenerateTarget else {
-                return "开启自动归集需要填写目标地址（或开启「自动生成新钱包」）"
+            guard !target.isEmpty else {
+                return "开启自动转账需要先绑定收款目标钱包（可选择已有钱包或新建并验证冷钱包）"
             }
-            if !target.isEmpty {
-                switch config.chain {
-                case .btc:
-                    guard BTCAddress.parse(target, testnet: testnet) != nil else {
-                        return testnet ? "BTC 测试网目标地址格式无效" : "BTC 目标地址格式无效（请确认是否匹配主网/测试网）"
-                    }
-                case .eth, .erc20:
-                    guard ETHAddress.parse(target) != nil else { return "ETH 目标地址格式无效" }
-                case .tron, .trc20:
-                    guard TRONAddress.parse(target) != nil else { return "TRON 目标地址格式无效" }
-                }
-            }
-            guard !config.isQueryOnly else { return "仅查询钱包无法归集（需要私钥）" }
+            let resolvedSource = resolve(config, testnet: testnet)
+            let targetCheck = MonitorEngine.validateRecipient(
+                target,
+                baseChain: WalletGenerator.baseChain(for: config.chain),
+                sourceAddress: resolvedSource.address,
+                testnet: testnet
+            )
+            guard targetCheck.isValid else { return targetCheck.message }
+            guard !targetCheck.isSelfTransfer else { return "收款目标地址不能与当前源钱包相同" }
         }
         guard config.threshold >= 0 else { return "阈值不能为负" }
+        guard config.nativeGasReserve >= 0 else { return "原生币保底留存不能为负" }
         return nil
     }
 

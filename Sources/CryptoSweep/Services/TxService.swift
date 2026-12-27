@@ -61,7 +61,8 @@ enum TxService {
         btcApi: BtcApi,
         ethApi: EthApi,
         tronApi: TronApi,
-        nativePriceFiat: Double?
+        nativePriceFiat: Double?,
+        nativeGasReserveRaw: U256 = .zero
     ) async -> TransferFeeEstimate? {
         let fiatSymbol = settings.fiatCurrency.symbol
         switch asset.baseChain {
@@ -130,8 +131,11 @@ enum TxService {
             let feeFiat = nativePriceFiat.map { maxCostETH * $0 }
             let gwei = Double(gas.maxFeePerGas) / 1e9
             var netText: String?
-            if asset.isNative, case .all = amountMode, asset.balanceRaw > maxCostWei {
-                netText = String(format: "%.8g ETH", asset.balanceRaw.subtracting(maxCostWei).toDouble(decimals: 18))
+            if asset.isNative, case .all = amountMode {
+                let (deduct, ov) = maxCostWei.addingWithCarry(nativeGasReserveRaw)
+                if !ov && asset.balanceRaw > deduct {
+                    netText = String(format: "%.8g ETH", asset.balanceRaw.subtracting(deduct).toDouble(decimals: 18))
+                }
             } else if case .exact(let raw) = amountMode {
                 netText = String(format: "%.8g %@", raw.toDouble(decimals: asset.decimals), asset.symbol)
             }
@@ -170,7 +174,13 @@ enum TxService {
                 }
             }
             let netText: String? = {
-                if case .all = amountMode { return asset.balanceText }
+                if case .all = amountMode {
+                    if asset.isNative && !nativeGasReserveRaw.isZero {
+                        guard asset.balanceRaw > nativeGasReserveRaw else { return nil }
+                        return String(format: "%.8g %@", asset.balanceRaw.subtracting(nativeGasReserveRaw).toDouble(decimals: asset.decimals), asset.symbol)
+                    }
+                    return asset.balanceText
+                }
                 if case .exact(let raw) = amountMode {
                     return String(format: "%.8g %@", raw.toDouble(decimals: asset.decimals), asset.symbol)
                 }
@@ -409,9 +419,9 @@ enum TxService {
         } else {
             let gasLimit: UInt64 = 21_000
             let gasCost = U256(gasLimit).multipliedFull(U256(gas.maxFeePerGas)).1
-            if let reserve = excessReserveRaw {
+            if let reserve = excessReserveRaw, !reserve.isZero {
                 let (thresholdPlusGas, overflow) = reserve.addingWithCarry(gasCost)
-                guard !overflow, liveRaw > thresholdPlusGas else { throw txError("余额低于保留阈值+gas") }
+                guard !overflow, liveRaw > thresholdPlusGas else { throw txError("ETH 余额不足以保留设定额度并支付 gas") }
                 let (d1, borrow1) = liveRaw.subtractingWithBorrow(reserve)
                 guard !borrow1 else { throw txError("金额计算错误") }
                 sendAmount = d1.subtracting(gasCost)
@@ -490,8 +500,8 @@ enum TxService {
         guard !liveRaw.isZero else { throw txError("\(symbol) 余额为 0") }
 
         let sendAmount: U256
-        if let reserve = excessReserveRaw {
-            guard liveRaw > reserve else { throw txError("余额低于保留阈值") }
+        if let reserve = excessReserveRaw, !reserve.isZero {
+            guard liveRaw > reserve else { throw txError("\(symbol) 余额不足以保留设定额度") }
             let (d, borrow) = liveRaw.subtractingWithBorrow(reserve)
             guard !borrow, !d.isZero else { throw txError("可转数量为零") }
             sendAmount = d

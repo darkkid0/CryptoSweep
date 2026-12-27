@@ -22,7 +22,8 @@ final class AppModel: ObservableObject {
 
     var fiatCurrency: FiatCurrency { config.settings.fiatCurrency }
     var hasAnyError: Bool { runtimes.contains { $0.config.enabled && $0.status == .error } }
-    var hasAnyReady: Bool { runtimes.contains { $0.config.enabled && $0.status == .ready } }
+    var hasAnyReady: Bool { runtimes.contains { $0.config.enabled && ($0.status == .ready || $0.pendingAutoTransferApproval) } }
+    var hasAnyPendingApproval: Bool { runtimes.contains { $0.config.enabled && $0.pendingAutoTransferApproval } }
 
     let engine: MonitorEngine
     let eventLog: EventLog
@@ -178,8 +179,58 @@ final class AppModel: ObservableObject {
     func setWalletSweep(id: String, enabled: Bool) {
         var newConfig = config
         guard let idx = newConfig.wallets.firstIndex(where: { $0.id == id }) else { return }
+        if enabled && newConfig.wallets[idx].isVault {
+            showRefreshNotice("收款冷钱包默认禁止自动转出（可在编辑页取消勾选）")
+            return
+        }
         newConfig.wallets[idx].sweepEnabled = enabled
-        writeConfig(newConfig)
+        if enabled {
+            newConfig.wallets[idx].autoTransferPausedReason = nil
+        }
+        if writeConfig(newConfig) && enabled {
+            engine.resetAutoTransferFailures(walletID: id)
+        }
+    }
+
+    func setWalletTarget(walletID: String, targetAddress: String) {
+        var newConfig = config
+        guard let idx = newConfig.wallets.firstIndex(where: { $0.id == walletID }) else { return }
+        newConfig.wallets[idx].targetAddress = targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        newConfig.wallets[idx].autoTransferPausedReason = nil
+        if writeConfig(newConfig) {
+            eventLog.log("info", "已更新钱包「\(newConfig.wallets[idx].name.isEmpty ? walletID : newConfig.wallets[idx].name)」的默认收款目标")
+        }
+    }
+
+    func savedDestinations(for baseChain: Chain, excludingSource sourceAddress: String) -> [SavedDestination] {
+        MonitorEngine.savedDestinations(
+            for: baseChain,
+            excludingSource: sourceAddress,
+            wallets: config.wallets,
+            addressBook: config.addressBook,
+            testnet: config.settings.testnet
+        )
+    }
+
+    func autoTransferReadiness(for rt: WalletRuntime) -> AutoTransferReadiness {
+        MonitorEngine.evaluateAutoTransferReadiness(
+            rt: rt,
+            settings: config.settings,
+            allWallets: config.wallets,
+            addressBook: config.addressBook
+        )
+    }
+
+    func createAndVerifyVaultWallet(
+        baseChain: Chain,
+        name: String? = nil,
+        forSourceWalletID: String? = nil
+    ) async -> WalletGenerator.VerificationReport {
+        await engine.createAndVerifyVaultWallet(
+            baseChain: baseChain,
+            name: name,
+            forSourceWalletID: forSourceWalletID
+        )
     }
 
     func setWalletEnabled(id: String, enabled: Bool) {

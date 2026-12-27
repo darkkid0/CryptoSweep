@@ -1382,5 +1382,109 @@ enum SelfTest {
             note: nil,
             queriedAt: Date()
         ).fiat == .usd, "AddressLookupResult preserves queried fiat currency")
+
+        // Closed-loop wallet cryptographic + disk persistence verification tests.
+        for base in [Chain.btc, .eth, .tron] {
+            if let gw = WalletGenerator.generate(baseChain: base) {
+                var vw = WalletConfig()
+                vw.name = "vault-\(base.rawValue)"
+                vw.chain = gw.chain
+                vw.mnemonic = gw.mnemonic
+                vw.privateKey = gw.privateKeyHex
+                vw.derivationPath = gw.derivationPath
+                vw.isVault = true
+                let steps = WalletGenerator.verifyCryptographically(wallet: vw, expectedAddress: gw.address, testnet: false)
+                expect(steps.count == 2 && steps.allSatisfy(\.passed), "WalletGenerator.verifyCryptographically passes for \(base.rawValue)")
+                let badSteps = WalletGenerator.verifyCryptographically(wallet: vw, expectedAddress: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb", testnet: false)
+                expect(!badSteps.allSatisfy(\.passed), "WalletGenerator.verifyCryptographically rejects mismatched address for \(base.rawValue)")
+
+                if base == .tron {
+                    let vTmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-verify-\(UUID().uuidString)")
+                    let vCfgURL = vTmpDir.appendingPathComponent("config.json")
+                    defer { try? FileManager.default.removeItem(at: vTmpDir) }
+                    var testCfg = AppConfig()
+                    testCfg.wallets = [vw]
+                    if let encoded = try? JSONEncoder().encode(testCfg) {
+                        try? SecureFile.writeAtomic(encoded, to: vCfgURL)
+                        let diskOK = WalletGenerator.verifyPersistedOnDisk(walletID: vw.id, expectedAddress: gw.address, testnet: false, configURL: vCfgURL)
+                        expect(diskOK.passed, "WalletGenerator.verifyPersistedOnDisk passes on persisted config")
+                        let diskMiss = WalletGenerator.verifyPersistedOnDisk(walletID: "missing-id", expectedAddress: gw.address, testnet: false, configURL: vCfgURL)
+                        expect(!diskMiss.passed, "WalletGenerator.verifyPersistedOnDisk fails when wallet missing")
+                    } else {
+                        expect(false, "failed to encode test config for verifyPersistedOnDisk")
+                    }
+                }
+            }
+        }
+
+        // Token-before-native transfer ordering tests.
+        let orderedAssets = MonitorEngine.orderedForTransfer(
+            [trxAsset, usdtTrc20],
+            isNative: { $0.isNative },
+            value: { asset in asset.priceCNY.map { p in p * asset.balanceDisplay } }
+        )
+        expect(orderedAssets.map(\.symbol) == ["USDT", "TRX"], "orderedForTransfer places TRC20 token before native TRX")
+
+        // Saved destinations sorting & deduplication + auto-transfer readiness tests.
+        var srcW = WalletConfig()
+        srcW.id = "src-1"
+        srcW.name = "热钱包"
+        srcW.chain = .tron
+        srcW.privateKey = String(repeating: "1", count: 64) // TCLBgkbfVkJroVBJVqBEsxtPNQEQMTQCLQ
+        srcW.threshold = 100
+        srcW.sweepEnabled = true
+
+        var vaultW = WalletConfig()
+        vaultW.id = "vault-1"
+        vaultW.name = "冷库一号"
+        vaultW.chain = .tron
+        vaultW.privateKey = String(repeating: "0", count: 63) + "1" // TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC
+        vaultW.isVault = true
+        vaultW.verifiedLocally = true
+
+        let srcResolved = WalletResolver.resolve(srcW, testnet: false)
+        let vaultResolved = WalletResolver.resolve(vaultW, testnet: false)
+        let abEntry = AddressBookEntry(id: "ab1", label: "外部地址", chain: .tron, address: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb")
+        let dests = MonitorEngine.savedDestinations(
+            for: .tron,
+            excludingSource: srcResolved.address,
+            wallets: [srcW, vaultW],
+            addressBook: [abEntry],
+            testnet: false
+        )
+        expect(dests.count == 2 && dests.first?.isVault == true && dests.first?.isVerified == true,
+               "savedDestinations excludes source and prioritizes verified vault first")
+
+        // Readiness: missing target fails, self-transfer fails, loop target fails, valid vault passes.
+        let rtNoTarget = WalletRuntime(configID: srcW.id, resolved: srcResolved)
+        expect(!MonitorEngine.evaluateAutoTransferReadiness(rt: rtNoTarget, settings: Settings(), allWallets: [srcW, vaultW]).isReady,
+               "autoTransferReadiness rejects missing target")
+
+        srcW.targetAddress = srcResolved.address
+        let rtSelf = WalletRuntime(configID: srcW.id, resolved: WalletResolver.resolve(srcW, testnet: false))
+        expect(!MonitorEngine.evaluateAutoTransferReadiness(rt: rtSelf, settings: Settings(), allWallets: [srcW, vaultW]).isReady,
+               "autoTransferReadiness rejects self-transfer")
+
+        srcW.targetAddress = vaultResolved.address
+        var loopVault = vaultW
+        loopVault.isVault = false
+        loopVault.sweepEnabled = true
+        let rtLoop = WalletRuntime(configID: srcW.id, resolved: WalletResolver.resolve(srcW, testnet: false))
+        expect(!MonitorEngine.evaluateAutoTransferReadiness(rt: rtLoop, settings: Settings(), allWallets: [srcW, loopVault]).isReady,
+               "autoTransferReadiness rejects target wallet that also has auto-transfer enabled")
+
+        let rtReady = WalletRuntime(configID: srcW.id, resolved: WalletResolver.resolve(srcW, testnet: false))
+        let readyRes = MonitorEngine.evaluateAutoTransferReadiness(rt: rtReady, settings: Settings(), allWallets: [srcW, vaultW])
+        expect(readyRes.isReady && readyRes.resolvedTarget == vaultResolved.address && readyRes.resolvedTargetLabel == "冷库一号",
+               "autoTransferReadiness passes with verified vault target")
+
+        var vaultSanitize = AppConfig()
+        vaultW.sweepEnabled = true
+        vaultW.nativeGasReserve = -5
+        vaultSanitize.wallets = [vaultW]
+        vaultSanitize.settings.maxConsecutiveAutoTransferFailures = 0
+        let cleanVaultCfg = vaultSanitize.sanitized()
+        expect(cleanVaultCfg.wallets.first?.sweepEnabled == false && cleanVaultCfg.wallets.first?.nativeGasReserve == 0 && cleanVaultCfg.settings.maxConsecutiveAutoTransferFailures == 1,
+               "sanitized forces vault sweepEnabled=false and clamps gas reserve & failure limit")
     }
 }

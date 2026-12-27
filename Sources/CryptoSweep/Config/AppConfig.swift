@@ -11,8 +11,13 @@ enum Chain: String, Codable, CaseIterable {
 }
 
 enum SweepMode: String, Codable, CaseIterable {
-    case all    // sweep the entire balance
-    case excess // sweep everything above the threshold, keep the threshold
+    case all    // transfer the entire eligible balance
+    case excess // transfer everything above the threshold, keep the threshold
+}
+
+enum AutoTransferExecutionMode: String, Codable, CaseIterable {
+    case autoBroadcast = "auto"     // automatically sign & broadcast after passing pre-flight checks
+    case confirmNotify = "confirm"  // notify & highlight pending transfer until user confirms
 }
 
 // MARK: - Secure file helper (0600 from creation, atomic replace)
@@ -143,7 +148,12 @@ struct WalletConfig: Codable, Equatable, Identifiable {
     var targetAddress: String = ""
     var sweepEnabled: Bool = false
     var sweepMode: SweepMode = .all
-    var autoGenerateTarget: Bool = false // generate a new cold wallet as sweep target
+    var autoGenerateTarget: Bool = false // legacy flag kept for config compatibility
+    var includeExtraTokensOnAutoTransfer: Bool = false // also transfer recognized tokens on the same address (tokens first)
+    var nativeGasReserve: Double = 0 // native coin buffer kept for gas (ETH / TRX); 0 = none
+    var isVault: Bool = false        // receiving/cold vault wallet (auto-transfer source disabled to prevent loops)
+    var verifiedLocally: Bool = false // passed disk read-back + cryptographic sign/verify self-check
+    var autoTransferPausedReason: String? = nil // set when circuit breaker pauses auto-transfer after repeated failures
     var priceId: String = ""         // CoinGecko id override
     var enabled: Bool = true
 
@@ -161,7 +171,9 @@ struct WalletConfig: Codable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, chain, mnemonic, mnemonicPassphrase, xprv, privateKey
         case derivationPath, addressOverride, btcAddressType, token
-        case threshold, targetAddress, sweepEnabled, sweepMode, autoGenerateTarget, priceId, enabled
+        case threshold, targetAddress, sweepEnabled, sweepMode, autoGenerateTarget
+        case includeExtraTokensOnAutoTransfer, nativeGasReserve, isVault, verifiedLocally, autoTransferPausedReason
+        case priceId, enabled
         case generated, generatedBy, generatedAt
     }
 
@@ -185,6 +197,11 @@ struct WalletConfig: Codable, Equatable, Identifiable {
         sweepEnabled = try c.orDefault(Bool.self, .sweepEnabled, false)
         sweepMode = try c.orDefault(SweepMode.self, .sweepMode, .all)
         autoGenerateTarget = try c.orDefault(Bool.self, .autoGenerateTarget, false)
+        includeExtraTokensOnAutoTransfer = try c.orDefault(Bool.self, .includeExtraTokensOnAutoTransfer, false)
+        nativeGasReserve = try c.orDefault(Double.self, .nativeGasReserve, 0)
+        isVault = try c.orDefault(Bool.self, .isVault, false)
+        verifiedLocally = try c.orDefault(Bool.self, .verifiedLocally, false)
+        autoTransferPausedReason = try c.decodeIfPresent(String.self, forKey: .autoTransferPausedReason)
         priceId = try c.orDefault(String.self, .priceId, "")
         enabled = try c.orDefault(Bool.self, .enabled, true)
         generated = try c.orDefault(Bool.self, .generated, false)
@@ -210,6 +227,11 @@ struct WalletConfig: Codable, Equatable, Identifiable {
         try c.encode(sweepEnabled, forKey: .sweepEnabled)
         try c.encode(sweepMode, forKey: .sweepMode)
         try c.encode(autoGenerateTarget, forKey: .autoGenerateTarget)
+        try c.encode(includeExtraTokensOnAutoTransfer, forKey: .includeExtraTokensOnAutoTransfer)
+        try c.encode(nativeGasReserve, forKey: .nativeGasReserve)
+        try c.encode(isVault, forKey: .isVault)
+        try c.encode(verifiedLocally, forKey: .verifiedLocally)
+        try c.encodeIfPresent(autoTransferPausedReason, forKey: .autoTransferPausedReason)
         try c.encode(priceId, forKey: .priceId)
         try c.encode(enabled, forKey: .enabled)
         try c.encode(generated, forKey: .generated)
@@ -322,6 +344,8 @@ struct Settings: Codable, Equatable {
     var tronFeeLimitSun: Int = 30_000_000 // TRON TRC20 fee limit in sun (30 TRX; 0 = staked energy only)
     var fiatCurrency: FiatCurrency = .cny
     var useKeychainForSecrets: Bool = false
+    var autoTransferMode: AutoTransferExecutionMode = .autoBroadcast
+    var maxConsecutiveAutoTransferFailures: Int = 3
 
     private enum CodingKeys: String, CodingKey {
         case checkIntervalSeconds, autoSweepMaster, sweepDryRun, notifyEnabled, showValueInMenuBar
@@ -329,6 +353,7 @@ struct Settings: Codable, Equatable {
         case feeSafetyFactor, feeRateSatPerVByte, testnet
         case soundAlertEnabled, soundAlertName, tronFeeLimitSun
         case fiatCurrency, useKeychainForSecrets
+        case autoTransferMode, maxConsecutiveAutoTransferFailures
     }
 
     init() {}
@@ -351,6 +376,8 @@ struct Settings: Codable, Equatable {
         tronFeeLimitSun = try c.orDefault(Int.self, .tronFeeLimitSun, 30_000_000)
         fiatCurrency = try c.orDefault(FiatCurrency.self, .fiatCurrency, .cny)
         useKeychainForSecrets = try c.orDefault(Bool.self, .useKeychainForSecrets, false)
+        autoTransferMode = try c.orDefault(AutoTransferExecutionMode.self, .autoTransferMode, .autoBroadcast)
+        maxConsecutiveAutoTransferFailures = try c.orDefault(Int.self, .maxConsecutiveAutoTransferFailures, 3)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -371,6 +398,8 @@ struct Settings: Codable, Equatable {
         try c.encode(tronFeeLimitSun, forKey: .tronFeeLimitSun)
         try c.encode(fiatCurrency, forKey: .fiatCurrency)
         try c.encode(useKeychainForSecrets, forKey: .useKeychainForSecrets)
+        try c.encode(autoTransferMode, forKey: .autoTransferMode)
+        try c.encode(maxConsecutiveAutoTransferFailures, forKey: .maxConsecutiveAutoTransferFailures)
     }
 
     var clampedInterval: Int { min(max(checkIntervalSeconds, Self.minCheckInterval), Self.maxCheckInterval) }
@@ -561,10 +590,22 @@ struct AppConfig: Codable, Equatable {
         var copy = self
         copy.settings.checkIntervalSeconds = copy.settings.clampedInterval
         copy.settings.minConsecutiveTriggers = max(1, copy.settings.minConsecutiveTriggers)
+        copy.settings.maxConsecutiveAutoTransferFailures = min(max(copy.settings.maxConsecutiveAutoTransferFailures, 1), 10)
         copy.settings.feeSafetyFactor = min(max(copy.settings.feeSafetyFactor, 1.0), 3.0)
         copy.settings.feeRateSatPerVByte = min(max(copy.settings.feeRateSatPerVByte, 1), 1000)
         copy.settings.tronFeeLimitSun = max(0, copy.settings.tronFeeLimitSun)
         copy.providers.priceCacheSeconds = min(max(copy.providers.priceCacheSeconds, ProviderConfig.minPriceCacheSeconds), ProviderConfig.maxPriceCacheSeconds)
+        for i in copy.wallets.indices {
+            if !copy.wallets[i].nativeGasReserve.isFinite || copy.wallets[i].nativeGasReserve < 0 {
+                copy.wallets[i].nativeGasReserve = 0
+            }
+            if !copy.wallets[i].threshold.isFinite || copy.wallets[i].threshold < 0 {
+                copy.wallets[i].threshold = 0
+            }
+            if copy.wallets[i].isVault {
+                copy.wallets[i].sweepEnabled = false
+            }
+        }
         return copy
     }
 

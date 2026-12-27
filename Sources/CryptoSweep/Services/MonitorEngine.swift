@@ -29,6 +29,8 @@ struct WalletRuntime {
     var lastError: String? = nil
     var status: WalletStatus = .idle
     var consecutiveTriggers: Int = 0
+    var consecutiveAutoFailures: Int = 0
+    var pendingAutoTransferApproval: Bool = false
     var lastSweepTx: String? = nil
     var lastSweepAt: Date? = nil
     var history: [ExplorerTx] = []
@@ -138,6 +140,72 @@ struct TransferOutcome: Equatable {
     let recipient: String
 }
 
+/// A saved transfer destination on the same base chain (local saved wallet or address book entry).
+struct SavedDestination: Identifiable, Equatable {
+    enum Source: Equatable {
+        case savedWallet(walletID: String, isVault: Bool, verified: Bool)
+        case addressBook(contactID: String)
+    }
+
+    let id: String
+    let label: String
+    let address: String
+    let baseChain: Chain
+    let source: Source
+
+    var isVault: Bool {
+        if case .savedWallet(_, let v, _) = source { return v }
+        return false
+    }
+
+    var isVerified: Bool {
+        if case .savedWallet(_, _, let ok) = source { return ok }
+        return false
+    }
+
+    var sourceBadge: String {
+        switch source {
+        case .savedWallet(_, let isVault, let verified):
+            if isVault { return verified ? "已验证冷钱包" : "收款冷钱包" }
+            return "已保存钱包"
+        case .addressBook:
+            return "常用地址簿"
+        }
+    }
+}
+
+/// Pre-flight readiness check for threshold-triggered automatic transfers.
+struct AutoTransferReadiness: Equatable {
+    let isReady: Bool
+    let issues: [String]
+    let warnings: [String]
+    let resolvedTarget: String?
+    let resolvedTargetLabel: String?
+}
+
+struct BatchTransferPlanItem: Identifiable, Equatable {
+    var id: String { asset.id }
+    let asset: TransferAsset
+    let mode: TransferAmountMode
+    let nativeGasReserveRaw: U256?
+}
+
+struct BatchTransferOutcomeItem: Identifiable, Equatable {
+    let id: String
+    let asset: TransferAsset
+    let outcome: TransferOutcome?
+    let error: String?
+
+    var succeeded: Bool { outcome != nil && error == nil }
+}
+
+struct WalletTransferAssetEntry: Identifiable, Equatable {
+    var id: String { asset.id }
+    let asset: TransferAsset
+    let eligibility: TransferEligibility
+    let isPrimary: Bool
+}
+
 // MARK: - Notifications
 
 @MainActor
@@ -172,6 +240,7 @@ final class MonitorEngine {
     private var isTicking = false
     private var pendingTick = false
     private var sweepingIDs: Set<String> = []
+    private var loggedNotReadyByWalletID: [String: String] = [:]
     private var configRevision = 0
     private var errorRecoveryAttempts = 0
     private let maxErrorRecoveryAttempts = 3
@@ -929,7 +998,16 @@ final class MonitorEngine {
         }
     }
 
-    // MARK: - Threshold evaluation & sweeping
+    // MARK: - Threshold evaluation & auto-transfer
+
+    func resetAutoTransferFailures(walletID: String) {
+        loggedNotReadyByWalletID.removeValue(forKey: walletID)
+        if var rt = runtimesByID[walletID] {
+            rt.consecutiveAutoFailures = 0
+            runtimesByID[walletID] = rt
+            onStateChange?()
+        }
+    }
 
     private func evaluateAndMaybeSweep(walletID: String) async {
         guard var rt = runtimesByID[walletID] else { return }
@@ -955,34 +1033,512 @@ final class MonitorEngine {
             }
         } else {
             rt.consecutiveTriggers = 0
+            rt.pendingAutoTransferApproval = false
         }
         runtimesByID[walletID] = rt
 
-        // Auto-sweep gating.
-        guard settings.autoSweepMaster else { return }
-        guard rt.config.sweepEnabled else { return }
-        guard rt.isAboveThreshold else { return }
-        guard rt.consecutiveTriggers >= max(1, settings.minConsecutiveTriggers) else { return }
-        guard rt.resolved.canSweep else {
-            eventLog.log("warn", "钱包「\(rt.displayName)」已触发阈值但没有私钥，无法自动归集")
+        // Auto-transfer gating.
+        guard settings.autoSweepMaster, rt.config.sweepEnabled else {
+            if rt.pendingAutoTransferApproval {
+                rt.pendingAutoTransferApproval = false
+                runtimesByID[walletID] = rt
+            }
             return
         }
+        guard rt.isAboveThreshold else { return }
+        guard rt.consecutiveTriggers >= max(1, settings.minConsecutiveTriggers) else { return }
+
+        let readiness = Self.evaluateAutoTransferReadiness(
+            rt: rt,
+            settings: settings,
+            allWallets: config.wallets,
+            addressBook: config.addressBook
+        )
+        guard readiness.isReady, let target = readiness.resolvedTarget else {
+            let reason = readiness.issues.first ?? "自动转账配置未就绪"
+            if loggedNotReadyByWalletID[walletID] != reason {
+                loggedNotReadyByWalletID[walletID] = reason
+                eventLog.log("warn", "跳过自动转账 [\(rt.displayName)]：\(reason)")
+            }
+            if rt.pendingAutoTransferApproval {
+                rt.pendingAutoTransferApproval = false
+                runtimesByID[walletID] = rt
+            }
+            return
+        }
+        loggedNotReadyByWalletID.removeValue(forKey: walletID)
+
+        if settings.autoTransferMode == .confirmNotify {
+            if !rt.pendingAutoTransferApproval {
+                rt.pendingAutoTransferApproval = true
+                rt.status = .ready
+                runtimesByID[walletID] = rt
+                let label = readiness.resolvedTargetLabel ?? Format.shortAddress(target)
+                eventLog.log("info", "达到自动转账阈值，待人工确认 [\(rt.displayName)] → \(label)")
+                if settings.notifyEnabled {
+                    Notifier.shared.notify(
+                        title: "CryptoSweep 待确认转出",
+                        body: "\(rt.displayName) 已达阈值，点击菜单栏卡片确认转出至 \(label)"
+                    )
+                }
+                onStateChange?()
+            }
+            return
+        }
+
         if let last = rt.lastSweepAt, Date().timeIntervalSince(last) < Double(settings.clampedInterval) * 2 {
             return // cooldown: wait for the balance to settle
         }
 
-        await performSweep(walletID: walletID, manual: false)
+        await performAutoTransfer(walletID: walletID, target: target, manual: false)
     }
 
-    /// Manual sweep from the UI — explicit user intent; bypasses the master
-    /// switch but respects dry-run.
+    /// CLI / explicit trigger (legacy `--sweep` compatibility) — requires a valid pre-bound target.
     func manualSweep(walletID: String) async {
         guard let rt = runtimesByID[walletID] else { return }
-        guard rt.resolved.canSweep else {
-            eventLog.log("warn", "钱包「\(rt.displayName)」没有私钥，无法归集")
+        let readiness = Self.evaluateAutoTransferReadiness(
+            rt: rt,
+            settings: config.settings,
+            allWallets: config.wallets,
+            addressBook: config.addressBook
+        )
+        guard let target = readiness.resolvedTarget, readiness.issues.filter({ !$0.contains("阈值") }).isEmpty else {
+            let reason = readiness.issues.first ?? "未绑定有效的收款目标钱包"
+            eventLog.log("warn", "无法转出 [\(rt.displayName)]：\(reason)")
             return
         }
-        await performSweep(walletID: walletID, manual: true)
+        await performAutoTransfer(walletID: walletID, target: target, manual: true)
+    }
+
+    // MARK: - Transfer ordering, saved destinations & readiness evaluation
+
+    /// Enforces safe transfer ordering: tokens (ERC20/TRC20) ALWAYS before native coin (ETH/TRX/BTC),
+    /// descending fiat value within each group, so gas coin is never drained before tokens leave.
+    static nonisolated func orderedForTransfer<T>(
+        _ items: [T],
+        isNative: (T) -> Bool,
+        value: (T) -> Double?
+    ) -> [T] {
+        items.sorted { lhs, rhs in
+            let ln = isNative(lhs)
+            let rn = isNative(rhs)
+            if ln != rn { return !ln } // tokens first, native last
+            let lv = value(lhs) ?? -1
+            let rv = value(rhs) ?? -1
+            return lv > rv
+        }
+    }
+
+    private static nonisolated func normalizedAddressKey(_ address: String, baseChain: Chain) -> String {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if baseChain == .eth, let bytes = ETHAddress.parse(trimmed) {
+            return ("0x" + Hex.encode(bytes)).lowercased()
+        }
+        if baseChain == .tron, let bytes = TRONAddress.parse(trimmed), let b58 = TRONAddress.toBase58Check(bytes) {
+            return b58
+        }
+        return trimmed
+    }
+
+    /// Lists all saved same-chain destinations (local saved wallets + address book), excluding the source address.
+    /// Sorted: verified vault wallets → other saved wallets → address book contacts.
+    static nonisolated func savedDestinations(
+        for baseChain: Chain,
+        excludingSource sourceAddress: String,
+        wallets: [WalletConfig],
+        addressBook: [AddressBookEntry],
+        testnet: Bool
+    ) -> [SavedDestination] {
+        let srcKey = sourceAddress.isEmpty ? "" : normalizedAddressKey(sourceAddress, baseChain: baseChain)
+        var seen: Set<String> = []
+        var walletDests: [SavedDestination] = []
+
+        for w in wallets where WalletGenerator.baseChain(for: w.chain) == baseChain {
+            let resolved = WalletResolver.resolve(w, testnet: testnet)
+            guard resolved.error == nil, !resolved.address.isEmpty else { continue }
+            let key = normalizedAddressKey(resolved.address, baseChain: baseChain)
+            guard key != srcKey, !seen.contains(key) else { continue }
+            seen.insert(key)
+            let displayLabel = w.name.isEmpty ? Format.shortAddress(resolved.address) : w.name
+            walletDests.append(SavedDestination(
+                id: "wallet-\(w.id)",
+                label: displayLabel,
+                address: resolved.address,
+                baseChain: baseChain,
+                source: .savedWallet(walletID: w.id, isVault: w.isVault || w.generated, verified: w.verifiedLocally)
+            ))
+        }
+
+        walletDests.sort { lhs, rhs in
+            if lhs.isVault != rhs.isVault { return lhs.isVault }
+            if lhs.isVerified != rhs.isVerified { return lhs.isVerified }
+            return lhs.label < rhs.label
+        }
+
+        var contactDests: [SavedDestination] = []
+        for c in addressBook where c.chain == baseChain {
+            let addr = c.address.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !addr.isEmpty else { continue }
+            let check = validateRecipient(addr, baseChain: baseChain, sourceAddress: sourceAddress, testnet: testnet)
+            guard check.isValid, !check.isSelfTransfer else { continue }
+            let key = normalizedAddressKey(addr, baseChain: baseChain)
+            guard !seen.contains(key) else { continue }
+            seen.insert(key)
+            contactDests.append(SavedDestination(
+                id: "contact-\(c.id)",
+                label: c.label.isEmpty ? Format.shortAddress(addr) : c.label,
+                address: addr,
+                baseChain: baseChain,
+                source: .addressBook(contactID: c.id)
+            ))
+        }
+
+        return walletDests + contactDests
+    }
+
+    /// Evaluates whether a wallet is ready for threshold-triggered automatic transfers.
+    static nonisolated func evaluateAutoTransferReadiness(
+        rt: WalletRuntime,
+        settings: Settings,
+        allWallets: [WalletConfig],
+        addressBook: [AddressBookEntry] = []
+    ) -> AutoTransferReadiness {
+        var issues: [String] = []
+        var warnings: [String] = []
+        var resolvedTarget: String?
+        var resolvedTargetLabel: String?
+
+        if rt.config.isVault {
+            issues.append("收款冷钱包默认禁止自动转出（防止循环互转）")
+        }
+        if rt.resolved.error != nil {
+            issues.append("钱包配置无效，请先修复")
+        } else if !rt.resolved.canSweep {
+            issues.append("仅查询钱包（无私钥），无法自动转出")
+        }
+        if rt.config.threshold <= 0 {
+            issues.append("未设置触发阈值（需大于 0）")
+        }
+
+        let targetTrim = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if targetTrim.isEmpty {
+            issues.append("未绑定收款目标钱包（请先选择已有钱包或创建并验证新冷钱包）")
+        } else {
+            let v = validateRecipient(targetTrim, baseChain: rt.baseChain, sourceAddress: rt.resolved.address, testnet: settings.testnet)
+            if !v.isValid {
+                issues.append("收款目标地址无效：\(v.message)")
+            } else if v.isSelfTransfer {
+                issues.append("收款目标地址与源钱包相同，已拦截自转")
+            } else {
+                resolvedTarget = targetTrim
+                let targetKey = normalizedAddressKey(targetTrim, baseChain: rt.baseChain)
+                for other in allWallets where other.id != rt.config.id && WalletGenerator.baseChain(for: other.chain) == rt.baseChain {
+                    let otherRes = WalletResolver.resolve(other, testnet: settings.testnet)
+                    if otherRes.error == nil && normalizedAddressKey(otherRes.address, baseChain: rt.baseChain) == targetKey {
+                        resolvedTargetLabel = other.name.isEmpty ? Format.shortAddress(otherRes.address) : other.name
+                        if other.sweepEnabled {
+                            issues.append("目标钱包「\(resolvedTargetLabel ?? "")」也开启了自动转出，存在循环转账风险")
+                        }
+                        break
+                    }
+                }
+                if resolvedTargetLabel == nil {
+                    if let contact = addressBook.first(where: {
+                        $0.chain == rt.baseChain && normalizedAddressKey($0.address, baseChain: rt.baseChain) == targetKey
+                    }) {
+                        resolvedTargetLabel = contact.label
+                    }
+                }
+            }
+        }
+
+        if let paused = rt.config.autoTransferPausedReason, !paused.isEmpty {
+            warnings.append(paused)
+        }
+        if rt.config.chain == .trc20 || (rt.config.chain == .tron && rt.config.includeExtraTokensOnAutoTransfer) {
+            if settings.tronFeeLimitSun == 0 {
+                warnings.append("TRON 手续费上限为 0 sun，若可用能量不足 65,000 将跳过自动转出")
+            }
+        }
+        if rt.config.chain == .erc20 {
+            if let ethExtra = rt.extraHoldings.first(where: { $0.id == "native" }), ethExtra.balanceRaw.isZero {
+                warnings.append("当前地址 ETH 余额为 0，无法支付 ERC20 Gas")
+            } else if rt.lastChecked != nil && !rt.extraHoldings.contains(where: { $0.id == "native" }) {
+                warnings.append("当前地址 ETH 余额为 0，无法支付 ERC20 Gas")
+            }
+        }
+        if (rt.config.chain == .eth || rt.config.chain == .tron) && rt.config.includeExtraTokensOnAutoTransfer && rt.config.nativeGasReserve <= 0 && rt.config.sweepMode == .all {
+            warnings.append("建议设置原生币保底 Gas 留存，防止后续新到账代币缺少燃料")
+        }
+
+        return AutoTransferReadiness(
+            isReady: issues.isEmpty,
+            issues: issues,
+            warnings: warnings,
+            resolvedTarget: resolvedTarget,
+            resolvedTargetLabel: resolvedTargetLabel
+        )
+    }
+
+    /// Builds the full list of recognized assets + transfer eligibility for a wallet (shared by Detail & Wizard).
+    static nonisolated func buildWalletTransferAssets(
+        rt: WalletRuntime,
+        snapshot: AddressLookupResult?,
+        tronFeeLimitSun: Int
+    ) -> [WalletTransferAssetEntry] {
+        let primaryContract = rt.config.token?.contract.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let primaryContractLower = primaryContract.lowercased()
+        let baseChain = rt.baseChain
+        let isBusy = (rt.status == .sweeping)
+        let hasConfigError = (rt.resolved.error != nil)
+
+        if let snap = snapshot {
+            let nativeRaw: U256? = snap.holdings.first(where: { $0.id == "native" })?.balanceRaw ?? .zero
+            return snap.holdings.map { h in
+                let isNative = (h.id == "native")
+                let isPrimary: Bool
+                if isNative {
+                    isPrimary = (rt.config.chain == .btc || rt.config.chain == .eth || rt.config.chain == .tron)
+                } else {
+                    isPrimary = !primaryContractLower.isEmpty && h.contract.lowercased() == primaryContractLower
+                }
+                let asset = TransferAsset(
+                    id: h.id, baseChain: baseChain, symbol: h.symbol, contract: h.contract,
+                    decimals: h.decimals, balanceRaw: h.balanceRaw, balanceDisplay: h.balanceDisplay,
+                    priceCNY: h.priceCNY, isNative: isNative, isKnown: h.isKnown
+                )
+                let elig = evaluateTransferEligibility(
+                    canSweep: rt.resolved.canSweep, isBusy: isBusy, hasConfigError: hasConfigError,
+                    asset: asset, nativeBalanceRaw: isNative ? h.balanceRaw : nativeRaw, tronFeeLimitSun: tronFeeLimitSun
+                )
+                return WalletTransferAssetEntry(asset: asset, eligibility: elig, isPrimary: isPrimary)
+            }
+        }
+
+        let primaryIsNative = (rt.config.chain == .btc || rt.config.chain == .eth || rt.config.chain == .tron)
+        let nativeRaw: U256? = {
+            if primaryIsNative { return rt.balanceRaw }
+            if let nativeExtra = rt.extraHoldings.first(where: { $0.id == "native" }) { return nativeExtra.balanceRaw }
+            return rt.lastChecked != nil ? .zero : nil
+        }()
+
+        let primaryAsset = TransferAsset(
+            id: primaryIsNative ? "native" : primaryContractLower,
+            baseChain: baseChain, symbol: rt.resolved.symbol,
+            contract: primaryIsNative ? "" : primaryContract,
+            decimals: rt.decimals, balanceRaw: rt.balanceRaw, balanceDisplay: rt.balanceDisplay,
+            priceCNY: rt.priceCNY, isNative: primaryIsNative, isKnown: true
+        )
+        let primaryElig = evaluateTransferEligibility(
+            canSweep: rt.resolved.canSweep, isBusy: isBusy, hasConfigError: hasConfigError,
+            asset: primaryAsset, nativeBalanceRaw: primaryIsNative ? rt.balanceRaw : nativeRaw, tronFeeLimitSun: tronFeeLimitSun
+        )
+        var list: [WalletTransferAssetEntry] = [
+            WalletTransferAssetEntry(asset: primaryAsset, eligibility: primaryElig, isPrimary: true)
+        ]
+
+        for h in rt.extraHoldings {
+            let isNative = (h.id == "native")
+            let asset = TransferAsset(
+                id: h.id, baseChain: baseChain, symbol: h.symbol, contract: h.contract,
+                decimals: h.decimals, balanceRaw: h.balanceRaw, balanceDisplay: h.balanceDisplay,
+                priceCNY: h.priceCNY, isNative: isNative, isKnown: h.isKnown
+            )
+            let elig = evaluateTransferEligibility(
+                canSweep: rt.resolved.canSweep, isBusy: isBusy, hasConfigError: hasConfigError,
+                asset: asset, nativeBalanceRaw: isNative ? h.balanceRaw : nativeRaw, tronFeeLimitSun: tronFeeLimitSun
+            )
+            list.append(WalletTransferAssetEntry(asset: asset, eligibility: elig, isPrimary: false))
+        }
+        return list
+    }
+
+    // MARK: - Create & verify vault wallet (closed-loop)
+
+    /// Generates a new receiving vault wallet, persists it locally, verifies cryptographic derivation
+    /// + sign/verify/public-key recovery + disk read-back, and runs a non-blocking read-only node check.
+    func createAndVerifyVaultWallet(
+        baseChain: Chain,
+        name: String? = nil,
+        forSourceWalletID: String? = nil
+    ) async -> WalletGenerator.VerificationReport {
+        let chain = WalletGenerator.baseChain(for: baseChain)
+        let testnet = config.settings.testnet
+        guard let generated = WalletGenerator.generate(baseChain: chain, testnet: testnet) else {
+            return WalletGenerator.VerificationReport(
+                wallet: WalletConfig(),
+                address: "",
+                steps: [
+                    WalletGenerator.VerificationStep(
+                        id: "generate",
+                        title: "生成新钱包",
+                        passed: false,
+                        isAdvisory: false,
+                        detail: "密码学密钥生成失败"
+                    )
+                ],
+                warning: nil
+            )
+        }
+
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let chainTag: String = {
+            switch chain {
+            case .btc: return "BTC"
+            case .eth, .erc20: return "ETH"
+            case .tron, .trc20: return "TRON"
+            }
+        }()
+
+        var newWallet = WalletConfig()
+        newWallet.name = trimmedName.isEmpty ? "\(chainTag) 收款冷钱包 \(Self.shortTimestamp.string(from: Date()))" : trimmedName
+        newWallet.chain = generated.chain
+        newWallet.mnemonic = generated.mnemonic
+        newWallet.privateKey = generated.privateKeyHex
+        newWallet.derivationPath = generated.derivationPath
+        newWallet.isVault = true
+        newWallet.sweepEnabled = false
+        newWallet.verifiedLocally = false
+        newWallet.generated = true
+        newWallet.generatedBy = forSourceWalletID ?? ""
+        newWallet.generatedAt = Self.isoFormatter.string(from: Date())
+        newWallet.enabled = true
+
+        // Steps 1 & 2: Cryptographic derivation + Secp256k1 sign/verify/recover self-check.
+        var steps = WalletGenerator.verifyCryptographically(
+            wallet: newWallet,
+            expectedAddress: generated.address,
+            testnet: testnet
+        )
+        guard steps.allSatisfy(\.passed) else {
+            eventLog.log("error", "新建冷钱包密码学校验失败，已中止保存")
+            return WalletGenerator.VerificationReport(wallet: newWallet, address: generated.address, steps: steps, warning: nil)
+        }
+
+        // Persist locally & Step 3: Real disk read-back verification.
+        let previousConfig = config
+        var persistedConfig = config
+        persistedConfig.upsert(newWallet)
+        do {
+            try persistedConfig.save()
+        } catch {
+            steps.append(WalletGenerator.VerificationStep(
+                id: "disk",
+                title: "本地持久化回读校验",
+                passed: false,
+                isAdvisory: false,
+                detail: "写入本地配置失败：\(error.localizedDescription)"
+            ))
+            eventLog.log("error", "保存新建冷钱包失败: \(error.localizedDescription)")
+            return WalletGenerator.VerificationReport(wallet: newWallet, address: generated.address, steps: steps, warning: nil)
+        }
+
+        let diskStep = WalletGenerator.verifyPersistedOnDisk(
+            walletID: newWallet.id,
+            expectedAddress: generated.address,
+            testnet: testnet
+        )
+        steps.append(diskStep)
+
+        guard diskStep.passed else {
+            // Roll back disk file to previous good config if read-back failed.
+            try? previousConfig.save()
+            eventLog.log("error", "新建冷钱包磁盘回读校验失败，已回滚配置")
+            return WalletGenerator.VerificationReport(wallet: newWallet, address: generated.address, steps: steps, warning: nil)
+        }
+
+        // Mark verifiedLocally = true and commit to active engine state.
+        newWallet.verifiedLocally = true
+        persistedConfig.upsert(newWallet)
+        do {
+            try persistedConfig.save()
+        } catch {
+            // Non-fatal: wallet is already verified on disk, keep flag in memory too.
+            eventLog.log("warn", "更新冷钱包验证标记失败: \(error.localizedDescription)")
+        }
+        config = persistedConfig
+        rebuildRuntimes()
+        onConfigChange?()
+        eventLog.log("info", "已创建并验证收款冷钱包「\(newWallet.name)」: \(generated.address)")
+
+        // Step 4 (advisory): Read-only on-chain check & TRON activation guidance.
+        var advisoryWarning: String?
+        let chainStep: WalletGenerator.VerificationStep
+        switch chain {
+        case .btc:
+            do {
+                let utxos = try await btcApi.utxos(address: generated.address)
+                chainStep = WalletGenerator.VerificationStep(
+                    id: "chain",
+                    title: "链上只读连通性检查",
+                    passed: true,
+                    isAdvisory: true,
+                    detail: utxos.isEmpty ? "BTC 节点可达，新地址为空（0 UTXO），可安全接收" : "BTC 节点可达（已有 \(utxos.count) 个 UTXO）"
+                )
+            } catch {
+                chainStep = WalletGenerator.VerificationStep(
+                    id: "chain",
+                    title: "链上只读连通性检查",
+                    passed: false,
+                    isAdvisory: true,
+                    detail: "本地验证已全部通过，但节点暂不可达：\(error.localizedDescription)"
+                )
+            }
+        case .eth, .erc20:
+            if let ethBytes = ETHAddress.parse(generated.address) {
+                do {
+                    let bal = try await ethApi.balance(address: ethBytes)
+                    chainStep = WalletGenerator.VerificationStep(
+                        id: "chain",
+                        title: "链上只读连通性检查",
+                        passed: true,
+                        isAdvisory: true,
+                        detail: bal.isZero ? "EVM 节点可达，新地址余额为 0 ETH，可直接接收 ETH / ERC20" : "EVM 节点可达，地址可正常查询"
+                    )
+                } catch {
+                    chainStep = WalletGenerator.VerificationStep(
+                        id: "chain",
+                        title: "链上只读连通性检查",
+                        passed: false,
+                        isAdvisory: true,
+                        detail: "本地验证已全部通过，但 RPC 暂不可达：\(error.localizedDescription)"
+                    )
+                }
+            } else {
+                chainStep = WalletGenerator.VerificationStep(id: "chain", title: "链上只读连通性检查", passed: false, isAdvisory: true, detail: "地址解析异常")
+            }
+        case .tron, .trc20:
+            do {
+                let ov = try await tronApi.accountOverview(address: generated.address)
+                if !ov.isActivated {
+                    advisoryWarning = "新建 TRON 地址尚未激活：首笔转入 TRX 会额外扣除约 1 TRX 激活费；若直接转入 USDT (TRC20) 消耗能量约翻倍（≈13 万能量），建议先小额转入 TRX 激活。"
+                }
+                chainStep = WalletGenerator.VerificationStep(
+                    id: "chain",
+                    title: "链上只读连通性检查",
+                    passed: true,
+                    isAdvisory: true,
+                    detail: ov.isActivated ? "TRON 节点可达，地址已激活" : "TRON 节点可达，地址合法（新地址未激活，可接收首笔转入）"
+                )
+            } catch {
+                advisoryWarning = "新建 TRON 地址首笔转入 TRX 会扣除约 1 TRX 激活费；首笔直接转入 TRC20 消耗能量约翻倍。"
+                chainStep = WalletGenerator.VerificationStep(
+                    id: "chain",
+                    title: "链上只读连通性检查",
+                    passed: false,
+                    isAdvisory: true,
+                    detail: "本地验证已全部通过，但 TRON 节点暂不可达：\(error.localizedDescription)"
+                )
+            }
+        }
+        steps.append(chainStep)
+
+        return WalletGenerator.VerificationReport(
+            wallet: newWallet,
+            address: generated.address,
+            steps: steps,
+            warning: advisoryWarning
+        )
     }
 
     // MARK: - Manual transfer eligibility & execution
@@ -1003,7 +1559,7 @@ final class MonitorEngine {
             return .unavailable(reason: "仅查询钱包（无私钥），无法发起转账")
         }
         if isBusy {
-            return .unavailable(reason: "正在执行归集或转账，请稍候")
+            return .unavailable(reason: "正在执行转账，请稍候")
         }
         if !asset.isKnown {
             return .unavailable(reason: "未识别合约或缺少小数位，暂不支持转账")
@@ -1089,7 +1645,8 @@ final class MonitorEngine {
         walletID: String,
         asset: TransferAsset,
         amountMode: TransferAmountMode,
-        recipient: String?
+        recipient: String?,
+        nativeGasReserveRaw: U256 = .zero
     ) async -> TransferFeeEstimate? {
         guard let rt = runtimesByID[walletID] else { return nil }
         let nativePrice: Double? = {
@@ -1112,7 +1669,8 @@ final class MonitorEngine {
             btcApi: btcApi,
             ethApi: ethApi,
             tronApi: tronApi,
-            nativePriceFiat: nativePrice
+            nativePriceFiat: nativePrice,
+            nativeGasReserveRaw: nativeGasReserveRaw
         )
     }
 
@@ -1129,7 +1687,7 @@ final class MonitorEngine {
         amountMode: TransferAmountMode
     ) async throws -> TransferOutcome {
         guard !sweepingIDs.contains(walletID) else {
-            throw engineError("钱包正在执行归集或转账，请稍候")
+            throw engineError("钱包正在执行转账，请稍候")
         }
         guard var rt = runtimesByID[walletID] else {
             throw engineError("未找到该钱包")
@@ -1224,14 +1782,183 @@ final class MonitorEngine {
         }
     }
 
-    private func performSweep(walletID: String, manual: Bool) async {
+    /// Executes one or more user-selected asset transfers in safe order (tokens FIRST, native coin LAST).
+    func manualTransferBatch(
+        walletID: String,
+        items: [BatchTransferPlanItem],
+        recipient: String,
+        onItemUpdate: ((Int, BatchTransferOutcomeItem) -> Void)? = nil
+    ) async -> [BatchTransferOutcomeItem] {
+        let ordered = Self.orderedForTransfer(
+            items,
+            isNative: { $0.asset.isNative },
+            value: { item in item.asset.priceCNY.map { item.asset.balanceDisplay * $0 } }
+        )
+        guard !ordered.isEmpty else { return [] }
         guard !sweepingIDs.contains(walletID) else {
-            eventLog.log("warn", "钱包正在归集中，已忽略重复触发")
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "钱包正在执行转账，请稍候") }
+        }
+        guard var rt = runtimesByID[walletID] else {
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "未找到该钱包") }
+        }
+        guard rt.resolved.error == nil else {
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "钱包配置无效，无法转账") }
+        }
+        guard rt.resolved.canSweep else {
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "仅查询钱包（无私钥），无法发起转账") }
+        }
+        let trimmedTarget = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validation = Self.validateRecipient(
+            trimmedTarget,
+            baseChain: rt.baseChain,
+            sourceAddress: rt.resolved.address,
+            testnet: config.settings.testnet
+        )
+        guard validation.isValid else {
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: validation.message) }
+        }
+
+        sweepingIDs.insert(walletID)
+        defer { sweepingIDs.remove(walletID) }
+
+        rt.status = .sweeping
+        rt.lastError = nil
+        runtimesByID[walletID] = rt
+        onStateChange?()
+
+        let dryRun = config.settings.sweepDryRun
+        var results: [BatchTransferOutcomeItem] = []
+        var tokenFailed = false
+        var lastTxid: String?
+
+        for (idx, item) in ordered.enumerated() {
+            if item.asset.isNative && tokenFailed {
+                let skipped = BatchTransferOutcomeItem(
+                    id: item.id,
+                    asset: item.asset,
+                    outcome: nil,
+                    error: "前置代币转出失败，已自动跳过原生币转出以保留 Gas/能量"
+                )
+                results.append(skipped)
+                onItemUpdate?(idx, skipped)
+                continue
+            }
+            do {
+                let outcome: TransferOutcome
+                let reserve = (item.asset.isNative && item.mode == .all) ? item.nativeGasReserveRaw : nil
+                switch item.asset.baseChain {
+                case .btc:
+                    outcome = try await TxService.sendBTC(
+                        rt: rt, target: trimmedTarget, symbol: item.asset.symbol,
+                        plan: TxService.BTCPlan(mode: item.mode, reserveThresholdSats: .zero, isExcessSweep: false),
+                        settings: config.settings, btcApi: btcApi, dryRun: dryRun,
+                        logTag: "转出", eventLog: eventLog
+                    )
+                case .eth:
+                    outcome = try await TxService.sendETH(
+                        rt: rt, isToken: !item.asset.isNative, contractAddress: item.asset.contract,
+                        symbol: item.asset.symbol, decimals: item.asset.decimals, target: trimmedTarget,
+                        amountMode: item.mode, excessReserveRaw: reserve,
+                        ethApi: ethApi, dryRun: dryRun, logTag: "转出", eventLog: eventLog
+                    )
+                case .tron:
+                    outcome = try await TxService.sendTRON(
+                        rt: rt, isToken: !item.asset.isNative, contractAddress: item.asset.contract,
+                        symbol: item.asset.symbol, decimals: item.asset.decimals, target: trimmedTarget,
+                        amountMode: item.mode, excessReserveRaw: reserve,
+                        settings: config.settings, tronApi: tronApi, dryRun: dryRun,
+                        logTag: "转出", eventLog: eventLog
+                    )
+                default:
+                    throw engineError("不支持的链类型")
+                }
+                lastTxid = outcome.txid
+                let res = BatchTransferOutcomeItem(id: item.id, asset: item.asset, outcome: outcome, error: nil)
+                results.append(res)
+                onItemUpdate?(idx, res)
+                eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")转出成功 [\(rt.displayName)]: \(outcome.sentAmountText) → \(trimmedTarget) (\(outcome.txid))")
+                if !dryRun && idx < ordered.count - 1 {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            } catch {
+                if !item.asset.isNative { tokenFailed = true }
+                let res = BatchTransferOutcomeItem(id: item.id, asset: item.asset, outcome: nil, error: error.localizedDescription)
+                results.append(res)
+                onItemUpdate?(idx, res)
+                eventLog.log("error", "转出失败 [\(rt.displayName)] \(item.asset.symbol): \(error.localizedDescription)")
+            }
+        }
+
+        let anySuccess = results.contains(where: \.succeeded)
+        let firstError = results.first(where: { $0.error != nil })?.error
+        if anySuccess && !dryRun {
+            recentTronOverviews.removeValue(forKey: rt.resolved.address)
+        }
+        if var updated = runtimesByID[walletID] {
+            if let tx = lastTxid {
+                updated.lastSweepTx = tx
+                updated.lastSweepAt = Date()
+            }
+            if anySuccess {
+                updated.pendingAutoTransferApproval = false
+                updated.consecutiveAutoFailures = 0
+                updated.status = .idle
+                updated.lastError = nil
+            } else if let err = firstError {
+                updated.status = .error
+                updated.lastError = "转出失败: \(err)"
+            } else {
+                updated.status = .idle
+            }
+            runtimesByID[walletID] = updated
+        }
+        if anySuccess && config.settings.notifyEnabled {
+            let count = results.filter(\.succeeded).count
+            Notifier.shared.notify(
+                title: dryRun ? "CryptoSweep 模拟转出完成" : "CryptoSweep 转出已广播",
+                body: "\(rt.displayName)：完成 \(count) 笔转出 → \(Format.shortAddress(trimmedTarget))"
+            )
+        }
+        onStateChange?()
+        return results
+    }
+
+    /// Pre-flight on-chain fuel check before automatic broadcast (prevents blind OUT_OF_ENERGY burns).
+    private func preflightAutoTransferOnChain(
+        rt: WalletRuntime,
+        includesTRC20: Bool,
+        includesERC20: Bool
+    ) async throws {
+        if includesTRC20 {
+            if let res = try? await tronApi.accountResource(address: rt.resolved.address) {
+                if res.energyAvailable < 65_000 {
+                    if config.settings.tronFeeLimitSun == 0 {
+                        throw engineError("TRON 可用能量不足（\(res.energyAvailable) < 65,000）且 fee_limit = 0，已跳过避免链上失败")
+                    }
+                    let trxSun = (try? await tronApi.trxBalance(address: rt.resolved.address)) ?? 0
+                    let minBurnSun = UInt64(min(config.settings.tronFeeLimitSun, 15_000_000))
+                    if trxSun < minBurnSun {
+                        throw engineError("TRON 能量不足且 TRX 余额不足燃烧费（需约 \(String(format: "%.2f", Double(minBurnSun) / 1e6)) TRX），已跳过避免白烧手续费")
+                    }
+                }
+            }
+        }
+        if includesERC20, let ethAddr = rt.resolved.ethAddress {
+            let ethBal = try await ethApi.balance(address: ethAddr)
+            if ethBal.isZero {
+                throw engineError("ETH 余额为 0，无法支付 ERC20 Gas，已跳过自动转账")
+            }
+        }
+    }
+
+    private func performAutoTransfer(walletID: String, target: String, manual: Bool) async {
+        guard !sweepingIDs.contains(walletID) else {
+            eventLog.log("warn", "钱包正在转账中，已忽略重复触发")
             return
         }
         guard var rt = runtimesByID[walletID] else { return }
         guard rt.resolved.error == nil else {
-            eventLog.log("error", "钱包「\(rt.displayName)」配置无效，无法归集")
+            eventLog.log("error", "钱包「\(rt.displayName)」配置无效，无法自动转账")
             return
         }
         sweepingIDs.insert(walletID)
@@ -1242,33 +1969,88 @@ final class MonitorEngine {
         runtimesByID[walletID] = rt
         onStateChange?()
 
-        eventLog.log("sweep", manual ? "手动归集开始 [\(rt.displayName)]" : "自动归集开始 [\(rt.displayName)]")
+        let tag = manual ? "手动触发转账" : "自动转账"
+        eventLog.log("sweep", "\(tag)开始 [\(rt.displayName)] → \(target)")
 
         do {
             let dryRun = config.settings.sweepDryRun
-            let target = try await resolveSweepTarget(for: rt, dryRun: dryRun)
-            let txid: String
+
+            // Determine extra recognized tokens to send BEFORE primary native coin when enabled.
+            let extraTokensToSend: [TokenHolding] = {
+                guard rt.config.includeExtraTokensOnAutoTransfer,
+                      rt.config.chain == .eth || rt.config.chain == .tron else { return [] }
+                return rt.extraHoldings.filter { $0.id != "native" && $0.isKnown && !$0.balanceRaw.isZero }
+            }()
+
+            let includesTRC20 = (rt.config.chain == .trc20) || (rt.config.chain == .tron && !extraTokensToSend.isEmpty)
+            let includesERC20 = (rt.config.chain == .erc20) || (rt.config.chain == .eth && !extraTokensToSend.isEmpty)
+            try await preflightAutoTransferOnChain(rt: rt, includesTRC20: includesTRC20, includesERC20: includesERC20)
+
+            var txids: [String] = []
+
+            // 1. Send recognized extra tokens FIRST (so gas coin isn't drained first).
+            for token in extraTokensToSend {
+                if rt.config.chain == .eth {
+                    let out = try await TxService.sendETH(
+                        rt: rt, isToken: true, contractAddress: token.contract,
+                        symbol: token.symbol, decimals: token.decimals, target: target,
+                        amountMode: .all, excessReserveRaw: nil,
+                        ethApi: ethApi, dryRun: dryRun, logTag: "自动转账", eventLog: eventLog
+                    )
+                    txids.append(out.txid)
+                } else if rt.config.chain == .tron {
+                    let out = try await TxService.sendTRON(
+                        rt: rt, isToken: true, contractAddress: token.contract,
+                        symbol: token.symbol, decimals: token.decimals, target: target,
+                        amountMode: .all, excessReserveRaw: nil,
+                        settings: config.settings, tronApi: tronApi, dryRun: dryRun,
+                        logTag: "自动转账", eventLog: eventLog
+                    )
+                    txids.append(out.txid)
+                }
+                if !dryRun {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+
+            // 2. Send primary monitored asset (respecting threshold reserve and nativeGasReserve).
+            let primaryTxid: String
             switch rt.config.chain {
             case .btc:
-                txid = try await sweepBTC(rt, target: target, dryRun: dryRun)
+                primaryTxid = try await sweepBTC(rt, target: target, dryRun: dryRun)
             case .eth, .erc20:
-                txid = try await sweepETH(rt, target: target, dryRun: dryRun)
+                primaryTxid = try await sweepETH(rt, target: target, dryRun: dryRun)
             case .tron, .trc20:
-                txid = try await sweepTRON(rt, target: target, dryRun: dryRun)
+                primaryTxid = try await sweepTRON(rt, target: target, dryRun: dryRun)
+            }
+            txids.append(primaryTxid)
+
+            if !dryRun {
+                recentTronOverviews.removeValue(forKey: rt.resolved.address)
             }
             guard var updated = runtimesByID[walletID] else {
                 onStateChange?()
                 return
             }
-            updated.lastSweepTx = txid
+            updated.lastSweepTx = primaryTxid
             updated.lastSweepAt = Date()
             updated.status = .idle
             updated.consecutiveTriggers = 0
+            updated.consecutiveAutoFailures = 0
+            updated.pendingAutoTransferApproval = false
             runtimesByID[walletID] = updated
-            eventLog.log("sweep", "归集成功 [\(updated.displayName)]: \(txid)")
+            if let idx = config.wallets.firstIndex(where: { $0.id == walletID }), config.wallets[idx].autoTransferPausedReason != nil {
+                config.wallets[idx].autoTransferPausedReason = nil
+                try? config.save()
+                onConfigChange?()
+            }
+            let summaryTx = txids.count > 1 ? "\(txids.count) 笔交易（末笔 \(primaryTxid)）" : primaryTxid
+            eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")\(tag)成功 [\(updated.displayName)]: \(summaryTx)")
             if config.settings.notifyEnabled {
-                Notifier.shared.notify(title: "CryptoSweep 归集成功",
-                                       body: "\(updated.displayName) 已转账：\(txid)")
+                Notifier.shared.notify(
+                    title: dryRun ? "CryptoSweep 模拟自动转账完成" : "CryptoSweep 自动转账成功",
+                    body: "\(updated.displayName) 已转出：\(summaryTx)"
+                )
             }
         } catch {
             guard var updated = runtimesByID[walletID] else {
@@ -1276,102 +2058,54 @@ final class MonitorEngine {
                 return
             }
             updated.status = .error
-            updated.lastError = "归集失败: \(error.localizedDescription)"
+            updated.lastError = "自动转账失败: \(error.localizedDescription)"
+            if !manual {
+                updated.consecutiveAutoFailures += 1
+            }
             runtimesByID[walletID] = updated
-            eventLog.log("error", "归集失败 [\(rt.displayName)]: \(error.localizedDescription)")
-            if config.settings.notifyEnabled {
-                Notifier.shared.notify(title: "CryptoSweep 归集失败",
-                                       body: "\(rt.displayName): \(error.localizedDescription)")
+            eventLog.log("error", "\(tag)失败 [\(rt.displayName)]: \(error.localizedDescription)")
+
+            // Circuit breaker: pause per-wallet auto-transfer after repeated consecutive failures.
+            let maxFailures = max(1, config.settings.maxConsecutiveAutoTransferFailures)
+            if !manual && updated.consecutiveAutoFailures >= maxFailures {
+                let pauseMsg = "连续失败 \(updated.consecutiveAutoFailures) 次已自动暂停：\(error.localizedDescription)"
+                if let idx = config.wallets.firstIndex(where: { $0.id == walletID }) {
+                    config.wallets[idx].sweepEnabled = false
+                    config.wallets[idx].autoTransferPausedReason = pauseMsg
+                    try? config.save()
+                    rebuildRuntimes()
+                    onConfigChange?()
+                }
+                eventLog.log("warn", "自动转账已熔断暂停 [\(rt.displayName)]：\(pauseMsg)")
+                if config.settings.notifyEnabled {
+                    Notifier.shared.notify(
+                        title: "CryptoSweep 自动转账已熔断暂停",
+                        body: "\(rt.displayName) \(pauseMsg)"
+                    )
+                }
+            } else if config.settings.notifyEnabled {
+                Notifier.shared.notify(
+                    title: "CryptoSweep 自动转账失败",
+                    body: "\(rt.displayName): \(error.localizedDescription)"
+                )
             }
         }
         onStateChange?()
     }
 
-    // MARK: - Sweep target resolution (explicit or auto-generated cold wallet)
+    // MARK: - Chain transfer helpers for auto-transfer
 
-    /// Resolve the sweep target address. If the wallet has no explicit target but
-    /// auto-generation is enabled, reuse an existing empty auto-generated wallet
-    /// or generate a new one (persisted to config unless `dryRun` is true).
-    private func resolveSweepTarget(for rt: WalletRuntime, dryRun: Bool) async throws -> String {
-        let explicit = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !explicit.isEmpty { return explicit }
-        guard rt.config.autoGenerateTarget else {
-            throw engineError("未设置归集目标地址（请开启「自动生成新钱包」或填写目标地址）")
+    private func effectiveNativeReserve(rt: WalletRuntime, decimals: Int) throws -> U256? {
+        var reserve: U256 = .zero
+        if rt.config.sweepMode == .excess && rt.config.threshold > 0 {
+            reserve = try requiredThresholdRaw(rt.config.threshold, decimals: decimals)
         }
-
-        let baseChain = WalletGenerator.baseChain(for: rt.config.chain)
-
-        // Reuse an existing empty auto-generated wallet for this source.
-        // For ERC20/TRC20 sources, verify token balance on-chain too (native balance stays 0).
-        for wallet in config.wallets
-        where wallet.enabled && wallet.generated && wallet.generatedBy == rt.config.id && wallet.chain == baseChain {
-            let resolved = WalletResolver.resolve(wallet, testnet: config.settings.testnet)
-            guard resolved.error == nil else { continue }
-            guard let bal = runtimesByID[wallet.id], bal.lastChecked != nil, bal.lastError == nil, bal.balanceRaw.isZero else { continue }
-            var tokenIsEmpty = true
-            if rt.config.chain == .erc20,
-               let owner = resolved.ethAddress,
-               let token = rt.config.token,
-               let contract = ETHAddress.parse(token.contract) {
-                if let tokBal = try? await ethApi.erc20Balance(contract: contract, owner: owner) {
-                    tokenIsEmpty = tokBal.isZero
-                } else {
-                    tokenIsEmpty = false // unknown — avoid accidental reuse
-                }
-            } else if rt.config.chain == .trc20,
-                      let ownerRaw = resolved.tronRaw,
-                      let token = rt.config.token,
-                      let contract = TRONAddress.parse(token.contract) {
-                if let tokBal = try? await tronApi.trc20Balance(contract21: contract, ownerTvm20: Array(ownerRaw[1...])) {
-                    tokenIsEmpty = tokBal.isZero
-                } else {
-                    tokenIsEmpty = false
-                }
-            }
-            if tokenIsEmpty {
-                eventLog.log("info", "复用自动冷钱包 [\(wallet.name)] 作为归集目标: \(resolved.address)")
-                return resolved.address
-            }
+        if rt.config.nativeGasReserve > 0 {
+            let gasBuf = try requiredThresholdRaw(rt.config.nativeGasReserve, decimals: decimals)
+            if gasBuf > reserve { reserve = gasBuf }
         }
-
-        // Generate a new wallet. In dry-run mode, keep it strictly in memory without persisting.
-        guard let generated = WalletGenerator.generate(baseChain: baseChain, testnet: config.settings.testnet) else {
-            throw engineError("自动生成钱包失败")
-        }
-        if dryRun {
-            eventLog.log("sweep", "[dry-run] 模拟生成冷钱包作为目标（未写入配置）: \(generated.address)")
-            return generated.address
-        }
-        var newWallet = WalletConfig()
-        newWallet.name = "自动冷钱包 \(Self.shortTimestamp.string(from: Date()))"
-        newWallet.chain = generated.chain
-        newWallet.mnemonic = generated.mnemonic
-        newWallet.privateKey = generated.privateKeyHex
-        newWallet.derivationPath = generated.derivationPath
-        newWallet.generated = true
-        newWallet.generatedBy = rt.config.id
-        newWallet.generatedAt = Self.isoFormatter.string(from: Date())
-        newWallet.enabled = true
-        let previousConfig = config
-        config.upsert(newWallet)
-        do {
-            try config.save()
-        } catch {
-            config = previousConfig
-            eventLog.log("error", "保存自动生成的冷钱包失败，已中止归集: \(error.localizedDescription)")
-            throw engineError("保存自动生成的冷钱包失败，已中止归集（防止资金转入未保存地址）: \(error.localizedDescription)")
-        }
-        rebuildRuntimes()
-        onConfigChange?()
-        eventLog.log("sweep", "已自动生成冷钱包 [\(newWallet.name)]: \(generated.address)（助记词/私钥已保存至配置）")
-        if config.settings.notifyEnabled {
-            Notifier.shared.notify(title: "CryptoSweep 已生成冷钱包",
-                                   body: "\(newWallet.name): \(generated.address)")
-        }
-        return generated.address
+        return reserve.isZero ? nil : reserve
     }
-
-    // MARK: - BTC sweep
 
     private func sweepBTC(_ rt: WalletRuntime, target: String, dryRun: Bool) async throws -> String {
         let isExcess = (rt.config.sweepMode == .excess)
@@ -1380,23 +2114,26 @@ final class MonitorEngine {
             rt: rt, target: target, symbol: rt.resolved.symbol,
             plan: TxService.BTCPlan(mode: .all, reserveThresholdSats: reserve, isExcessSweep: isExcess),
             settings: config.settings, btcApi: btcApi, dryRun: dryRun,
-            logTag: "归集", eventLog: eventLog
+            logTag: "自动转账", eventLog: eventLog
         ).txid
     }
 
     private func sweepETH(_ rt: WalletRuntime, target: String, dryRun: Bool) async throws -> String {
         let isToken = (rt.config.chain == .erc20)
         let decimals = isToken ? (rt.config.token?.decimals ?? 18) : 18
-        let reserve: U256? = (rt.config.sweepMode == .excess)
-            ? (try requiredThresholdRaw(rt.config.threshold, decimals: decimals))
-            : nil
+        let reserve: U256?
+        if isToken {
+            reserve = (rt.config.sweepMode == .excess) ? (try requiredThresholdRaw(rt.config.threshold, decimals: decimals)) : nil
+        } else {
+            reserve = try effectiveNativeReserve(rt: rt, decimals: 18)
+        }
         let contract = isToken ? (rt.config.token?.contract ?? "") : ""
         let walletID = rt.configID
         return try await TxService.sendETH(
             rt: rt, isToken: isToken, contractAddress: contract,
             symbol: rt.resolved.symbol, decimals: decimals, target: target,
             amountMode: .all, excessReserveRaw: reserve,
-            ethApi: ethApi, dryRun: dryRun, logTag: "归集", eventLog: eventLog,
+            ethApi: ethApi, dryRun: dryRun, logTag: "自动转账", eventLog: eventLog,
             onLiveBalance: { [weak self] liveRaw in
                 guard let self, var latest = self.runtimesByID[walletID] else { return }
                 latest.balanceRaw = liveRaw
@@ -1409,9 +2146,12 @@ final class MonitorEngine {
     private func sweepTRON(_ rt: WalletRuntime, target: String, dryRun: Bool) async throws -> String {
         let isToken = (rt.config.chain == .trc20)
         let decimals = isToken ? (rt.config.token?.decimals ?? 6) : 6
-        let reserve: U256? = (rt.config.sweepMode == .excess)
-            ? (try requiredThresholdRaw(rt.config.threshold, decimals: decimals))
-            : nil
+        let reserve: U256?
+        if isToken {
+            reserve = (rt.config.sweepMode == .excess) ? (try requiredThresholdRaw(rt.config.threshold, decimals: decimals)) : nil
+        } else {
+            reserve = try effectiveNativeReserve(rt: rt, decimals: 6)
+        }
         let contract = isToken ? (rt.config.token?.contract ?? "") : ""
         let walletID = rt.configID
         return try await TxService.sendTRON(
@@ -1419,7 +2159,7 @@ final class MonitorEngine {
             symbol: rt.resolved.symbol, decimals: decimals, target: target,
             amountMode: .all, excessReserveRaw: reserve,
             settings: config.settings, tronApi: tronApi, dryRun: dryRun,
-            logTag: "归集", eventLog: eventLog,
+            logTag: "自动转账", eventLog: eventLog,
             onLiveBalance: { [weak self] liveRaw in
                 guard let self, var latest = self.runtimesByID[walletID] else { return }
                 latest.balanceRaw = liveRaw

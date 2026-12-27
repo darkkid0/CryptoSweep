@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 enum ActiveSheet: Identifiable {
     case detail(String)
+    case transfer(walletID: String, preselectedAssetID: String?, jumpToConfirm: Bool)
     case editor(WalletConfig?)
     case lookup
     case settings
@@ -14,6 +15,7 @@ enum ActiveSheet: Identifiable {
     var id: String {
         switch self {
         case .detail(let walletID): return "detail-\(walletID)"
+        case .transfer(let walletID, let assetID, let jump): return "transfer-\(walletID)-\(assetID ?? "all")-\(jump)"
         case .editor: return "editor"
         case .lookup: return "lookup"
         case .settings: return "settings"
@@ -80,7 +82,20 @@ struct PopoverRootView: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                             activeSheet = .editor(cfg)
                         }
+                    },
+                    onTransfer: { assetID in
+                        activeSheet = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            activeSheet = .transfer(walletID: walletID, preselectedAssetID: assetID, jumpToConfirm: false)
+                        }
                     }
+                )
+            case .transfer(let walletID, let assetID, let jump):
+                TransferWizardView(
+                    model: model,
+                    walletID: walletID,
+                    preselectedAssetID: assetID,
+                    jumpToConfirmIfReady: jump
                 )
             case .editor(let wallet):
                 WalletEditorView(model: model, existing: wallet)
@@ -173,17 +188,21 @@ struct PopoverRootView: View {
 
             VStack(alignment: .trailing, spacing: 5) {
                 Toggle(isOn: masterBinding) {
-                    Text("自动归集")
+                    Text("自动转账")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .help("开启后，达到阈值且开启单钱包归集的钱包会自动执行归集")
+                .help("开启后，达到阈值且配置就绪的钱包将按策略执行自动转账")
 
                 if model.config.settings.sweepDryRun {
                     PillTag(text: "DRY-RUN 模拟", color: .orange)
                 } else if model.config.settings.autoSweepMaster {
-                    PillTag(text: "实时广播", color: .green)
+                    if model.config.settings.autoTransferMode == .confirmNotify {
+                        PillTag(text: "达阈值通知确认", color: .orange)
+                    } else {
+                        PillTag(text: "全自动广播", color: .green)
+                    }
                 } else {
                     PillTag(text: "已暂停", color: .secondary)
                 }
@@ -268,6 +287,9 @@ struct PopoverRootView: View {
                                     rt: rt,
                                     model: model,
                                     onSelect: { activeSheet = .detail(rt.id) },
+                                    onTransfer: { jump in
+                                        activeSheet = .transfer(walletID: rt.id, preselectedAssetID: nil, jumpToConfirm: jump)
+                                    },
                                     onEdit: { activeSheet = .editor(rt.config) }
                                 )
                                 .onDrag {
@@ -326,6 +348,9 @@ struct PopoverRootView: View {
                         rt: rt,
                         model: model,
                         onSelect: { activeSheet = .detail(rt.id) },
+                        onTransfer: { jump in
+                            activeSheet = .transfer(walletID: rt.id, preselectedAssetID: nil, jumpToConfirm: jump)
+                        },
                         onEdit: { activeSheet = .editor(rt.config) }
                     )
                 }
@@ -436,14 +461,15 @@ struct WalletRowView: View {
     let rt: WalletRuntime
     @ObservedObject var model: AppModel
     let onSelect: () -> Void
+    let onTransfer: (Bool) -> Void
     let onEdit: () -> Void
     @State private var showingHistory = false
     @State private var confirmDelete = false
-    @State private var confirmSweep = false
     @State private var isHovered = false
 
     private var chainStyle: ChainStyle { ChainStyle.forChain(rt.config.chain) }
     private var fiat: FiatCurrency { model.fiatCurrency }
+    private var readiness: AutoTransferReadiness { model.autoTransferReadiness(for: rt) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -465,6 +491,9 @@ struct WalletRowView: View {
                             text: rt.resolved.symbol,
                             color: ChainStyle.tokenColor(symbol: rt.resolved.symbol, fallback: chainStyle.color)
                         )
+                        if rt.config.isVault {
+                            PillTag(text: rt.config.verifiedLocally ? "已验证冷钱包" : "收款冷钱包", color: rt.config.verifiedLocally ? .green : .indigo)
+                        }
                         if !rt.config.enabled {
                             PillTag(text: "停用", color: .secondary)
                         } else if !rt.resolved.canSweep {
@@ -523,6 +552,50 @@ struct WalletRowView: View {
                     .help("点击查看全部币种与合约地址详情")
             }
 
+            if let paused = rt.config.autoTransferPausedReason, !paused.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "pause.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.orange)
+                    Text(paused)
+                        .font(.system(size: 10))
+                        .foregroundColor(.orange)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button("编辑") { onEdit() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.orange.opacity(0.08))
+                )
+            } else if rt.config.sweepEnabled && !readiness.isReady {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.orange)
+                    Text("自动转账未就绪：\(readiness.issues.first ?? "")")
+                        .font(.system(size: 10))
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("去配置") { onEdit() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.orange.opacity(0.08))
+                )
+            }
+
             Divider()
                 .opacity(0.55)
 
@@ -541,19 +614,31 @@ struct WalletRowView: View {
                 Spacer(minLength: 6)
 
                 if rt.resolved.canSweep {
-                    Toggle(isOn: sweepBinding) {
-                        Text("归集")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.secondary)
-                    }
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .help("余额达到阈值时自动归集（需打开总开关）")
-
-                    Button("立即归集") { confirmSweep = true }
-                        .buttonStyle(.bordered)
+                    if !rt.config.isVault {
+                        Toggle(isOn: sweepBinding) {
+                            Text("自动")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .toggleStyle(.switch)
                         .controlSize(.mini)
-                        .help("手动触发一次归集")
+                        .help(readiness.isReady
+                              ? "余额达到阈值时按策略自动转账（需打开顶部总开关）"
+                              : "开启自动转账（当前待补全：\(readiness.issues.joined(separator: "；"))）")
+                    }
+
+                    if rt.pendingAutoTransferApproval {
+                        Button("确认转出") { onTransfer(true) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .controlSize(.mini)
+                            .help("已达阈值，点击核对信息并确认转出")
+                    } else {
+                        Button("转出") { onTransfer(false) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("诊断可转币种，选择已保存收款钱包或新建冷钱包后转出")
+                    }
                 }
 
                 HStack(spacing: 1) {
@@ -615,17 +700,6 @@ struct WalletRowView: View {
         .confirmationDialog("删除钱包「\(rt.displayName)」？", isPresented: $confirmDelete) {
             Button("删除", role: .destructive) { model.deleteWallet(id: rt.id) }
             Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog(sweepConfirmTitle, isPresented: $confirmSweep, titleVisibility: .visible) {
-            Button(
-                model.config.settings.sweepDryRun ? "执行 dry-run 归集" : "确认广播归集",
-                role: model.config.settings.sweepDryRun ? nil : .destructive
-            ) {
-                model.manualSweep(id: rt.id)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(sweepConfirmMessage)
         }
     }
 
@@ -760,18 +834,6 @@ struct WalletRowView: View {
         )
     }
 
-    private var sweepConfirmTitle: String {
-        model.config.settings.sweepDryRun ? "确认模拟归集「\(rt.displayName)」？" : "确认立即归集「\(rt.displayName)」？"
-    }
-
-    private var sweepConfirmMessage: String {
-        let target = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetText = !target.isEmpty ? target : (rt.config.autoGenerateTarget ? "自动生成新冷钱包" : "（未设置）")
-        let modeText = rt.config.sweepMode == .all ? "全部归集" : "保留阈值 \(formatThreshold(rt.config.threshold))，归集超出部分"
-        let warn = model.config.settings.sweepDryRun ? "当前为 dry-run 模式，不会真正广播。" : "交易一旦广播不可撤回，请核对目标地址。"
-        return "模式：\(modeText)\n目标：\(targetText)\n\(warn)"
-    }
-
     private var sweepBinding: Binding<Bool> {
         Binding(
             get: { rt.config.sweepEnabled },
@@ -780,6 +842,7 @@ struct WalletRowView: View {
     }
 
     private var statusColor: Color {
+        if rt.pendingAutoTransferApproval { return .orange }
         switch rt.status {
         case .idle: return .green
         case .ready: return .orange
@@ -790,6 +853,7 @@ struct WalletRowView: View {
     }
 
     private var statusTextColor: Color {
+        if rt.pendingAutoTransferApproval { return .orange }
         switch rt.status {
         case .error: return .red
         case .ready: return .orange
@@ -799,12 +863,13 @@ struct WalletRowView: View {
     }
 
     private var statusText: String {
+        if rt.pendingAutoTransferApproval { return "已达阈值 · 待确认转出" }
         switch rt.status {
         case .error: return rt.lastError ?? "错误"
         case .queryOnly: return "仅查询（无私钥）"
         case .disabled: return "已停用"
-        case .ready: return "已达阈值" + (rt.config.sweepEnabled ? "" : "（未开启归集）")
-        case .sweeping: return "归集中…"
+        case .ready: return "已达阈值" + (rt.config.sweepEnabled ? "" : "（未开启自动转账）")
+        case .sweeping: return "转账中…"
         case .idle:
             if let checked = rt.lastChecked {
                 return "正常 · " + Format.timeAgo(checked)

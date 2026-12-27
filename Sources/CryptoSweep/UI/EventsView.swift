@@ -13,7 +13,7 @@ struct EventsView: View {
         ("all", "全部", .accentColor),
         ("error", "错误", .red),
         ("warn", "警告", .orange),
-        ("sweep", "归集", .blue),
+        ("sweep", "转账", .blue),
         ("info", "信息", .secondary),
     ]
 
@@ -162,7 +162,7 @@ struct EventsView: View {
         switch level {
         case "error": return "错误"
         case "warn": return "警告"
-        case "sweep": return "归集"
+        case "sweep": return "转账"
         default: return "信息"
         }
     }
