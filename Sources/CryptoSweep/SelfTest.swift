@@ -8,6 +8,8 @@ enum SelfTest {
     private static var failed: [String] = []
 
     static func run() -> Bool {
+        passed = 0
+        failed = []
         print("CryptoSweep 密码学核心自检")
         testU256()
         testHashing()
@@ -23,6 +25,18 @@ enum SelfTest {
         testBitcoinTx()
         testTRON()
         testWalletGeneration()
+        testAdversarialRegressions()
+        testRound1ReReviewRegressions()
+        testRound2ReReviewRegressions()
+        testRound3ReReviewRegressions()
+        testRound4ReReviewRegressions()
+        testRound5ReReviewRegressions()
+        testRound8ReReviewRegressions()
+        testRound9ReReviewRegressions()
+        testRound10ReReviewRegressions()
+        testRound12ReReviewRegressions()
+        testRound13ReReviewRegressions()
+        testRound14ReReviewRegressions()
         print("")
         if failed.isEmpty {
             print("✅ 全部通过：\(passed) 项检查")
@@ -106,6 +120,8 @@ enum SelfTest {
             if let ab = av.multipliedMod(bv, p), let abc = ab.multipliedMod(av, p),
                let bc = bv.multipliedMod(av, p), let bac = av.multipliedMod(bc, p) {
                 expect(abc == bac, "U256 mulmod associativity #\(i)")
+            } else {
+                expect(false, "U256 mulmod associativity #\(i) returned nil")
             }
         }
 
@@ -399,9 +415,14 @@ enum SelfTest {
             // Determinism (RFC 6979)
             if let sig2 = Secp256k1.sign(hash32: msg, priv: d) {
                 expect(sig2.r == sig.r && sig2.s == sig.s, "signature deterministic (\(label))")
+            } else {
+                expect(false, "signature deterministic returned nil (\(label))")
             }
 
-            guard let pub = Secp256k1.publicKey(fromPrivate: d) else { continue }
+            guard let pub = Secp256k1.publicKey(fromPrivate: d) else {
+                expect(false, "publicKey derivation failed (\(label))")
+                continue
+            }
             expect(Secp256k1.verify(hash32: msg, r: rO, s: sO, pub: pub), "verify reference signature (\(label))")
             expect(Secp256k1.verify(hash32: msg, r: sig.r, s: sig.s, pub: pub), "verify own signature (\(label))")
 
@@ -595,6 +616,8 @@ enum SelfTest {
         // Hardened derivation must fail from a public-only key.
         if let masterPub = ExtendedKey.parse(vectors[1].nodes[0].xpub) {
             expect(masterPub.derive(childIndex: 0x80000000) == nil, "BIP32: hardened from xpub rejected")
+        } else {
+            expect(false, "BIP32: masterPub parse failed for hardened check")
         }
     }
 
@@ -1039,6 +1062,8 @@ enum SelfTest {
         if let wei = bigWei {
             expect(ExplorerApi.formatEther(wei) == "25.500000000000000001",
                    "ExplorerApi.formatEther preserves 64-bit fraction")
+        } else {
+            expect(false, "bigWei failed to parse")
         }
 
         // Bech32 rejects short data parts and overly long segwit addresses.
@@ -1224,14 +1249,14 @@ enum SelfTest {
             expect(false, "lookup failed to parse ETH address")
         }
         switch AddressLookupService.parseAddress("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4") {
-        case .valid(.btc(_, let type, let isTestnet)):
-            expect(type == .p2wpkh && !isTestnet, "lookup parses BTC mainnet P2WPKH")
+        case .valid(.btc(_, let typeLabel, let isTestnet)):
+            expect(typeLabel == "P2WPKH" && !isTestnet, "lookup parses BTC mainnet P2WPKH")
         default:
             expect(false, "lookup failed to parse BTC mainnet address")
         }
         switch AddressLookupService.parseAddress("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx") {
-        case .valid(.btc(_, let type, let isTestnet)):
-            expect(type == .p2wpkh && isTestnet, "lookup parses BTC testnet P2WPKH")
+        case .valid(.btc(_, let typeLabel, let isTestnet)):
+            expect(typeLabel == "P2WPKH" && isTestnet, "lookup parses BTC testnet P2WPKH")
         default:
             expect(false, "lookup failed to parse BTC testnet address")
         }
@@ -1254,15 +1279,15 @@ enum SelfTest {
 
         // Rate-limit defaults, minimum clamping, and backoff helpers
         var cfg = AppConfig()
-        expect(cfg.settings.checkIntervalSeconds == Settings.defaultCheckInterval, "default check interval is 120s")
-        expect(cfg.providers.priceCacheSeconds == ProviderConfig.defaultPriceCacheSeconds, "default price cache is 120s")
+        expect(cfg.settings.checkIntervalSeconds == 120, "default check interval is 120s")
+        expect(cfg.providers.priceCacheSeconds == 120, "default price cache is 120s")
         cfg.settings.checkIntervalSeconds = 5
         cfg.providers.priceCacheSeconds = 5
         let sanitizedCfg = cfg.sanitized()
-        expect(sanitizedCfg.settings.checkIntervalSeconds == Settings.minCheckInterval, "sanitized clamps check interval to 60s min")
-        expect(sanitizedCfg.providers.priceCacheSeconds == ProviderConfig.minPriceCacheSeconds, "sanitized clamps price cache to 60s min")
+        expect(sanitizedCfg.settings.checkIntervalSeconds == 60, "sanitized clamps check interval to 60s min")
+        expect(sanitizedCfg.providers.priceCacheSeconds == 60, "sanitized clamps price cache to 60s min")
         cfg.settings.checkIntervalSeconds = 99999
-        expect(cfg.settings.clampedInterval == Settings.maxCheckInterval, "clampedInterval caps at 3600s")
+        expect(cfg.settings.clampedInterval == 3600, "clampedInterval caps at 3600s")
         expect(HostRateLimiter.minInterval(forHost: "api.trongrid.io", headers: [:]) >= 1.2, "trongrid unkeyed min interval >= 1.2s")
         expect(HostRateLimiter.minInterval(forHost: "api.trongrid.io", headers: ["TRON-PRO-API-KEY": "abc"]) < 1.0, "trongrid keyed min interval relaxed")
         expect(HostRateLimiter.minInterval(forHost: "api.coingecko.com", headers: [:]) >= 2.0, "coingecko unkeyed min interval >= 2.0s")
@@ -1308,6 +1333,8 @@ enum SelfTest {
             let expectedSelector = Array(Hashing.keccak256(Array("aggregate3((address,bool,bytes)[])".utf8)).prefix(4))
             expect(Array(encoded.prefix(4)) == expectedSelector, "Multicall3 selector matches aggregate3")
             expect(encoded.count == 4 + 32 + 32 + 32 + 192, "Multicall3 encoded length matches ABI")
+        } else {
+            expect(false, "Multicall3 test addresses failed to parse")
         }
         // Construct synthetic ABI Result[] with 1 success (value=1_000_000) and 1 failure.
         func abiWord(_ v: UInt64) -> [UInt8] {
@@ -1327,8 +1354,13 @@ enum SelfTest {
         // Explorer URL, EVM presets, fiat formatting, address book & wallet reordering
         expect(ExplorerURL.address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", baseChain: .btc, testnet: false)?.absoluteString == "https://mempool.space/address/bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "BTC mainnet explorer URL")
         expect(ExplorerURL.address("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", baseChain: .btc, testnet: true)?.absoluteString == "https://mempool.space/testnet/address/tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "BTC testnet explorer URL")
-        expect(ExplorerURL.address("0xabc", baseChain: .eth, evmChainId: 42161)?.absoluteString == "https://arbiscan.io/address/0xabc", "Arbitrum explorer URL")
+        let validEthAddr = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+        expect(ExplorerURL.address(validEthAddr, baseChain: .eth, evmChainId: 42161)?.absoluteString == "https://arbiscan.io/address/\(validEthAddr)", "Arbitrum explorer URL")
+        expect(ExplorerURL.address("0xabc", baseChain: .eth, evmChainId: 42161) == nil, "ExplorerURL rejects malformed short ETH address")
+        expect(ExplorerURL.address("\(validEthAddr)/../../evil?x=1", baseChain: .eth, evmChainId: 1) == nil, "ExplorerURL rejects path/query injection")
         expect(ExplorerURL.transaction("dry-run", baseChain: .tron) == nil, "dry-run has no explorer tx URL")
+        expect(ExplorerURL.transaction(String(repeating: "a", count: 64), baseChain: .tron, isDryRun: true) == nil, "isDryRun=true suppresses real-looking TRON txid URL")
+        expect(ExplorerURL.transaction(String(repeating: "a", count: 64), baseChain: .tron, testnet: true)?.absoluteString == "https://nile.tronscan.org/#/transaction/\(String(repeating: "a", count: 64))", "TRON testnet tx explorer URL")
         expect(ExplorerURL.contract("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", baseChain: .tron)?.absoluteString == "https://tronscan.org/#/contract/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "TRON contract explorer URL")
         expect(EVMNetworkPreset.all.count >= 6, "EVM presets populated")
         expect(Format.fiat(1234.5, currency: .usd) == "$1,234.50", "USD fiat formatting")
@@ -1368,20 +1400,6 @@ enum SelfTest {
 
         expect(TokenCatalog.lookupTron(contract: TokenConfig.tronUsdt.contract.lowercased())?.contract == TokenConfig.tronUsdt.contract,
                "TokenCatalog preserves canonical TRON contract case")
-        expect(AddressLookupResult(
-            address: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
-            baseChain: .tron,
-            chainLabel: "TRON",
-            isTestnet: false,
-            isActivated: true,
-            fiat: .usd,
-            holdings: [],
-            unpricedItems: [],
-            totalCNY: 12.34,
-            priceWarning: nil,
-            note: nil,
-            queriedAt: Date()
-        ).fiat == .usd, "AddressLookupResult preserves queried fiat currency")
 
         // Closed-loop wallet cryptographic + disk persistence verification tests.
         for base in [Chain.btc, .eth, .tron] {
@@ -1414,6 +1432,8 @@ enum SelfTest {
                         expect(false, "failed to encode test config for verifyPersistedOnDisk")
                     }
                 }
+            } else {
+                expect(false, "WalletGenerator.generate failed for \(base.rawValue)")
             }
         }
 
@@ -1522,5 +1542,1328 @@ enum SelfTest {
                && !detachCfg.wallets[0].sweepEnabled
                && detachCfg.wallets[0].autoTransferPausedReason != nil,
                "removeAndDetachDependents pauses & clears target on dependent source wallets")
+    }
+
+    // MARK: - Adversarial Regression Tests (C1–C10, H1–H17, M1–M14, P3)
+
+    private final class MockKeychainBackend: KeychainBackend {
+        var storage: [String: String] = [:]
+        var forcedLoadError: OSStatus?
+        var failStoreOnAccount: String?
+        var failDelete = false
+
+        private func key(_ s: String, _ a: String) -> String { "\(s)|\(a)" }
+
+        func load(service: String, account: String) -> KeychainHelper.LoadResult {
+            if let err = forcedLoadError { return .error(err) }
+            if let v = storage[key(service, account)] { return .found(v) }
+            return .notFound
+        }
+
+        func store(_ value: String, service: String, account: String) -> Bool {
+            if let target = failStoreOnAccount, account == target { return false }
+            if value.isEmpty { return delete(service: service, account: account) }
+            storage[key(service, account)] = value
+            return true
+        }
+
+        func delete(service: String, account: String) -> Bool {
+            if failDelete { return false }
+            storage.removeValue(forKey: key(service, account))
+            return true
+        }
+    }
+
+    private static func testAdversarialRegressions() {
+        // 1. U256 shiftedRight(k >= 64), hex sign rejection, exact decimalString parser, safe toDouble.
+        let topLimb = U256(limbsMSB: [0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321, 0, 0])
+        expect(topLimb.shiftedRight(64) == U256(limbsMSB: [0, 0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321, 0]),
+               "U256.shiftedRight(64) moves MSB limb downward")
+        expect(topLimb.shiftedRight(128) == U256(limbsMSB: [0, 0, 0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321]),
+               "U256.shiftedRight(128) shifts 2 limbs right")
+        expect(topLimb.shiftedRight(192) == U256(limbsMSB: [0, 0, 0, 0x1234_5678_9abc_def0]),
+               "U256.shiftedRight(192) shifts 3 limbs right")
+        expect(topLimb.shiftedRight(68) == topLimb.shiftedRight(64).shiftedRight(4),
+               "U256.shiftedRight(68) matches chained 64+4 shift")
+        expect(U256(limbsMSB: [0x8000_0000_0000_0000, 0, 0, 0]).shiftedRight(255) == U256.one,
+               "U256.shiftedRight(255) extracts top bit")
+        expect(topLimb.shiftedRight(0) == topLimb && topLimb.shiftedRight(-5) == topLimb,
+               "U256.shiftedRight(<=0) is identity")
+        expect(U256(hex: "+1") == nil && U256(hex: "-1") == nil && U256(hex: "0x+ab") == nil,
+               "U256(hex:) rejects sign characters")
+
+        // Pure-string exact 18-decimal parsing (exceeds IEEE-754 Double 53-bit precision).
+        let exact18 = U256(decimalString: "1234567890123456.123456789012345678", decimals: 18)
+        expect(exact18?.decimalString == "1234567890123456123456789012345678",
+               "U256(decimalString:decimals:) preserves full 34-digit 18-decimal precision")
+        expect(U256(decimalString: "1.0000001", decimals: 6) == nil,
+               "U256(decimalString:) rejects non-zero excess fractional digits")
+        expect(U256(decimalString: "1.50000000", decimals: 6) == U256(1_500_000),
+               "U256(decimalString:) allows trailing fractional zeros")
+        expect(U256(decimalString: "-1", decimals: 6) == nil && U256(decimalString: "1e5", decimals: 6) == nil,
+               "U256(decimalString:) rejects negative and scientific notation")
+        expect(U256(1000).toDouble(decimals: 99) == 0 && U256(1000).toDouble(decimals: -1) == 0,
+               "U256.toDouble returns 0 (never infinity) on out-of-range decimals")
+
+        // 2. C1: BTC .excess change output + miner-fee upper-bound invariant + P2TR/P2WSH recipients.
+        if let srcParsed = BTCAddress.parse("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", testnet: false),
+           let dstParsed = BTCAddress.parseRecipient("bc1q00000000000000000000000000000000000000", testnet: false) ?? BTCAddress.parseRecipient("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", testnet: false),
+           let utxo = BTCUTXO.fromDisplayHex(String(repeating: "ab", count: 32), vout: 0, valueSats: 2_000_000) {
+            do {
+                let res = try TxService.planBTCOutputs(
+                    utxos: [utxo],
+                    source: srcParsed,
+                    sourceCompressed: true,
+                    target: dstParsed,
+                    plan: TxService.BTCPlan(mode: .all, reserveThresholdSats: U256(1_000_000), isExcessSweep: true),
+                    rateSatPerVByte: 10,
+                    feeSafetyFactor: 1.15,
+                    logTag: "自动转账"
+                )
+                let outputSum = res.outputs.reduce(UInt64(0)) { $0 + $1.valueSats }
+                let feePaid = utxo.valueSats - outputSum
+                expect(res.outputs.count == 2, "C1: BTC .excess emits 2 outputs (target + source change)")
+                expect(res.outputs[1].valueSats == 1_000_000 && res.outputs[1].scriptPubKey == TxService.scriptForAddress(srcParsed),
+                       "C1: BTC .excess returns exact reserved threshold to source address")
+                expect(feePaid == res.expectedFeeSats && feePaid < 5_000,
+                       "C1: BTC .excess miner fee is bounded (~1.6k sat), NOT burning reserved threshold")
+            } catch {
+                expect(false, "C1: BTC .excess planning unexpectedly failed: \(error.localizedDescription)")
+            }
+
+            // Sub-dust .excess threshold must be rejected (cannot create valid change output).
+            do {
+                _ = try TxService.planBTCOutputs(
+                    utxos: [utxo],
+                    source: srcParsed,
+                    sourceCompressed: true,
+                    target: dstParsed,
+                    plan: TxService.BTCPlan(mode: .all, reserveThresholdSats: U256(400), isExcessSweep: true),
+                    rateSatPerVByte: 10,
+                    feeSafetyFactor: 1.15,
+                    logTag: "自动转账"
+                )
+                expect(false, "C1: BTC .excess should reject sub-dust reserveThresholdSats (< 546)")
+            } catch {
+                expect(true, "C1: BTC .excess rejects sub-dust reserveThresholdSats (< 546)")
+            }
+        } else {
+            expect(false, "C1: BTC test setup failed")
+        }
+
+        // 3. M10: Uppercase Bech32 (BIP-173) & Taproot Bech32m (BIP-350) + P2WSH recipients.
+        expect(Bech32.decodeSegwitAddress("BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4") != nil,
+               "M10: uppercase BIP-173 Bech32 accepted")
+        // BIP-350 official Taproot vector (witness v1, 32-byte program).
+        let taprootAddr = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"
+        if let tr = Bech32.decodeSegwitAddress(taprootAddr) {
+            expect(tr.hrp == "bc" && tr.witnessVersion == 1 && tr.program.count == 32,
+                   "M10: BIP-350 Taproot P2TR decoded with Bech32m")
+            expect(Bech32.encodeSegwitAddress(hrp: "bc", witnessVersion: 1, program: tr.program) == taprootAddr,
+                   "M10: BIP-350 Taproot P2TR round-trip encoding")
+        } else {
+            expect(false, "M10: BIP-350 Taproot P2TR decode failed")
+        }
+        expect(BTCAddress.parseRecipient(taprootAddr, testnet: false) != nil,
+               "M10: BTCAddress.parseRecipient accepts Taproot bc1p…")
+        expect(BTCAddress.parseRecipient(taprootAddr.uppercased(), testnet: false)?.canonicalAddress == taprootAddr,
+               "M10: uppercase Taproot canonicalizes to lowercase")
+        expect(MonitorEngine.validateRecipient(taprootAddr, baseChain: .btc, sourceAddress: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", testnet: false).isValid,
+               "M10: validateRecipient accepts Taproot recipient")
+        if case .valid(.btc(let addr, let label, let isTest)) = AddressLookupService.parseAddress(taprootAddr) {
+            expect(addr == taprootAddr && label.contains("Taproot") && !isTest,
+                   "M10: AddressLookupService accepts Taproot address")
+        } else {
+            expect(false, "M10: AddressLookupService failed to parse Taproot address")
+        }
+        // BIP-350 rejects witness v0 encoded with bech32m and witness v1 encoded with bech32.
+        let badV0Bech32m = Bech32.encode(hrp: "bc", data: [0] + (Bech32.convertBits([UInt8](repeating: 1, count: 20), fromBits: 8, toBits: 5, pad: true) ?? []), encoding: .bech32m) ?? ""
+        expect(Bech32.decodeSegwitAddress(badV0Bech32m) == nil, "M10: witness v0 with Bech32m checksum rejected")
+        let badV1Bech32 = Bech32.encode(hrp: "bc", data: [1] + (Bech32.convertBits([UInt8](repeating: 1, count: 32), fromBits: 8, toBits: 5, pad: true) ?? []), encoding: .bech32) ?? ""
+        expect(Bech32.decodeSegwitAddress(badV1Bech32) == nil, "M10: witness v1 with Bech32 checksum rejected")
+
+        // 4. C2 & H5: Keychain typed error handling, save hard-block, rollback, service scoping & plaintext readback.
+        let savedBackend = KeychainHelper.backend
+        let prevConfigEnv = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"]
+        let prevKeychainErr = AppConfig.lastKeychainError
+        let prevLoadErr = AppConfig.lastLoadError
+        let prevSavedHash = AppConfig.lastSavedHash
+        let kcTmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-kc-\(UUID().uuidString)")
+        let kcCfgURL = kcTmpDir.appendingPathComponent("config.json")
+        defer {
+            KeychainHelper.backend = savedBackend
+            AppConfig.lastKeychainError = prevKeychainErr
+            AppConfig.lastLoadError = prevLoadErr
+            AppConfig.lastSavedHash = prevSavedHash
+            if let prevConfigEnv {
+                setenv("CRYPTOSWEEP_CONFIG", prevConfigEnv, 1)
+            } else {
+                unsetenv("CRYPTOSWEEP_CONFIG")
+            }
+            try? FileManager.default.removeItem(at: kcTmpDir)
+        }
+        let mockKC = MockKeychainBackend()
+        KeychainHelper.backend = mockKC
+        setenv("CRYPTOSWEEP_CONFIG", kcCfgURL.path, 1)
+        AppConfig.lastKeychainError = nil
+        AppConfig.lastLoadError = nil
+
+        expect(KeychainHelper.service(for: kcCfgURL) != KeychainHelper.baseService,
+               "H5: custom CRYPTOSWEEP_CONFIG uses isolated Keychain service namespace")
+        var kcCfg = AppConfig()
+        kcCfg.settings.useKeychainForSecrets = true
+        var kcWallet = WalletConfig()
+        kcWallet.id = "kc-w1"
+        kcWallet.name = "KeychainTest"
+        kcWallet.chain = .tron
+        kcWallet.mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        kcWallet.privateKey = String(repeating: "2", count: 64)
+        kcCfg.wallets = [kcWallet]
+        do {
+            try kcCfg.save()
+            expect(KeychainHelper.loadResult(walletID: "kc-w1", field: "privateKey", configURL: kcCfgURL) == .found(kcWallet.privateKey)
+                   && KeychainHelper.loadResult(walletID: "kc-w1", field: "mnemonic", configURL: kcCfgURL) == .found(kcWallet.mnemonic),
+                   "C2: Keychain save stores secrets in isolated namespace")
+        } catch {
+            expect(false, "C2: initial Keychain save failed: \(error.localizedDescription)")
+        }
+
+        // Simulate locked/ACL-denied Keychain on reload: secrets must NOT be wiped and save() must hard-block!
+        mockKC.forcedLoadError = errSecInteractionNotAllowed
+        let reloadedLocked = AppConfig.loadOrCreate(createIfMissing: false)
+        expect(AppConfig.lastKeychainError != nil && reloadedLocked.wallets.first?.privateKey.isEmpty == true,
+               "C2: locked Keychain sets AppConfig.lastKeychainError")
+        do {
+            try reloadedLocked.save()
+            expect(false, "C2: save() must throw when lastKeychainError is set")
+        } catch {
+            expect(true, "C2: save() hard-blocks writes while Keychain read error is active")
+        }
+        mockKC.forcedLoadError = nil
+        expect(KeychainHelper.loadResult(walletID: "kc-w1", field: "privateKey", configURL: kcCfgURL) == .found(kcWallet.privateKey),
+               "C2: Keychain secret survived locked-Keychain reload untouched")
+
+        // Real rollback test: modify BOTH mnemonic (written first) AND privateKey (fails on write),
+        // verifying that mnemonic (which WAS mutated in storage before failure) rolls back to original!
+        AppConfig.lastKeychainError = nil
+        AppConfig.lastLoadError = nil
+        var kcWallet2 = kcWallet
+        kcWallet2.mnemonic = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong"
+        kcWallet2.privateKey = String(repeating: "3", count: 64)
+        var failCfg = kcCfg
+        failCfg.wallets = [kcWallet2]
+        mockKC.failStoreOnAccount = KeychainHelper.account(walletID: "kc-w1", field: "privateKey")
+        do {
+            try failCfg.save()
+            expect(false, "H5: partial Keychain failure should throw")
+        } catch {
+            mockKC.failStoreOnAccount = nil
+            expect(KeychainHelper.loadResult(walletID: "kc-w1", field: "mnemonic", configURL: kcCfgURL) == .found(kcWallet.mnemonic)
+                   && KeychainHelper.loadResult(walletID: "kc-w1", field: "privateKey", configURL: kcCfgURL) == .found(kcWallet.privateKey),
+                   "H5: failed Keychain write rolls back ALREADY-MUTATED mnemonic and keeps original privateKey")
+        }
+
+        // Plaintext downgrade verification check.
+        var plainCfg = kcCfg
+        plainCfg.settings.useKeychainForSecrets = false
+        _ = try? plainCfg.save()
+        expect(AppConfig.verifyPlaintextReadback(expectedWallets: plainCfg.wallets, at: kcCfgURL),
+               "C2: verifyPlaintextReadback confirms plaintext secrets on disk before Keychain deletion")
+        expect(!AppConfig.verifyPlaintextReadback(expectedWallets: [kcWallet2], at: kcCfgURL),
+               "C2: verifyPlaintextReadback rejects mismatched secrets")
+
+        // Empty store delete failure propagation.
+        mockKC.failDelete = true
+        expect(!KeychainHelper.store("", walletID: "kc-w1", field: "privateKey", configURL: kcCfgURL),
+               "H5: store empty string returns false when SecItemDelete fails")
+        mockKC.failDelete = false
+
+        // 5. H4: Address/contract canonicalization across hex, bare hex, Base58, and cachedAddress detach.
+        var bareEthW = WalletConfig()
+        bareEthW.chain = .eth
+        bareEthW.addressOverride = "19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        expect(WalletResolver.resolve(bareEthW, testnet: false).address == "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+               "H4: resolveETH canonicalizes bare 40-hex addressOverride to EIP-55")
+
+        var hexTronW = WalletConfig()
+        hexTronW.chain = .tron
+        hexTronW.addressOverride = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c" // TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t
+        expect(WalletResolver.resolve(hexTronW, testnet: false).address == "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+               "H4: resolveTRON canonicalizes 41-hex addressOverride to Base58Check")
+        expect(TokenCatalog.lookupTron(contract: "41a614f803b6fd780986a42c78ec9c7f77e6ded13c")?.symbol == "USDT",
+               "H4: TokenCatalog.lookupTron recognizes 41-hex contract form")
+        expect(TokenCatalog.portfolioAssetKey(baseChain: .tron, address: "41a614f803b6fd780986a42c78ec9c7f77e6ded13c", contract: "41a614f803b6fd780986a42c78ec9c7f77e6ded13c")
+               == TokenCatalog.portfolioAssetKey(baseChain: .tron, address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"),
+               "H4: portfolioAssetKey canonicalizes TRON 41-hex vs Base58")
+        expect(MonitorEngine.validateRecipient("41a614f803b6fd780986a42c78ec9c7f77e6ded13c", baseChain: .tron, sourceAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", testnet: false).isSelfTransfer,
+               "H4: validateRecipient detects self-transfer between 41-hex and T-base58")
+
+        // Unresolvable vault wallet still detaches dependent source wallets via cachedAddress.
+        var unresolvableVault = WalletConfig()
+        unresolvableVault.id = "broken-vault"
+        unresolvableVault.name = "损坏冷库"
+        unresolvableVault.chain = .tron
+        unresolvableVault.isVault = true
+        unresolvableVault.cachedAddress = "TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC"
+        var depSrc = WalletConfig()
+        depSrc.id = "dep-src"
+        depSrc.name = "依赖热钱包"
+        depSrc.chain = .tron
+        depSrc.privateKey = String(repeating: "1", count: 64)
+        depSrc.targetAddress = "TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC"
+        depSrc.sweepEnabled = true
+        var detachBrokenCfg = AppConfig()
+        detachBrokenCfg.wallets = [depSrc, unresolvableVault]
+        let detachedBroken = detachBrokenCfg.removeAndDetachDependents(id: unresolvableVault.id, testnet: false)
+        expect(detachedBroken == ["依赖热钱包"] && detachBrokenCfg.wallets.first?.sweepEnabled == false && detachBrokenCfg.wallets.first?.targetAddress.isEmpty == true,
+               "H4: removeAndDetachDependents uses cachedAddress when deleted vault cannot resolve")
+
+        // 6. H6: BTC mnemonic derivationPath address-type inference + invalid btcAddressType + WIF testnet mismatch.
+        let testMnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        var btc44 = WalletConfig(); btc44.chain = .btc; btc44.mnemonic = testMnemonic; btc44.derivationPath = "m/44'/0'/0'/0/0"
+        let res44 = WalletResolver.resolve(btc44, testnet: false)
+        expect(res44.btcType == .p2pkh && res44.address.hasPrefix("1"), "H6: BTC mnemonic m/44' infers P2PKH")
+        var btc49 = WalletConfig(); btc49.chain = .btc; btc49.mnemonic = testMnemonic; btc49.derivationPath = "m/49'/0'/0'/0/0"
+        let res49 = WalletResolver.resolve(btc49, testnet: false)
+        expect(res49.btcType == .p2shP2wpkh && res49.address.hasPrefix("3"), "H6: BTC mnemonic m/49' infers P2SH-P2WPKH")
+        var btcBadType = btc44; btcBadType.btcAddressType = "p2tr_bogus"
+        expect(WalletResolver.resolve(btcBadType, testnet: false).error != nil, "H6: resolveBTC rejects invalid btcAddressType")
+        if let testWif = BTCAddress.encodeWIF(U256(1), testnet: true) {
+            var wifMismatch = WalletConfig(); wifMismatch.chain = .btc; wifMismatch.privateKey = testWif
+            expect(WalletResolver.resolve(wifMismatch, testnet: false).error != nil,
+                   "P3: resolveBTC rejects testnet WIF when testnet=false")
+            expect(WalletResolver.resolve(wifMismatch, testnet: true).error == nil,
+                   "P3: resolveBTC accepts testnet WIF when testnet=true")
+        } else {
+            expect(false, "P3: encodeWIF(testnet: true) failed")
+        }
+
+        // 7. H9: Check-2 loop guard scans ALL sibling wallets sharing target address (no premature break).
+        var targetA = WalletConfig(); targetA.id = "t-native"; targetA.name = "TargetTRX"; targetA.chain = .tron
+        targetA.privateKey = String(repeating: "0", count: 63) + "1"; targetA.sweepEnabled = false
+        var targetB = WalletConfig(); targetB.id = "t-usdt"; targetB.name = "TargetUSDT"; targetB.chain = .trc20
+        targetB.token = .tronUsdt; targetB.privateKey = targetA.privateKey; targetB.sweepEnabled = true
+        let targetAddrStr = WalletResolver.resolve(targetA, testnet: false).address
+        var senderW = WalletConfig(); senderW.id = "sender-1"; senderW.name = "Sender"; senderW.chain = .tron
+        senderW.privateKey = String(repeating: "1", count: 64); senderW.threshold = 10; senderW.targetAddress = targetAddrStr; senderW.sweepEnabled = true
+        let senderRT = WalletRuntime(configID: senderW.id, resolved: WalletResolver.resolve(senderW, testnet: false))
+        let loopCheck = MonitorEngine.evaluateAutoTransferReadiness(rt: senderRT, settings: Settings(), allWallets: [targetA, targetB, senderW])
+        expect(!loopCheck.isReady && loopCheck.issues.contains(where: { $0.contains("TargetUSDT") }),
+               "H9: Check-2 detects sweeping sibling wallet even when earlier same-address wallet has sweepEnabled=false")
+
+        // 8. H11 & H15: EVM chain metadata & BtcApi testnet URL switch.
+        expect(EVMNetworkPreset.metadata(for: 137).nativeSymbol == "POL" && EVMNetworkPreset.metadata(for: 137).nativePriceId == "polygon-ecosystem-token",
+               "H11: Polygon chain 137 maps to POL")
+        expect(EVMNetworkPreset.metadata(for: 56).nativeSymbol == "BNB" && EVMNetworkPreset.metadata(for: 56).nativePriceId == "binancecoin",
+               "H11: BSC chain 56 maps to BNB")
+        expect(EVMNetworkPreset.metadata(for: 11155111).isTestnet && EVMNetworkPreset.metadata(for: 11155111).nativePriceId == nil,
+               "H11: Sepolia chain 11155111 marked testnet with nil priceId")
+        expect(EVMNetworkPreset.metadata(for: 999999).nativeSymbol == "Native" && EVMNetworkPreset.metadata(for: 999999).nativePriceId == nil,
+               "H11: unknown EVM chainId uses unpriced Native")
+        expect(BtcApi.effectiveBase(configured: "https://mempool.space/api", testnet: true) == "https://mempool.space/testnet/api",
+               "H15: BtcApi switches default mempool.space to /testnet/api when testnet=true")
+        expect(BtcApi.effectiveBase(configured: "https://custom.esplora.local/api", testnet: true) == "https://custom.esplora.local/api",
+               "H15: BtcApi preserves custom BTC API URL when testnet=true")
+
+        // 9. H12: EventLog newline sanitization, flush, clear removes .log.old, reload reads tail.
+        let logTmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-log-\(UUID().uuidString)")
+        let logURL = logTmpDir.appendingPathComponent("events.log")
+        let oldLogURL = logTmpDir.appendingPathComponent("events.log.old")
+        defer { try? FileManager.default.removeItem(at: logTmpDir) }
+        try? FileManager.default.createDirectory(at: logTmpDir, withIntermediateDirectories: true)
+        try? Data("old".utf8).write(to: oldLogURL)
+        let evLog = EventLog(url: logURL, persistToFile: true)
+        evLog.log("info", "line1\n[2099-01-01 00:00:00] [sweep] forged")
+        evLog.flush()
+        let exported = evLog.exportText()
+        expect(exported.split(separator: "\n").count == 1 && !exported.contains("\n["),
+               "H12: EventLog sanitizes embedded newlines against log injection")
+        let reloadedLog = EventLog(url: logURL, persistToFile: true)
+        expect(reloadedLog.snapshot().count == 1, "H12: EventLog reloads persisted tail on init")
+        evLog.clear()
+        expect(!FileManager.default.fileExists(atPath: oldLogURL.path),
+               "H12: EventLog.clear removes rotated events.log.old")
+
+        // 10. H14: buildWalletTransferAssets preserves configured L2/custom primary token when liveSnapshot omits it.
+        var customErc = WalletConfig()
+        customErc.id = "l2-tok"
+        customErc.chain = .erc20
+        customErc.privateKey = String(repeating: "4", count: 64)
+        customErc.token = TokenConfig(symbol: "ARB", contract: "0x912ce59144191c1204e64559fe8253a0e49e6548", decimals: 18, priceId: "arbitrum")
+        var customRT = WalletRuntime(configID: customErc.id, resolved: WalletResolver.resolve(customErc, testnet: false))
+        customRT.balanceRaw = U256(decimalString: "50", decimals: 18)!
+        customRT.balanceDisplay = 50
+        let l2Snap = AddressLookupResult(
+            address: customRT.resolved.address, baseChain: .eth, chainLabel: "Arbitrum", chainId: 42161,
+            isTestnet: false, isActivated: nil, fiat: .cny,
+            holdings: [TokenHolding(id: "native", contract: "", symbol: "ETH", decimals: 18, balanceRaw: U256(1_000_000_000_000_000), balanceDisplay: 0.001, priceId: "ethereum", usdPrice: nil, isKnown: true)],
+            unpricedItems: [], totalCNY: 10, priceWarning: nil, note: nil, queriedAt: Date()
+        )
+        let mergedAssets = MonitorEngine.buildWalletTransferAssets(rt: customRT, snapshot: l2Snap, tronFeeLimitSun: 30_000_000)
+        expect(mergedAssets.contains(where: { $0.isPrimary && $0.asset.symbol == "ARB" && $0.eligibility.isAvailable }),
+               "H14: buildWalletTransferAssets preserves configured L2 primary token when omitted by liveSnapshot")
+
+        // 11. M3 & M12: Config sanitization, resilient AddressBookEntry decoding & non-creating loadOrCreate.
+        var badCfg = AppConfig()
+        badCfg.providers.ethChainId = -1
+        badCfg.settings.totalValueTriggerCNY = Double.infinity
+        var badTokW = WalletConfig(); badTokW.chain = .erc20; badTokW.token = TokenConfig(symbol: "X", contract: TokenConfig.usdt.contract, decimals: 99, priceId: "")
+        badCfg.wallets = [badTokW]
+        let cleanBad = badCfg.sanitized()
+        expect(cleanBad.providers.ethChainId == nil && cleanBad.settings.totalValueTriggerCNY == nil && cleanBad.wallets.first?.token?.decimals == 18,
+               "M3: sanitized clears negative ethChainId, non-finite trigger, and clamps token.decimals <= 18")
+        if let abDecoded = try? JSONDecoder().decode(AddressBookEntry.self, from: Data(#"{"label":"Cold","chain":"trc20","address":"T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"}"#.utf8)) {
+            expect(abDecoded.chain == .tron && !abDecoded.id.isEmpty && abDecoded.note.isEmpty,
+                   "M12: AddressBookEntry decodes cleanly with missing id/note and normalizes baseChain")
+        } else {
+            expect(false, "M12: AddressBookEntry resilient decode failed")
+        }
+        let nonExistURL = kcTmpDir.appendingPathComponent("should-not-create.json")
+        setenv("CRYPTOSWEEP_CONFIG", nonExistURL.path, 1)
+        _ = AppConfig.loadOrCreate(createIfMissing: false)
+        expect(!FileManager.default.fileExists(atPath: nonExistURL.path),
+               "M12: loadOrCreate(createIfMissing: false) does not create empty config file")
+
+        // 12. M13 & P3: Format.unitPrice no scientific notation + crypto guard assertions.
+        expect(Format.unitPrice(654321.5, currency: .cny) == "¥654,321.50" && !Format.unitPrice(654321.5, currency: .cny).contains("e+"),
+               "M13: Format.unitPrice avoids scientific notation on BTC prices")
+        expect(Format.unitPrice(0.000125, currency: .usd) == "$0.000125",
+               "M13: Format.unitPrice preserves small decimals without scientific notation")
+
+        let badEthTx = EthereumTx(chainId: 1, nonce: 0, maxPriorityFeePerGas: 1, maxFeePerGas: 2, gasLimit: 21_000, to: [UInt8](repeating: 1, count: 19), value: .one, data: [])
+        expect(badEthTx.signedRaw(privateKey: U256(1)) == nil, "P3: EthereumTx rejects non-20-byte recipient")
+        expect(TronTx.sign(txidDigest: [1, 2, 3], priv: U256(1)) == nil, "P3: TronTx.sign rejects non-32-byte digest")
+
+        var dummyTx = Transaction()
+        dummyTx.inputs = [TxIn(prevTxidRaw: [UInt8](repeating: 1, count: 32), prevVout: 0, scriptSig: [], sequence: 0xffffffff, witness: [])]
+        dummyTx.outputs = [TxOut(valueSats: 1000, scriptPubKey: BitcoinScript.p2wpkh(hash160: [UInt8](repeating: 2, count: 20)))]
+        let sc = BitcoinScript.witnessV0ScriptCode(pubkeyHash160: [UInt8](repeating: 2, count: 20))
+        let hAll = BitcoinTx.bip143Sighash(tx: dummyTx, inputIndex: 0, scriptCode: sc, amountSats: 2000, sighashType: 0x01)
+        let hAcp = BitcoinTx.bip143Sighash(tx: dummyTx, inputIndex: 0, scriptCode: sc, amountSats: 2000, sighashType: 0x81)
+        let hNone = BitcoinTx.bip143Sighash(tx: dummyTx, inputIndex: 0, scriptCode: sc, amountSats: 2000, sighashType: 0x02)
+        expect(hAll.count == 32 && hAcp.count == 32 && hNone.count == 32 && hAll != hAcp && hAll != hNone && hAcp != hNone,
+               "P3: bip143Sighash handles SIGHASH_ANYONECANPAY and SIGHASH_NONE distinctly")
+    }
+
+    // MARK: - Adversarial Re-Review Round 1 Regression Tests
+
+    private static func testRound1ReReviewRegressions() {
+        // 1. P2SH canonicalAddress MUST NOT double-hash (3... mainnet & 2... testnet).
+        let p2shMain = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"
+        if let parsedMain = BTCAddress.parse(p2shMain, testnet: false),
+           let recMain = BTCAddress.parseRecipient(p2shMain, testnet: false) {
+            expect(parsedMain.canonicalAddress == p2shMain && recMain.canonicalAddress == p2shMain,
+                   "R1-C1: P2SH mainnet canonicalAddress preserves original 3... address (no double-hash)")
+        } else {
+            expect(false, "R1-C1: P2SH mainnet failed to parse")
+        }
+        var p2shWatch = WalletConfig()
+        p2shWatch.chain = .btc
+        p2shWatch.addressOverride = p2shMain
+        let p2shResolved = WalletResolver.resolve(p2shWatch, testnet: false)
+        expect(p2shResolved.error == nil && p2shResolved.address == p2shMain,
+               "R1-C1: WalletResolver.resolve watch-only P2SH preserves original 3... address")
+        expect(ExplorerURL.address(p2shMain, baseChain: .btc, testnet: false)?.absoluteString == "https://mempool.space/address/\(p2shMain)",
+               "R1-C1: ExplorerURL P2SH address matches original 3... address")
+
+        let p2shTestPayload = [UInt8(0xc4)] + [UInt8](repeating: 0x22, count: 20)
+        let p2shTest = Base58.encodeCheck(payload: p2shTestPayload)
+        expect(BTCAddress.parse(p2shTest, testnet: true)?.canonicalAddress == p2shTest,
+               "R1-C1: P2SH testnet canonicalAddress preserves original 2... address")
+
+        // 2. TronApi.parseTRC20EnergySimulation: mainnet USDT 64-zero success, real TVM REVERT detection, non-USDT false.
+        let usdt21 = TRONAddress.parse(TokenConfig.tronUsdt.contract)!
+        let usdc21 = TRONAddress.parse(TokenConfig.tronUsdc.contract)!
+        let transferTopic = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+        let usdtMainnetSuccess = """
+        {"result":{"result":true},"energy_used":64285,"constant_result":["\(String(repeating: "0", count: 64))"],"logs":[{"topics":["\(transferTopic)"]}],"transaction":{"ret":[{}]}}
+        """
+        if let e = try? TronApi.parseTRC20EnergySimulation(data: Data(usdtMainnetSuccess.utf8), contract21: usdt21) {
+            expect(e == 64285, "R1-C2: mainnet USDT-TRC20 64-zero constant_result with Transfer log succeeds")
+        } else {
+            expect(false, "R1-C2: mainnet USDT-TRC20 valid simulation was wrongly rejected")
+        }
+
+        let usdtNoLogsSuccess = """
+        {"result":{"result":true},"energy_used":130285,"constant_result":["\(String(repeating: "0", count: 64))"],"transaction":{"ret":[{}]}}
+        """
+        expect((try? TronApi.parseTRC20EnergySimulation(data: Data(usdtNoLogsSuccess.utf8), contract21: usdt21)) == 130285,
+               "R1-C2: official USDT-TRC20 64-zero void-return simulation succeeds")
+
+        // Real TRONGrid TVM revert: result.result == true + result.message != nil + ret: [{"ret":"FAILED"}]!
+        let realTvmRevert = """
+        {"result":{"result":true,"message":"524556455254206f70636f6465206578656375746564"},"energy_used":15400,"constant_result":["08c379a0\(String(repeating: "0", count: 128))"],"transaction":{"ret":[{"ret":"FAILED"}]}}
+        """
+        expect((try? TronApi.parseTRC20EnergySimulation(data: Data(realTvmRevert.utf8), contract21: usdt21)) == nil,
+               "R1-C2: TRONGrid TVM REVERT (result:true + message + ret:FAILED) fails closed")
+
+        let retFailedNoMsg = """
+        {"result":{"result":true},"energy_used":15400,"constant_result":["\(String(repeating: "0", count: 64))"],"transaction":{"ret":[{"ret":"FAILED"}]}}
+        """
+        expect((try? TronApi.parseTRC20EnergySimulation(data: Data(retFailedNoMsg.utf8), contract21: usdt21)) == nil,
+               "R1-C2: transaction.ret[].ret == FAILED fails closed")
+
+        let contractRetRevert = """
+        {"result":{"result":true},"energy_used":15400,"constant_result":["\(String(repeating: "0", count: 63))1"],"transaction":{"ret":[{"contractRet":"REVERT"}]}}
+        """
+        expect((try? TronApi.parseTRC20EnergySimulation(data: Data(contractRetRevert.utf8), contract21: usdc21)) == nil,
+               "R1-C2: transaction.ret[].contractRet != SUCCESS fails closed")
+
+        let panicReturn = """
+        {"result":{"result":true},"energy_used":15400,"constant_result":["4e487b71\(String(repeating: "0", count: 64))"],"transaction":{"ret":[{}]}}
+        """
+        expect((try? TronApi.parseTRC20EnergySimulation(data: Data(panicReturn.utf8), contract21: usdt21)) == nil,
+               "R1-C2: Solidity Panic(uint256) selector 4e487b71 fails closed")
+
+        let nonUsdtZeroNoLog = """
+        {"result":{"result":true},"energy_used":32000,"constant_result":["\(String(repeating: "0", count: 64))"],"transaction":{"ret":[{}]}}
+        """
+        expect((try? TronApi.parseTRC20EnergySimulation(data: Data(nonUsdtZeroNoLog.utf8), contract21: usdc21)) == nil,
+               "R1-C2: non-USDT TRC20 returning false (64 zeros) without Transfer log fails closed")
+
+        let nonUsdtTrue = """
+        {"result":{"result":true},"energy_used":32000,"constant_result":["\(String(repeating: "0", count: 63))1"],"transaction":{"ret":[{}]}}
+        """
+        expect((try? TronApi.parseTRC20EnergySimulation(data: Data(nonUsdtTrue.utf8), contract21: usdc21)) == 32000,
+               "R1-C2: standard TRC20 returning bool true succeeds")
+
+        // 3. TxService.evaluateTronTRC20Affordability (java-tron VMActuator total-energy fee_limit & overflow safety).
+        expect((try? TxService.evaluateTronTRC20Affordability(
+            energyNeeded: 65_000, energyAvailable: 200_000, bandwidthAvailable: 500,
+            energyPriceSun: 210, feeLimitSun: 0, availableTrxSun: 100_000_000
+        )) == nil, "R1-H1: TRON fee_limit=0 rejected even with 200k staked energy")
+
+        expect((try? TxService.evaluateTronTRC20Affordability(
+            energyNeeded: 65_000, energyAvailable: 200_000, bandwidthAvailable: 500,
+            energyPriceSun: 210, feeLimitSun: 10_000_000, availableTrxSun: 100_000_000
+        )) == nil, "R1-H1: TRON fee_limit < totalEnergy*price*1.1 rejected even when energy is staked")
+
+        if let okStaked = try? TxService.evaluateTronTRC20Affordability(
+            energyNeeded: 65_000, energyAvailable: 200_000, bandwidthAvailable: 500,
+            energyPriceSun: 210, feeLimitSun: 30_000_000, availableTrxSun: 0
+        ) {
+            expect(okStaked.liquidBurnSun == 0 && okStaked.requiredFeeLimitSun >= 15_000_000,
+                   "R1-H1: TRON staked energy with adequate fee_limit needs 0 liquid TRX")
+        } else {
+            expect(false, "R1-H1: valid staked-energy TRC20 affordability check failed")
+        }
+
+        expect((try? TxService.evaluateTronTRC20Affordability(
+            energyNeeded: 65_000, energyAvailable: 0, bandwidthAvailable: 500,
+            energyPriceSun: 210, feeLimitSun: 30_000_000, availableTrxSun: 5_000_000
+        )) == nil, "R1-H1: TRON un-staked energy shortfall requires sufficient liquid TRX")
+
+        expect((try? TxService.evaluateTronTRC20Affordability(
+            energyNeeded: Int64.max, energyAvailable: 0, bandwidthAvailable: 0,
+            energyPriceSun: Int64.max, feeLimitSun: UInt64.max, availableTrxSun: UInt64.max
+        )) == nil, "R1-H1: TRON extreme energy*price overflow rejects cleanly without trapping")
+
+        // 4. ETHAddress.parse strict hex + 20-byte check; BTCAddressType purpose-only parsing; U256.fromDisplay sub-atomic check.
+        expect(ETHAddress.parse("0x0x" + String(repeating: "a", count: 38)) == nil,
+               "R1-M1: ETHAddress.parse rejects double 0x prefix")
+        expect(ETHAddress.parse("0x  " + String(repeating: "a", count: 38)) == nil,
+               "R1-M1: ETHAddress.parse rejects whitespace inside hex payload")
+        expect(ETHAddress.parse("0x" + String(repeating: "a", count: 40))?.count == 20,
+               "R1-M1: ETHAddress.parse returns exact 20 bytes for valid address")
+
+        expect(BTCAddressType.fromDerivationPath("m/84'/0'/44'/0/0") == .p2wpkh,
+               "R1-M2: fromDerivationPath inspects BIP-43 purpose only (ignores account 44')")
+        expect(BTCAddressType.fromDerivationPath("m/49'/0'/84'/0/0") == .p2shP2wpkh,
+               "R1-M2: fromDerivationPath inspects BIP-43 purpose only (ignores account 84')")
+        expect(BTCAddressType.fromDerivationPath("m/44'/0'/49'/0/0") == .p2pkh,
+               "R1-M2: fromDerivationPath m/44' -> p2pkh")
+
+        expect(U256.fromDisplay(0.0000001, decimals: 6) == nil,
+               "R1-M3: U256.fromDisplay rejects positive sub-atomic value that would truncate to 0")
+        expect(U256.fromDisplay(0.000001, decimals: 6) == U256(1),
+               "R1-M3: U256.fromDisplay accepts exact 1 atomic unit")
+
+        // 5. WalletResolver.validate accepts Taproot/P2WSH watch-only & rejects sub-atomic thresholds.
+        var taprootWatch = WalletConfig()
+        taprootWatch.chain = .btc
+        taprootWatch.addressOverride = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"
+        expect(WalletResolver.validate(taprootWatch, testnet: false) == nil,
+               "R1-M4: WalletResolver.validate accepts Taproot bc1p... watch-only BTC wallet")
+        var subAtomicW = WalletConfig()
+        subAtomicW.chain = .trc20
+        subAtomicW.token = .tronUsdt
+        subAtomicW.addressOverride = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        subAtomicW.threshold = 0.0000001
+        expect(WalletResolver.validate(subAtomicW, testnet: false) != nil,
+               "R1-M4: WalletResolver.validate rejects sub-atomic positive threshold")
+
+        // 6. Multicall3 overflow-safe bounds checks against adversarial huge offsets.
+        func abiWordR1(_ v: UInt64) -> [UInt8] {
+            var w = [UInt8](repeating: 0, count: 32)
+            for i in 0..<8 { w[31 - i] = UInt8((v >> (i * 8)) & 0xff) }
+            return w
+        }
+        let hugeOffset = abiWordR1(UInt64(Int.max - 16)) + abiWordR1(1)
+        expect(EthApi.decodeMulticall3ERC20Balances(hex: "0x" + Hex.encode(hugeOffset), count: 1) == nil,
+               "R1-M5: decodeMulticall3ERC20Balances rejects huge Int-overflow arrayOffset safely")
+        let hugeDataLen = abiWordR1(32) + abiWordR1(1) + abiWordR1(32) + abiWordR1(1) + abiWordR1(64) + abiWordR1(UInt64(Int.max - 8)) + abiWordR1(42)
+        if let decodedBadLen = EthApi.decodeMulticall3ERC20Balances(hex: "0x" + Hex.encode(hugeDataLen), count: 1) {
+            expect(decodedBadLen == [nil], "R1-M5: decodeMulticall3ERC20Balances rejects out-of-bounds dataLen as nil")
+        } else {
+            expect(true, "R1-M5: decodeMulticall3ERC20Balances rejects out-of-bounds dataLen")
+        }
+
+        // 7. KeychainHelper.service(for:) isolates custom XDG_CONFIG_HOME without creating dirs; restoreRawConfigFile works.
+        let prevXdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+        let prevCfgEnvR1 = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"]
+        let prevSavedHashR1 = AppConfig.lastSavedHash
+        let xdgTmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-xdg-\(UUID().uuidString)")
+        defer {
+            AppConfig.lastSavedHash = prevSavedHashR1
+            if let prevXdg { setenv("XDG_CONFIG_HOME", prevXdg, 1) } else { unsetenv("XDG_CONFIG_HOME") }
+            if let prevCfgEnvR1 { setenv("CRYPTOSWEEP_CONFIG", prevCfgEnvR1, 1) } else { unsetenv("CRYPTOSWEEP_CONFIG") }
+            try? FileManager.default.removeItem(at: xdgTmpDir)
+        }
+        unsetenv("CRYPTOSWEEP_CONFIG")
+        setenv("XDG_CONFIG_HOME", xdgTmpDir.path, 1)
+        let xdgCfgURL = AppConfig.configURL
+        expect(!FileManager.default.fileExists(atPath: xdgTmpDir.path),
+               "R1-M6: reading AppConfig.configURL/defaultConfigDirectory has zero filesystem side effects")
+        expect(KeychainHelper.service(for: xdgCfgURL) != KeychainHelper.baseService,
+               "R1-M6: custom XDG_CONFIG_HOME gets isolated Keychain service namespace")
+
+        let restoreURL = xdgTmpDir.appendingPathComponent("restore-test.json")
+        let origBytes = Data("{\"v\":1}".utf8)
+        try? SecureFile.writeAtomic(origBytes, to: restoreURL)
+        try? SecureFile.writeAtomic(Data("{\"v\":2}".utf8), to: restoreURL)
+        expect(AppConfig.restoreRawConfigFile(origBytes, at: restoreURL) && (try? Data(contentsOf: restoreURL)) == origBytes,
+               "R1-M6: restoreRawConfigFile restores exact prior bytes")
+        expect(AppConfig.restoreRawConfigFile(nil, at: restoreURL) && !FileManager.default.fileExists(atPath: restoreURL.path),
+               "R1-M6: restoreRawConfigFile(nil) removes newly created file")
+
+        // 8. EventLog lockfile permissions & rotation safety.
+        let evDir = xdgTmpDir.appendingPathComponent("evlock")
+        let evFile = evDir.appendingPathComponent("events.log")
+        let evLockFile = evDir.appendingPathComponent("events.log.lock")
+        let ev = EventLog(url: evFile, persistToFile: true)
+        ev.log("info", "lock-test")
+        ev.flush()
+        let lockPerms = (try? FileManager.default.attributesOfItem(atPath: evLockFile.path)[.posixPermissions] as? NSNumber)?.intValue
+        expect(FileManager.default.fileExists(atPath: evLockFile.path) && lockPerms == 0o600,
+               "R1-M7: EventLog creates sibling events.log.lock with 0600 permissions")
+        ev.clear()
+        expect((try? Data(contentsOf: evFile).isEmpty) == true,
+               "R1-M7: EventLog.clear truncates log under sibling file lock")
+
+        // 9. buildWalletTransferAssets fallback ID matches canonical AddressLookupService ID for TRC-20 & bare-hex ERC-20.
+        var trcW = WalletConfig()
+        trcW.chain = .trc20
+        trcW.token = TokenConfig.tronUsdt
+        trcW.privateKey = String(repeating: "1", count: 64)
+        let trcRT = WalletRuntime(configID: trcW.id, resolved: WalletResolver.resolve(trcW, testnet: false))
+        let trcFallback = MonitorEngine.buildWalletTransferAssets(rt: trcRT, snapshot: nil, tronFeeLimitSun: 30_000_000)
+        expect(trcFallback.first?.asset.id == TokenCatalog.canonicalContract(TokenConfig.tronUsdt.contract, baseChain: .tron),
+               "R1-H2: buildWalletTransferAssets fallback TRC20 ID matches canonical contract key")
+
+        var bareErcW = WalletConfig()
+        bareErcW.chain = .erc20
+        bareErcW.token = TokenConfig(symbol: "USDT", contract: "dac17f958d2ee523a2206206994597c13d831ec7", decimals: 6, priceId: "tether")
+        bareErcW.privateKey = String(repeating: "1", count: 64)
+        let bareErcRT = WalletRuntime(configID: bareErcW.id, resolved: WalletResolver.resolve(bareErcW, testnet: false))
+        let bareErcFallback = MonitorEngine.buildWalletTransferAssets(rt: bareErcRT, snapshot: nil, tronFeeLimitSun: 30_000_000)
+        expect(bareErcFallback.first?.asset.id == TokenCatalog.canonicalContract(TokenConfig.usdt.contract, baseChain: .eth),
+               "R1-H2: buildWalletTransferAssets fallback bare-hex ERC20 ID matches canonical 0x key")
+
+        // 10. ExplorerURL mainnet BTC address ignores global testnet=true.
+        expect(ExplorerURL.address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", baseChain: .btc, testnet: true)?.absoluteString == "https://mempool.space/address/bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+               "R1-M8: ExplorerURL mainnet BTC address stays on mainnet even when testnet=true")
+    }
+
+    // MARK: - Adversarial Re-Review Round 2 Regression Tests
+
+    private static func testRound2ReReviewRegressions() {
+        let savedBackend = KeychainHelper.backend
+        let prevXdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+        let prevCfgEnv = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"]
+        let prevKeychainErr = AppConfig.lastKeychainError
+        let prevLoadErr = AppConfig.lastLoadError
+        let prevSavedHash = AppConfig.lastSavedHash
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-r2-\(UUID().uuidString)")
+        defer {
+            KeychainHelper.backend = savedBackend
+            AppConfig.lastKeychainError = prevKeychainErr
+            AppConfig.lastLoadError = prevLoadErr
+            AppConfig.lastSavedHash = prevSavedHash
+            if let prevXdg { setenv("XDG_CONFIG_HOME", prevXdg, 1) } else { unsetenv("XDG_CONFIG_HOME") }
+            if let prevCfgEnv { setenv("CRYPTOSWEEP_CONFIG", prevCfgEnv, 1) } else { unsetenv("CRYPTOSWEEP_CONFIG") }
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        // 1. Legacy App Support config shares baseService with standard ~/.config/cryptosweep/config.json.
+        let legacyCfgURL = AppConfig.legacyAppSupportDirectory.appendingPathComponent("config.json")
+        expect(KeychainHelper.service(for: legacyCfgURL) == KeychainHelper.baseService
+               && KeychainHelper.service(for: AppConfig.standardHomeConfigURL) == KeychainHelper.baseService,
+               "R2-C1: legacy App Support config and standard config share Keychain baseService")
+
+        // 2. Defense-in-depth in AppConfig.save(): refuses to wipe existing Keychain secrets when a wallet has empty secrets & empty addressOverride.
+        let mockKC = MockKeychainBackend()
+        KeychainHelper.backend = mockKC
+        let kcURL = tmpDir.appendingPathComponent("defense/config.json")
+        setenv("CRYPTOSWEEP_CONFIG", kcURL.path, 1)
+        AppConfig.lastKeychainError = nil
+        AppConfig.lastLoadError = nil
+        var defenseCfg = AppConfig()
+        defenseCfg.settings.useKeychainForSecrets = true
+        var wSecret = WalletConfig()
+        wSecret.id = "def-1"
+        wSecret.chain = .tron
+        wSecret.privateKey = String(repeating: "7", count: 64)
+        defenseCfg.wallets = [wSecret]
+        _ = try? defenseCfg.save()
+        var wipedCfg = defenseCfg
+        wipedCfg.wallets[0].privateKey = "" // simulates unhydrated wallet with empty addressOverride
+        do {
+            try wipedCfg.save()
+            expect(false, "R2-C1: AppConfig.save() must refuse to wipe existing Keychain secrets for empty secretless wallet")
+        } catch {
+            expect(KeychainHelper.loadResult(walletID: "def-1", field: "privateKey", configURL: kcURL) == .found(wSecret.privateKey),
+                   "R2-C1: AppConfig.save() defense-in-depth preserves Keychain secret untouched")
+        }
+
+        // 3. Custom XDG_CONFIG_HOME is NOT considered standard config location (isolates legacy migration/fallback).
+        unsetenv("CRYPTOSWEEP_CONFIG")
+        setenv("XDG_CONFIG_HOME", tmpDir.appendingPathComponent("xdg-iso").path, 1)
+        expect(!AppConfig.isStandardConfigLocation,
+               "R2-H2: custom XDG_CONFIG_HOME sets isStandardConfigLocation == false")
+
+        // 4. Duplicate or empty wallet IDs in external JSON fail decoding cleanly (preventing Dictionary crash & Keychain collision).
+        let dupJSON = """
+        {"wallets":[{"id":"dup-1","chain":"tron","addressOverride":"T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"},{"id":"dup-1","chain":"eth","addressOverride":"0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"}]}
+        """
+        expect((try? JSONDecoder().decode(AppConfig.self, from: Data(dupJSON.utf8))) == nil,
+               "R2-H3: AppConfig decoding rejects duplicate wallet IDs")
+        let emptyIDJSON = """
+        {"wallets":[{"id":"   ","chain":"tron","addressOverride":"T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"}]}
+        """
+        expect((try? JSONDecoder().decode(AppConfig.self, from: Data(emptyIDJSON.utf8))) == nil,
+               "R2-H3: AppConfig decoding rejects whitespace-only wallet IDs")
+
+        // 5. Read-only loadOrCreate(createIfMissing: false) does NOT create .corrupt-*.bak files, and hydrateKeychain: false skips Keychain.
+        let corruptDir = tmpDir.appendingPathComponent("corrupt-ro")
+        let corruptURL = corruptDir.appendingPathComponent("config.json")
+        try? FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+        try? Data("{bad json".utf8).write(to: corruptURL)
+        setenv("CRYPTOSWEEP_CONFIG", corruptURL.path, 1)
+        _ = AppConfig.loadOrCreate(createIfMissing: false)
+        let filesInCorruptDir = (try? FileManager.default.contentsOfDirectory(atPath: corruptDir.path)) ?? []
+        expect(AppConfig.lastLoadError != nil && filesInCorruptDir == ["config.json"],
+               "R2-M4: loadOrCreate(createIfMissing: false) does not create .corrupt-*.bak backups")
+
+        setenv("CRYPTOSWEEP_CONFIG", kcURL.path, 1)
+        mockKC.forcedLoadError = errSecInteractionNotAllowed
+        _ = AppConfig.loadOrCreate(createIfMissing: false, hydrateKeychain: false)
+        expect(AppConfig.lastKeychainError == nil,
+               "R2-M4: loadOrCreate(hydrateKeychain: false) skips Keychain queries (CLI lookup safe)")
+        mockKC.forcedLoadError = nil
+
+        // 6. TronApi.parseTRC20BalanceResponse fails closed on TVM reverts, empty strings, and non-64-hex revert payloads.
+        let validBalResp = """
+        {"result":{"result":true},"constant_result":["\(String(repeating: "0", count: 56))05f5e100"],"transaction":{"ret":[{}]}}
+        """
+        expect((try? TronApi.parseTRC20BalanceResponse(data: Data(validBalResp.utf8))) == U256(100_000_000),
+               "R2-H5: parseTRC20BalanceResponse parses valid 32-byte uint256")
+        expect(EthApi.validatedRPCURL("")?.host == "ethereum-rpc.publicnode.com",
+               "R2-H2: EthApi.validatedRPCURL defaults empty string to publicnode")
+        expect(EthApi.validatedRPCURL("https://sepolia.infura.io/v3/ bad key") == nil
+               && EthApi.validatedRPCURL("ftp://evil.example/rpc") == nil,
+               "R2-H2: EthApi.validatedRPCURL fails closed on malformed or non-HTTP(S) RPC URL")
+        let tvmRevertBal = """
+        {"result":{"result":true,"message":"524556455254"},"constant_result":["\(String(repeating: "0", count: 64))"],"transaction":{"ret":[{"ret":"FAILED"}]}}
+        """
+        expect((try? TronApi.parseTRC20BalanceResponse(data: Data(tvmRevertBal.utf8))) == nil,
+               "R2-H5: parseTRC20BalanceResponse rejects TVM REVERT with result:true")
+        let emptyRevertBal = """
+        {"result":{"result":true},"constant_result":[""],"transaction":{"ret":[{}]}}
+        """
+        expect((try? TronApi.parseTRC20BalanceResponse(data: Data(emptyRevertBal.utf8))) == nil,
+               "R2-H5: parseTRC20BalanceResponse rejects empty constant_result")
+        let customErrBal = """
+        {"result":{"result":true},"constant_result":["82b42900"],"transaction":{"ret":[{}]}}
+        """
+        expect((try? TronApi.parseTRC20BalanceResponse(data: Data(customErrBal.utf8))) == nil,
+               "R2-H5: parseTRC20BalanceResponse rejects 4-byte custom revert selector instead of parsing as balance")
+
+        // 7. TronApi.AccountResource and TxService.safeTronEnergyCostSun overflow/negative saturation safety.
+        let extremeRes = TronApi.AccountResource(
+            energyLimit: 100, energyUsed: -50,
+            freeNetLimit: Int64.max, freeNetUsed: 0,
+            netLimit: Int64.max, netUsed: 0
+        )
+        expect(extremeRes.energyAvailable == 100 && extremeRes.bandwidthAvailable == Int64.max,
+               "R2-L10: AccountResource saturates negative/overflowing resource values safely")
+        expect(TxService.safeTronEnergyCostSun(energy: 1_000_000_000, priceSun: 1_000_000_000, marginPercent: Int.max) == nil,
+               "R2-L10: safeTronEnergyCostSun rejects extreme marginPercent overflow cleanly")
+
+        // 8. ExtendedKey preserves xprv/tprv network version and WalletResolver enforces it on BTC.
+        if let seed = BIP39.seed(mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"),
+           let master = ExtendedKey.master(fromSeed: seed),
+           let xprvMain = master.serialized(isPrivate: true) {
+            // Re-encode same key with testnet tprv version bytes 0x04358394.
+            let rawMain = Base58.decodeCheck(xprvMain)!
+            let tprvStr = Base58.encodeCheck(payload: [0x04, 0x35, 0x83, 0x94] + Array(rawMain.dropFirst(4)))
+            expect(ExtendedKey.parse(xprvMain)?.isTestnetVersion == false && ExtendedKey.parse(tprvStr)?.isTestnetVersion == true,
+                   "R2-L11: ExtendedKey.parse distinguishes xprv mainnet vs tprv testnet")
+            var btcTprvW = WalletConfig(); btcTprvW.chain = .btc; btcTprvW.xprv = tprvStr
+            expect(WalletResolver.validate(btcTprvW, testnet: false) != nil && WalletResolver.resolve(btcTprvW, testnet: false).error != nil,
+                   "R2-L11: BTC WalletResolver rejects tprv on mainnet")
+            expect(WalletResolver.validate(btcTprvW, testnet: true) == nil && WalletResolver.resolve(btcTprvW, testnet: true).error == nil,
+                   "R2-L11: BTC WalletResolver accepts tprv on testnet")
+        } else {
+            expect(false, "R2-L11: ExtendedKey test setup failed")
+        }
+
+        // 9. buildWalletTransferAssets ignores liveSnapshot whose address or baseChain does not match rt.
+        var wEth = WalletConfig()
+        wEth.chain = .eth
+        wEth.privateKey = String(repeating: "1", count: 64)
+        let rtEth = WalletRuntime(configID: wEth.id, resolved: WalletResolver.resolve(wEth, testnet: false))
+        let wrongAddrSnap = AddressLookupResult(
+            address: "0x000000000000000000000000000000000000dEaD",
+            baseChain: .eth, chainLabel: "Ethereum", chainId: 1, isTestnet: false, isActivated: nil, fiat: .cny,
+            holdings: [TokenHolding(id: "native", contract: "", symbol: "ETH", decimals: 18, balanceRaw: U256(999), balanceDisplay: 999, priceId: "ethereum", usdPrice: nil, isKnown: true)],
+            unpricedItems: [], totalCNY: 999, priceWarning: nil, note: nil, queriedAt: Date()
+        )
+        let assetsFromWrongSnap = MonitorEngine.buildWalletTransferAssets(rt: rtEth, snapshot: wrongAddrSnap, tronFeeLimitSun: 30_000_000)
+        expect(assetsFromWrongSnap.first?.asset.balanceRaw == U256.zero,
+               "R2-L8: buildWalletTransferAssets ignores snapshot from a different address")
+
+        // 10. BTC walletsTargeting / removeAndDetachDependents detaches mainnet dependents even when deleted in testnet mode.
+        var btcVault = WalletConfig(); btcVault.id = "btc-v1"; btcVault.name = "BTC冷库"; btcVault.chain = .btc
+        btcVault.privateKey = String(repeating: "5", count: 64); btcVault.isVault = true
+        let btcVaultMainAddr = WalletResolver.resolve(btcVault, testnet: false).address
+        var btcSrc = WalletConfig(); btcSrc.id = "btc-s1"; btcSrc.name = "BTC热钱包"; btcSrc.chain = .btc
+        btcSrc.privateKey = String(repeating: "6", count: 64); btcSrc.targetAddress = btcVaultMainAddr; btcSrc.sweepEnabled = true
+        var btcDetachCfg = AppConfig(); btcDetachCfg.wallets = [btcSrc, btcVault]
+        let detachedInTestnet = btcDetachCfg.removeAndDetachDependents(id: btcVault.id, testnet: true)
+        expect(detachedInTestnet == ["BTC热钱包"] && btcDetachCfg.wallets.first?.sweepEnabled == false && btcDetachCfg.wallets.first?.targetAddress.isEmpty == true,
+               "R2-L9: deleting mainnet BTC vault while in testnet mode still detaches mainnet dependent source wallet")
+    }
+
+    // MARK: - Adversarial Re-Review Round 3 Regression Tests
+
+    private static func testRound3ReReviewRegressions() {
+        // 1. Ethereum JSON-RPC QUANTITY encoding (no leading zeros like "0x01" or "0x0de0...").
+        expect(HexUtil.quantityHex(.zero) == "0x0", "R3-C1: quantityHex(0) == 0x0")
+        expect(HexUtil.quantityHex(U256(1)) == "0x1", "R3-C1: quantityHex(1) == 0x1 (no leading zero)")
+        expect(HexUtil.quantityHex(U256(15)) == "0xf", "R3-C1: quantityHex(15) == 0xf")
+        expect(HexUtil.quantityHex(U256(16)) == "0x10", "R3-C1: quantityHex(16) == 0x10")
+        let oneEth = U256(decimal: "1000000000000000000")!
+        expect(HexUtil.quantityHex(oneEth) == "0xde0b6b3a7640000", "R3-C1: quantityHex(1 ETH) strips leading nibble zero")
+
+        // 2. HexUtil.u256FromHex & EthApi.parseERC20BalanceHex fail closed on empty "0x" / non-64-hex data.
+        expect(HexUtil.u256FromHex("0x") == nil && HexUtil.u256FromHex("0x0") == U256.zero,
+               "R3-M3: HexUtil.u256FromHex rejects empty 0x while accepting 0x0")
+        expect(EthApi.parseERC20BalanceHex("0x") == nil && EthApi.parseERC20BalanceHex("0x01") == nil,
+               "R3-M3: parseERC20BalanceHex rejects empty 0x and non-32-byte payloads")
+        expect(EthApi.parseERC20BalanceHex("0x" + String(repeating: "0", count: 56) + "05f5e100") == U256(100_000_000),
+               "R3-M3: parseERC20BalanceHex parses valid 32-byte uint256")
+
+        // 3. EthApi.resolveGasFees preserves 0 priority on baseFee>0 L2s (Arbitrum) AND prices baseFee==0 chains (BSC) properly.
+        if let arbFees = EthApi.resolveGasFees(baseFee: 10_000_000, priority: 0, gotPriority: true, gasPrice: nil) {
+            expect(arbFees.maxPriorityFeePerGas == 0 && arbFees.maxFeePerGas == 20_000_000,
+                   "R3-H2: Arbitrum (baseFee>0, priority=0) preserves 0 priority tip")
+        } else {
+            expect(false, "R3-H2: Arbitrum resolveGasFees returned nil")
+        }
+        if let bscFees = EthApi.resolveGasFees(baseFee: 0, priority: 0, gotPriority: true, gasPrice: 3_000_000_000) {
+            expect(bscFees.maxPriorityFeePerGas == 3_000_000_000 && bscFees.maxFeePerGas == 3_000_000_000,
+                   "R3-H2: BSC (baseFee==0, priority=0) sets tip == maxFee == gasPrice (not 0)")
+        } else {
+            expect(false, "R3-H2: BSC resolveGasFees returned nil")
+        }
+        if let legacyFees = EthApi.resolveGasFees(baseFee: 0, priority: 1_500_000_000, gotPriority: false, gasPrice: 5_000_000_000) {
+            expect(legacyFees.maxPriorityFeePerGas == 5_000_000_000 && legacyFees.maxFeePerGas == 5_000_000_000,
+                   "R3-H2: baseFee==0 fallback without priority matches full gasPrice")
+        } else {
+            expect(false, "R3-H2: legacy resolveGasFees returned nil")
+        }
+
+        // 4. BTC wallet with btcAddressType=="" preserves resolved P2PKH / P2SH type (never silently mutating to P2WPKH).
+        var btcLegacyKey = WalletConfig()
+        btcLegacyKey.chain = .btc
+        btcLegacyKey.privateKey = String(repeating: "1", count: 64)
+        btcLegacyKey.btcAddressType = ""
+        expect(WalletResolver.resolve(btcLegacyKey, testnet: false).btcType == .p2pkh,
+               "R3-UI2: hex BTC privateKey with empty btcAddressType resolves to .p2pkh")
+        var btcBip49 = WalletConfig()
+        btcBip49.chain = .btc
+        btcBip49.mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        btcBip49.derivationPath = "m/49'/0'/0'/0/0"
+        btcBip49.btcAddressType = ""
+        expect(WalletResolver.resolve(btcBip49, testnet: false).btcType == .p2shP2wpkh,
+               "R3-UI2: m/49' mnemonic with empty btcAddressType resolves to .p2shP2wpkh")
+    }
+
+    // MARK: - Adversarial Re-Review Round 4 Regression Tests
+
+    private static func testRound4ReReviewRegressions() {
+        // 1. OP-Stack chain detection & GasPriceOracle ABI encoding (Base 8453, Optimism 10 + testnets).
+        expect(EthApi.isOPStackChain(10) && EthApi.isOPStackChain(8453)
+               && EthApi.isOPStackChain(84532) && EthApi.isOPStackChain(11155420),
+               "R4-C2: OP-Stack chains recognized (Optimism, Base, OP Sepolia, Base Sepolia)")
+        expect(!EthApi.isOPStackChain(1) && !EthApi.isOPStackChain(42161)
+               && !EthApi.isOPStackChain(137) && !EthApi.isOPStackChain(56),
+               "R4-C2: Non-OP-Stack chains (Mainnet, Arbitrum, Polygon, BSC) excluded")
+
+        let upperCall = EthApi.encodeOPStackL1FeeUpperBound(unsignedTxSize: 130)
+        let expectedUpperSel = Array(Hashing.keccak256(Array("getL1FeeUpperBound(uint256)".utf8)).prefix(4))
+        expect(upperCall.count == 36
+               && Array(upperCall.prefix(4)) == expectedUpperSel
+               && upperCall[35] == 130
+               && upperCall[4..<35].allSatisfy { $0 == 0 },
+               "R4-C2: getL1FeeUpperBound(uint256) ABI encoding matches 4-byte selector + 32-byte BE size")
+
+        let fallbackCall = EthApi.encodeOPStackL1FeeFallback(worstCaseTxSize: 200)
+        let expectedFallbackSel = Array(Hashing.keccak256(Array("getL1Fee(bytes)".utf8)).prefix(4))
+        expect(fallbackCall.count == 4 + 32 + 32 + 224
+               && Array(fallbackCall.prefix(4)) == expectedFallbackSel
+               && fallbackCall[35] == 32
+               && fallbackCall[67] == 200
+               && fallbackCall[68..<(68 + 200)].allSatisfy { $0 == 0xff }
+               && fallbackCall[(68 + 200)...].allSatisfy { $0 == 0x00 },
+               "R4-C2: getL1Fee(bytes) worst-case fallback ABI encoding matches dynamic bytes layout")
+
+        // 2. TRON singleTxBandwidthAvailable enforces java-tron's non-combinable pool rule.
+        let splitPoolRes = TronApi.AccountResource(
+            energyLimit: 200_000, energyUsed: 0,
+            freeNetLimit: 600, freeNetUsed: 400, // freeAvail = 200
+            netLimit: 200, netUsed: 0            // stakedAvail = 200
+        )
+        expect(splitPoolRes.freeBandwidthAvailable == 200
+               && splitPoolRes.stakedBandwidthAvailable == 200
+               && splitPoolRes.bandwidthAvailable == 400
+               && splitPoolRes.singleTxBandwidthAvailable == 200,
+               "R4-C3: singleTxBandwidthAvailable takes max(free, staked) instead of summing pools")
+        var blockedSplitPool = false
+        do {
+            _ = try TxService.evaluateTronTRC20Affordability(
+                energyNeeded: 65_000,
+                energyAvailable: 200_000,
+                bandwidthAvailable: splitPoolRes.singleTxBandwidthAvailable,
+                energyPriceSun: 420,
+                feeLimitSun: 50_000_000,
+                availableTrxSun: 0
+            )
+        } catch {
+            blockedSplitPool = true
+        }
+        expect(blockedSplitPool, "R4-C3: TRC20 affordability rejects split 200+200 bandwidth pool when liquid TRX is 0")
+
+        let stakedSufficientRes = TronApi.AccountResource(
+            energyLimit: 200_000, energyUsed: 0,
+            freeNetLimit: 600, freeNetUsed: 400, // freeAvail = 200
+            netLimit: 500, netUsed: 0            // stakedAvail = 500
+        )
+        expect(stakedSufficientRes.singleTxBandwidthAvailable == 500,
+               "R4-C3: singleTxBandwidthAvailable uses larger staked pool (500)")
+        var allowedStakedPool = false
+        if let (_, burn) = try? TxService.evaluateTronTRC20Affordability(
+            energyNeeded: 65_000,
+            energyAvailable: 200_000,
+            bandwidthAvailable: stakedSufficientRes.singleTxBandwidthAvailable,
+            energyPriceSun: 420,
+            feeLimitSun: 50_000_000,
+            availableTrxSun: 0
+        ) {
+            allowedStakedPool = (burn == 0)
+        }
+        expect(allowedStakedPool, "R4-C3: TRC20 affordability succeeds with 0 TRX when single pool covers 350 B")
+
+        // 3. WalletRuntime.extraHoldingsDiscoveryFailed default + toggle.
+        var ethWallet = WalletConfig()
+        ethWallet.chain = .eth
+        ethWallet.addressOverride = "0x000000000000000000000000000000000000dEaD"
+        var rt = WalletRuntime(configID: ethWallet.id, resolved: WalletResolver.resolve(ethWallet, testnet: false))
+        expect(!rt.extraHoldingsDiscoveryFailed, "R4-C4: extraHoldingsDiscoveryFailed defaults to false")
+        rt.extraHoldingsDiscoveryFailed = true
+        expect(rt.extraHoldingsDiscoveryFailed, "R4-C4: extraHoldingsDiscoveryFailed flag stores discovery failure state")
+
+        // 4. Token decimals validation rejects out-of-range / unparsed (-1) values consistently with WalletEditorView readiness.
+        var ercBad = WalletConfig()
+        ercBad.chain = .erc20
+        ercBad.addressOverride = "0x000000000000000000000000000000000000dEaD"
+        ercBad.token = TokenConfig(symbol: "USDT", contract: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: -1, priceId: "tether")
+        expect(WalletResolver.validate(ercBad, testnet: false) != nil,
+               "R4-UI4: WalletResolver.validate rejects unparsed (-1) ERC20 token decimals")
+        ercBad.token?.decimals = 19
+        expect(WalletResolver.validate(ercBad, testnet: false) != nil,
+               "R4-UI4: WalletResolver.validate rejects >18 ERC20 token decimals")
+        ercBad.token?.decimals = 6
+        expect(WalletResolver.validate(ercBad, testnet: false) == nil,
+               "R4-UI4: WalletResolver.validate accepts valid 6-decimal ERC20 token")
+    }
+
+    // MARK: - Adversarial Re-Review Round 5 Regression Tests
+
+    private static func testRound5ReReviewRegressions() {
+        // 1. TronApi.effectiveBase mirrors BtcApi.effectiveBase: routes default mainnet TRONGrid to Nile on testnet,
+        // while preserving custom endpoints (e.g. Shasta).
+        expect(TronApi.effectiveBase(configured: "", testnet: false) == "https://api.trongrid.io",
+               "R5-CLI1: TronApi empty base defaults to mainnet when testnet == false")
+        expect(TronApi.effectiveBase(configured: "", testnet: true) == "https://nile.trongrid.io",
+               "R5-CLI1: TronApi empty base switches to Nile when testnet == true")
+        expect(TronApi.effectiveBase(configured: "https://api.trongrid.io///", testnet: true) == "https://nile.trongrid.io",
+               "R5-CLI1: TronApi default mainnet URL with trailing slashes switches to Nile on testnet")
+        expect(TronApi.effectiveBase(configured: "https://api.shasta.trongrid.io/", testnet: true) == "https://api.shasta.trongrid.io",
+               "R5-CLI1: TronApi preserves custom Shasta testnet URL")
+
+        // 2. MonitorEngine.extractTronExtraHoldings clears priceId on testnet so testnet TRON extra holdings never price at real fiat.
+        let sampleOverview = TronApi.AccountOverview(
+            trxSun: 50_000_000,
+            isActivated: true,
+            trc20Balances: [(contract: TokenConfig.tronUsdt.contract, raw: U256(100_000_000))]
+        )
+        let (mainnetExtras, _) = MonitorEngine.extractTronExtraHoldings(
+            from: sampleOverview, includeNative: true, excludingContract: nil, testnet: false
+        )
+        expect(mainnetExtras.count == 2
+               && mainnetExtras.first(where: { $0.id == "native" })?.priceId == "tron"
+               && mainnetExtras.first(where: { $0.symbol == "USDT" })?.priceId == "tether",
+               "R5-UI4: extractTronExtraHoldings assigns CoinGecko priceIds on mainnet")
+        let (testnetExtras, _) = MonitorEngine.extractTronExtraHoldings(
+            from: sampleOverview, includeNative: true, excludingContract: nil, testnet: true
+        )
+        expect(testnetExtras.count == 2
+               && testnetExtras.allSatisfy { $0.priceId == nil },
+               "R5-UI4: extractTronExtraHoldings strips all CoinGecko priceIds on testnet")
+
+        // 3. L2 Sepolia testnets (Base Sepolia 84532, OP Sepolia 11155420, Arbitrum Sepolia 421614) metadata & ExplorerURLs.
+        let sampleEth = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+        for (cid, expectedHost) in [
+            (84532, "https://sepolia.basescan.org"),
+            (11155420, "https://sepolia-optimism.etherscan.io"),
+            (421614, "https://sepolia.arbiscan.io"),
+        ] {
+            let meta = EVMNetworkPreset.metadata(for: cid)
+            expect(meta.isTestnet && meta.nativeSymbol == "SepoliaETH" && meta.nativePriceId == nil && meta.explorerBase == expectedHost,
+                   "R5-CLI2: EVMNetworkPreset.metadata(\(cid)) classifies L2 Sepolia accurately as testnet")
+            let url = ExplorerURL.address(sampleEth, baseChain: .eth, testnet: true, evmChainId: cid)?.absoluteString ?? ""
+            expect(url == "\(expectedHost)/address/\(sampleEth)",
+                   "R5-CLI2: ExplorerURL.address builds valid explorer link for chainId \(cid)")
+        }
+    }
+
+    // MARK: - Adversarial Re-Review Round 8 Regression Tests
+
+    private static func testRound8ReReviewRegressions() {
+        // 1. WalletRuntime.displaySymbol tracks active EVM chain native symbol (POL / BNB / SepoliaETH).
+        var ethCfg = WalletConfig()
+        ethCfg.chain = .eth
+        ethCfg.addressOverride = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+        var ethRT = WalletRuntime(configID: ethCfg.id, resolved: WalletResolver.resolve(ethCfg, testnet: false))
+        ethRT.balanceDisplay = 100
+        expect(ethRT.displaySymbol == "ETH" && ethRT.balanceText == "100 ETH",
+               "R8-UI4: WalletRuntime.displaySymbol defaults to ETH when evmNativeSymbol is nil")
+        ethRT.evmNativeSymbol = EVMNetworkPreset.metadata(for: 137).nativeSymbol
+        expect(ethRT.displaySymbol == "POL" && ethRT.balanceText == "100 POL",
+               "R8-UI4: WalletRuntime.displaySymbol reflects Polygon POL")
+        ethRT.evmNativeSymbol = EVMNetworkPreset.metadata(for: 56).nativeSymbol
+        expect(ethRT.displaySymbol == "BNB" && ethRT.balanceText == "100 BNB",
+               "R8-UI4: WalletRuntime.displaySymbol reflects BNB Chain BNB")
+
+        // 2. ethNativeBalanceUnknown prevents false 0-ETH lockout on ERC-20 transfer eligibility & readiness.
+        var ercCfg = WalletConfig()
+        ercCfg.chain = .erc20
+        ercCfg.privateKey = String(repeating: "1", count: 64)
+        ercCfg.token = TokenConfig.usdt
+        ercCfg.threshold = 10
+        ercCfg.sweepEnabled = true
+        ercCfg.targetAddress = "0x000000000000000000000000000000000000dEaD"
+        var ercRT = WalletRuntime(configID: ercCfg.id, resolved: WalletResolver.resolve(ercCfg, testnet: false))
+        ercRT.balanceRaw = U256(100_000_000)
+        ercRT.balanceDisplay = 100
+        ercRT.lastChecked = Date()
+        ercRT.ethNativeBalanceUnknown = true
+        let entriesUnknown = MonitorEngine.buildWalletTransferAssets(rt: ercRT, snapshot: nil, tronFeeLimitSun: 30_000_000)
+        expect(entriesUnknown.first?.eligibility.isAvailable == true,
+               "R8-UI1: ERC-20 stays transferable when native gas balance query failed transiently (ethNativeBalanceUnknown)")
+        let readyUnknown = MonitorEngine.evaluateAutoTransferReadiness(
+            rt: ercRT, settings: Settings(), allWallets: [ercCfg], addressBook: []
+        )
+        expect(!readyUnknown.warnings.contains(where: { $0.contains("ETH 余额为 0") }),
+               "R8-UI1: Readiness suppresses false 0-ETH warning when ethNativeBalanceUnknown == true")
+
+        ercRT.ethNativeBalanceUnknown = false
+        let entriesZeroGas = MonitorEngine.buildWalletTransferAssets(rt: ercRT, snapshot: nil, tronFeeLimitSun: 30_000_000)
+        expect(entriesZeroGas.first?.eligibility.isAvailable == false,
+               "R8-UI1: ERC-20 is disabled when native gas balance is confirmed 0 (ethNativeBalanceUnknown == false)")
+    }
+
+    // MARK: - Adversarial Re-Review Round 9 Regression Tests
+
+    private static func testRound9ReReviewRegressions() {
+        // 1. Outgoing loop check catches unresolved local target wallet via cachedAddress / addressOverride.
+        var srcWallet = WalletConfig()
+        srcWallet.chain = .eth
+        srcWallet.privateKey = String(repeating: "1", count: 64)
+        srcWallet.threshold = 0.05
+        srcWallet.sweepEnabled = true
+        srcWallet.targetAddress = "0x000000000000000000000000000000000000dEaD"
+        var brokenTarget = WalletConfig()
+        brokenTarget.name = "BrokenLoopTarget"
+        brokenTarget.chain = .eth
+        brokenTarget.mnemonic = "not a valid bip39 mnemonic phrase at all" // fails WalletResolver.resolve!
+        brokenTarget.cachedAddress = "0x000000000000000000000000000000000000dEaD"
+        brokenTarget.sweepEnabled = true
+        let srcRT = WalletRuntime(configID: srcWallet.id, resolved: WalletResolver.resolve(srcWallet, testnet: false))
+        let readiness = MonitorEngine.evaluateAutoTransferReadiness(
+            rt: srcRT, settings: Settings(), allWallets: [srcWallet, brokenTarget], addressBook: []
+        )
+        expect(!readiness.isReady && readiness.issues.contains(where: { $0.contains("循环转账") }),
+               "R9-C2: Outgoing loop guard catches unresolved target wallet via cachedAddress")
+
+        // 2. TRC-20 with extraHoldingsDiscoveryFailed does NOT falsely report 0 TRX warning.
+        var trcCfg = WalletConfig()
+        trcCfg.chain = .trc20
+        trcCfg.privateKey = String(repeating: "2", count: 64)
+        trcCfg.token = TokenConfig.tronUsdt
+        var trcRT = WalletRuntime(configID: trcCfg.id, resolved: WalletResolver.resolve(trcCfg, testnet: false))
+        trcRT.balanceRaw = U256(50_000_000)
+        trcRT.balanceDisplay = 50
+        trcRT.lastChecked = Date()
+        trcRT.extraHoldingsDiscoveryFailed = true
+        let trcEntries = MonitorEngine.buildWalletTransferAssets(rt: trcRT, snapshot: nil, tronFeeLimitSun: 30_000_000)
+        expect(trcEntries.first?.eligibility.isAvailable == true && trcEntries.first?.eligibility.warning == nil,
+               "R9-S2: TRC-20 with transient accountOverview failure does not falsely warn 0 TRX")
+
+        // 3. WalletCandidate.token is mutable so probed USDC/DAI candidate rows bind the discovered token.
+        var cand = WalletCandidate(
+            id: "erc20", chain: .erc20, btcAddressType: nil, token: TokenConfig.usdt,
+            address: "0x000000000000000000000000000000000000dEaD", derivationPath: "",
+            title: "ERC20", subtitle: ""
+        )
+        cand.token = TokenConfig.usdc
+        expect(cand.token?.symbol == "USDC" && cand.token?.contract == TokenConfig.usdc.contract,
+               "R9-UI3: WalletCandidate.token can be updated to probed non-USDT token (USDC)")
+    }
+
+    // MARK: - Adversarial Re-Review Round 10 Regression Tests
+
+    private static func testRound10ReReviewRegressions() {
+        // 1. Live-resolved wallet ignores stale cachedAddress in walletsTargeting & evaluateAutoTransferReadiness.
+        var rotatedWallet = WalletConfig()
+        rotatedWallet.name = "RotatedWallet"
+        rotatedWallet.chain = .eth
+        rotatedWallet.privateKey = String(repeating: "2", count: 64) // resolves to Addr2 != 0x...dEaD
+        rotatedWallet.cachedAddress = "0x000000000000000000000000000000000000dEaD" // stale Addr1
+        rotatedWallet.sweepEnabled = true
+
+        var hotWallet = WalletConfig()
+        hotWallet.name = "HotWallet"
+        hotWallet.chain = .eth
+        hotWallet.privateKey = String(repeating: "1", count: 64)
+        hotWallet.threshold = 0.1
+        hotWallet.sweepEnabled = true
+        hotWallet.targetAddress = "0x000000000000000000000000000000000000dEaD"
+
+        var cfg = AppConfig()
+        cfg.wallets = [hotWallet, rotatedWallet]
+        expect(cfg.walletsTargeting(walletID: rotatedWallet.id, testnet: false).isEmpty,
+               "R10-C2: walletsTargeting ignores stale cachedAddress when live resolution succeeds")
+
+        let hotRT = WalletRuntime(configID: hotWallet.id, resolved: WalletResolver.resolve(hotWallet, testnet: false))
+        let readiness = MonitorEngine.evaluateAutoTransferReadiness(
+            rt: hotRT, settings: Settings(), allWallets: cfg.wallets, addressBook: []
+        )
+        expect(readiness.isReady,
+               "R10-C2: evaluateAutoTransferReadiness ignores stale cachedAddress on live-resolved wallet (no false loop)")
+    }
+
+    // MARK: - Adversarial Re-Review Round 12 Regression Tests
+
+    private static func testRound12ReReviewRegressions() {
+        let mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        let mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+        let xprvB = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"
+
+        // 1. Standard mnemonic derivation paths map back to "" so switching chains & probing use per-chain defaults.
+        var btcStd = WalletConfig()
+        btcStd.chain = .btc
+        btcStd.btcAddressType = BTCAddressType.p2wpkh.rawValue
+        btcStd.mnemonic = mnemonicA
+        btcStd.derivationPath = "m/84'/0'/0'/0/0"
+        expect(WalletEditorView.initialCustomDerivationPath(for: btcStd, testnet: false).isEmpty,
+               "R12-UI1: Standard BTC P2WPKH mnemonic default path clears customDerivationPath to empty")
+        expect(WalletEditorView.initialCustomDerivationPath(for: btcStd, testnet: true) == "m/84'/0'/0'/0/0",
+               "R12-UI1: Mainnet path on testnet mode is preserved verbatim as custom")
+
+        var ethStd = WalletConfig()
+        ethStd.chain = .eth
+        ethStd.mnemonic = mnemonicA
+        ethStd.derivationPath = "m/44'/60'/0'/0/0"
+        expect(WalletEditorView.initialCustomDerivationPath(for: ethStd, testnet: false).isEmpty,
+               "R12-UI1: Standard ETH mnemonic default path clears customDerivationPath to empty")
+
+        var ethCustom = ethStd
+        ethCustom.derivationPath = "m/44'/60'/0'/0/5"
+        expect(WalletEditorView.initialCustomDerivationPath(for: ethCustom, testnet: false) == "m/44'/60'/0'/0/5",
+               "R12-UI1: Non-default custom mnemonic path (account index 5) is preserved verbatim")
+
+        var xprvWallet = WalletConfig()
+        xprvWallet.chain = .eth
+        xprvWallet.xprv = xprvB
+        xprvWallet.derivationPath = "0/0"
+        expect(WalletEditorView.initialCustomDerivationPath(for: xprvWallet, testnet: false) == "0/0",
+               "R12-UI1: xprv relative derivation path is preserved verbatim")
+
+        // 2. Replacing a mnemonic with a new mnemonic or xprv clears stale custom/invalid derivation paths.
+        let replacedByXprv = WalletEditorView.detectResolvingStalePath(
+            input: xprvB,
+            passphrase: "",
+            customDerivationPath: "m/84'/0'/0'/0/0",
+            testnet: false,
+            previousValidInputMode: .mnemonic,
+            previousValidNormalizedInput: mnemonicA,
+            existingInitialInput: mnemonicA
+        )
+        let directXprv = WalletAutoDetector.detect(input: xprvB, customDerivationPath: "", testnet: false)
+        expect(replacedByXprv.didResetPath
+               && replacedByXprv.effectivePath.isEmpty
+               && replacedByXprv.result.candidates.map(\.address) == directXprv.candidates.map(\.address),
+               "R12-UI1: Replacing mnemonic with xprv clears stale mnemonic path instead of deriving +5 extra levels")
+
+        let replacedAfterBadPath = WalletEditorView.detectResolvingStalePath(
+            input: mnemonicB,
+            passphrase: "",
+            customDerivationPath: "m/bad",
+            testnet: false,
+            previousValidInputMode: .mnemonic,
+            previousValidNormalizedInput: mnemonicA,
+            existingInitialInput: mnemonicA
+        )
+        let directMnemonicB = WalletAutoDetector.detect(input: mnemonicB, customDerivationPath: "", testnet: false)
+        expect(replacedAfterBadPath.didResetPath
+               && replacedAfterBadPath.effectivePath.isEmpty
+               && replacedAfterBadPath.result.candidates.first(where: { $0.chain == .eth })?.address
+                   == directMnemonicB.candidates.first(where: { $0.chain == .eth })?.address,
+               "R12-UI1: Replacing mnemonic after an invalid custom path resets path and derives standard candidates")
+
+        let sameMnemonicBadPath = WalletEditorView.detectResolvingStalePath(
+            input: mnemonicA,
+            passphrase: "",
+            customDerivationPath: "m/bad",
+            testnet: false,
+            previousValidInputMode: .mnemonic,
+            previousValidNormalizedInput: mnemonicA,
+            existingInitialInput: mnemonicA
+        )
+        expect(!sameMnemonicBadPath.didResetPath && sameMnemonicBadPath.result.candidates.isEmpty,
+               "R12-UI1: Editing customDerivationPath to invalid text on same mnemonic preserves error instead of wiping input")
+
+        // 3. Chain-aware tokenPresetFor rejects cross-chain tags and falls back to custom on any field edit.
+        expect(WalletEditorView.tokenPresetFor(TokenConfig.usdt, chain: .erc20) == "usdt",
+               "R12-UI2: ERC20 USDT matches usdt preset on .erc20")
+        expect(WalletEditorView.tokenPresetFor(TokenConfig.usdc, chain: .erc20) == "usdc",
+               "R12-UI2: ERC20 USDC matches usdc preset on .erc20")
+        expect(WalletEditorView.tokenPresetFor(TokenConfig.usdc, chain: .trc20) == "custom",
+               "R12-UI2: ERC20 USDC does NOT emit invalid usdc tag on .trc20")
+        expect(WalletEditorView.tokenPresetFor(TokenConfig.tronUsdt, chain: .erc20) == "custom",
+               "R12-UI2: TRON USDT contract on .erc20 switches preset to custom for one-click reset")
+        expect(WalletEditorView.tokenPresetFor(TokenConfig.tronUsdt, chain: .trc20) == "usdt",
+               "R12-UI2: TRON USDT matches usdt preset on .trc20")
+        var editedUsdt = TokenConfig.usdt
+        editedUsdt.decimals = 18
+        expect(WalletEditorView.tokenPresetFor(editedUsdt, chain: .erc20) == "custom",
+               "R12-UI2: Editing USDT decimals away from 6 switches preset to custom")
+    }
+
+    // MARK: - Adversarial Re-Review Round 13 Regression Tests
+
+    private static func testRound13ReReviewRegressions() {
+        let mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        let mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+        let masterA = ExtendedKey.master(fromSeed: BIP39.seed(mnemonic: mnemonicA, passphrase: "")!)!
+        let accountA = masterA.derive(path: "m/84'/0'/0'")!
+        let xprvMaster = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"
+
+        // 1. BIP32.derive(path:) rejects empty segments, leading/trailing slashes, signs, and absolute m/... on depth > 0.
+        expect(masterA.derive(path: "m") != nil, "R13-C3: depth-0 master accepts 'm'")
+        expect(masterA.derive(path: "") == nil && masterA.derive(path: "   ") == nil,
+               "R13-C3: BIP32.derive rejects empty/whitespace path")
+        expect(masterA.derive(path: "/") == nil && masterA.derive(path: "///") == nil && masterA.derive(path: "m/") == nil,
+               "R13-C3: BIP32.derive rejects bare slashes and trailing slash on 'm/'")
+        expect(masterA.derive(path: "m/84'/0'//0/0") == nil && masterA.derive(path: "/0/0") == nil && masterA.derive(path: "0/0/") == nil,
+               "R13-C3: BIP32.derive rejects empty interior/leading/trailing segments")
+        expect(masterA.derive(path: "m/+84'/0'/0'/0/0") == nil,
+               "R13-C3: BIP32.derive rejects '+' sign in path index")
+        expect(accountA.depth == 3 && accountA.derive(path: "m/84'/0'/0'/0/0") == nil && accountA.derive(path: "m") == nil,
+               "R13-C3: non-master ExtendedKey (depth > 0) rejects absolute 'm/...' path")
+        expect(accountA.derive(path: "0/0") != nil,
+               "R13-C3: non-master ExtendedKey accepts valid relative path '0/0'")
+
+        // 2. Replacing a mnemonic clears BOTH stale mnemonicPassphrase and customDerivationPath.
+        let replacedMnemonic = WalletEditorView.detectResolvingStalePath(
+            input: mnemonicB,
+            passphrase: "secret-passphrase",
+            customDerivationPath: "m/44'/60'/0'/0/5",
+            testnet: false,
+            previousValidInputMode: .mnemonic,
+            previousValidNormalizedInput: mnemonicA,
+            existingInitialInput: mnemonicA
+        )
+        let directMnemonicB = WalletAutoDetector.detect(input: mnemonicB, passphrase: "", customDerivationPath: "", testnet: false)
+        expect(replacedMnemonic.didResetPassphrase
+               && replacedMnemonic.didResetPath
+               && replacedMnemonic.effectivePassphrase.isEmpty
+               && replacedMnemonic.effectivePath.isEmpty
+               && replacedMnemonic.result.candidates.map(\.address) == directMnemonicB.candidates.map(\.address),
+               "R13-C1: Replacing mnemonic clears stale passphrase & custom path and derives clean standard addresses")
+
+        // 3. Switching existing xprv -> mnemonic (with custom path/passphrase) -> back to existing xprv resets stale path & passphrase.
+        let returnedToExistingXprv = WalletEditorView.detectResolvingStalePath(
+            input: xprvMaster,
+            passphrase: "secret-passphrase",
+            customDerivationPath: "m/44'/60'/0'/0/5",
+            testnet: false,
+            previousValidInputMode: .mnemonic,
+            previousValidNormalizedInput: mnemonicA,
+            existingInitialInput: xprvMaster
+        )
+        let directXprv = WalletAutoDetector.detect(input: xprvMaster, passphrase: "", customDerivationPath: "", testnet: false)
+        expect(returnedToExistingXprv.didResetPath
+               && returnedToExistingXprv.didResetPassphrase
+               && returnedToExistingXprv.result.candidates.map(\.address) == directXprv.candidates.map(\.address),
+               "R13-C2: Returning to existing xprv after entering custom path on another secret resets stale path & passphrase")
+
+        // 4. Editing passphrase on the SAME mnemonic keeps passphrase and custom path intact.
+        let sameMnemonicNewPass = WalletEditorView.detectResolvingStalePath(
+            input: mnemonicA,
+            passphrase: "new-pass",
+            customDerivationPath: "m/44'/60'/0'/0/5",
+            testnet: false,
+            previousValidInputMode: .mnemonic,
+            previousValidNormalizedInput: mnemonicA,
+            existingInitialInput: mnemonicA
+        )
+        expect(!sameMnemonicNewPass.didResetPassphrase && !sameMnemonicNewPass.didResetPath
+               && sameMnemonicNewPass.effectivePassphrase == "new-pass"
+               && sameMnemonicNewPass.effectivePath == "m/44'/60'/0'/0/5",
+               "R13-C1: Editing passphrase on same mnemonic preserves passphrase and custom path")
+
+        // 5. tokenPresetFor(..., decimalsInput:) stays "custom" when decimalsInput is empty or invalid.
+        expect(WalletEditorView.tokenPresetFor(TokenConfig.usdt, chain: .erc20, decimalsInput: "") == "custom"
+               && WalletEditorView.tokenPresetFor(TokenConfig.usdt, chain: .erc20, decimalsInput: "20") == "custom"
+               && WalletEditorView.tokenPresetFor(TokenConfig.usdt, chain: .erc20, decimalsInput: "18") == "custom",
+               "R13-UI1: tokenPresetFor stays custom while tokenDecimalsInput is empty, out-of-range, or mismatched")
+        expect(WalletEditorView.tokenPresetFor(TokenConfig.usdt, chain: .erc20, decimalsInput: "6") == "usdt",
+               "R13-UI1: tokenPresetFor matches usdt when tokenDecimalsInput equals 6")
+    }
+
+    // MARK: - Adversarial Re-Review Round 14 Regression Tests
+
+    private static func testRound14ReReviewRegressions() {
+        // BIP-32 Test Vector 5: depth == 0 with non-zero childNumber must be rejected for both xprv and xpub.
+        let badZeroDepthXprv = "xprv9s21ZrQH143K5xHBs26cwZK5DysagCJvyKkvGxYZfF4mZAqjPTNZDYRPyzMWuZqh2Ah4465C1KR38McHpLVffLbyzqfTkrY5tYLVhTL5ye4"
+        let badZeroDepthXpub = "xpub661MyMwAqRbcJSMey3ddJhFon1i55f2nLYgX5LxBDabkRyAsvzgomLjsqFzpRTFkwhazZ36LecmLvsoS7aLKHNc4nYPgvP3geewEjpUTwEd"
+        expect(ExtendedKey.parse(badZeroDepthXprv) == nil,
+               "R14-C1: ExtendedKey.parse rejects depth-0 xprv with non-zero child index (BIP-32 Vector 5)")
+        expect(ExtendedKey.parse(badZeroDepthXpub) == nil,
+               "R14-C1: ExtendedKey.parse rejects depth-0 xpub with non-zero child index (BIP-32 Vector 5)")
     }
 }

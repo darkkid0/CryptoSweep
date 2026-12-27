@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory) // background agent, no Dock icon
 
-        model = AppModel()
+        model = AppModel(enableConfigWatcher: !tickMode, createConfigIfMissing: !tickMode)
         model.onSync = { [weak self] in
             Task { @MainActor in
                 self?.updateStatusTitle()
@@ -31,16 +31,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupMainMenu()
 
         if tickMode {
-            // Headless single-tick mode: run one monitor pass, print, exit.
+            // Headless single-tick / --sweep mode: run one pass, print, flush logs, exit with accurate status.
             Task {
                 if let loadErr = model.configLoadError {
                     print("⚠️ \(loadErr)")
                     fflush(stdout)
+                    model.eventLog.flush()
                     exit(1)
                 }
-                await model.engine.refreshNow()
+                var exitCode: Int32 = 0
                 if let id = sweepWalletID {
-                    await model.engine.manualSweep(walletID: id)
+                    // Read-only balance pass so --sweep <id> NEVER triggers auto-transfers on other wallets.
+                    await model.engine.runReadOnlyTick()
+                    let swept = await model.engine.manualSweep(walletID: id)
+                    if !swept {
+                        print("✗ --sweep \(id) 未能完成（详情见事件日志）")
+                        exitCode = 1
+                    }
+                } else {
+                    await model.engine.refreshNow()
+                    if model.runtimes.contains(where: { $0.config.enabled && ($0.resolved.error != nil || $0.lastError != nil) }) {
+                        exitCode = 1
+                    }
                 }
                 let fiat = model.fiatCurrency
                 for rt in model.runtimes {
@@ -61,7 +73,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     }
                 }
                 print("总计 ≈ " + Format.fiat(model.totalCNY, currency: fiat))
-                NSApp.terminate(nil)
+                fflush(stdout)
+                model.eventLog.flush()
+                exit(exitCode)
             }
             return
         }
@@ -130,6 +144,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func statusItemClicked(_ sender: Any?) {
         guard let button = statusItem?.button else { return }
         if popover.isShown {
+            if hasOpenSheetOrModal() {
+                // Keep active sheet / backup save panel / live transfer intact and surface the topmost modal window.
+                NSApp.activate(ignoringOtherApps: true)
+                if let savePanel = NSApp.windows.first(where: { $0 is NSSavePanel && $0.isVisible }) {
+                    savePanel.makeKeyAndOrderFront(nil)
+                } else if let sheet = NSApp.windows.first(where: { ($0.isSheet || $0.sheetParent != nil) && $0.isVisible }) {
+                    sheet.makeKeyAndOrderFront(nil)
+                } else {
+                    popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
+                }
+                return
+            }
             popover.performClose(sender)
         } else {
             NSApp.activate(ignoringOtherApps: true)
@@ -183,6 +209,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         closePopoverIfAllowed()
     }
 
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        !hasOpenSheetOrModal()
+    }
+
     func popoverDidShow(_ notification: Notification) {
         installGlobalClickMonitor()
     }
@@ -208,13 +238,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func hasOpenSheetOrModal() -> Bool {
+        if let model {
+            let exporting = MainActor.assumeIsolated {
+                model.isExportPanelOpen
+            }
+            if exporting { return true }
+        }
         if NSApp.modalWindow != nil { return true }
         if let popWindow = popover?.contentViewController?.view.window {
             if popWindow.attachedSheet != nil || !popWindow.sheets.isEmpty {
                 return true
             }
         }
-        return NSApp.windows.contains { ($0.isSheet || $0.sheetParent != nil) && $0.isVisible }
+        return NSApp.windows.contains { ($0.isSheet || $0.sheetParent != nil || $0 is NSSavePanel) && $0.isVisible }
     }
 
     private func closePopoverIfAllowed() {

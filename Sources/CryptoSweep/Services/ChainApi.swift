@@ -19,10 +19,20 @@ struct BtcHistoryItem {
 final class BtcApi {
     private let base: String
 
-    init(base: String) {
-        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effective = trimmed.isEmpty ? "https://mempool.space/api" : trimmed
-        self.base = effective.hasSuffix("/") ? String(effective.dropLast()) : effective
+    /// Resolves the effective BTC API base URL, automatically switching default mempool.space
+    /// mainnet URLs to `/testnet/api` when `testnet == true`.
+    static func effectiveBase(configured: String, testnet: Bool) -> String {
+        let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+        let isDefaultMainnet = cleaned.isEmpty || cleaned == "https://mempool.space/api"
+        if testnet && isDefaultMainnet {
+            return "https://mempool.space/testnet/api"
+        }
+        return cleaned.isEmpty ? "https://mempool.space/api" : cleaned
+    }
+
+    init(base: String, testnet: Bool = false) {
+        self.base = Self.effectiveBase(configured: base, testnet: testnet)
     }
 
     private func apiURL(_ path: String) throws -> URL {
@@ -94,10 +104,10 @@ final class BtcApi {
     }
 
     /// Broadcasts a raw transaction (hex). Returns the txid.
-    func broadcast(rawHex: String) async throws -> String {
+    func broadcast(rawHex: String, beforeSend: (@MainActor () throws -> Void)? = nil) async throws -> String {
         let url = try apiURL("/tx")
         let body = Data((rawHex.hasPrefix("0x") ? String(rawHex.dropFirst(2)) : rawHex).utf8)
-        let data = try await HTTP.postJSON(url, body: body, headers: ["Content-Type": "text/plain"])
+        let data = try await HTTP.postJSON(url, body: body, headers: ["Content-Type": "text/plain"], beforeSend: beforeSend)
         guard let txid = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !txid.isEmpty else {
             throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "广播响应为空"])
@@ -115,32 +125,76 @@ struct EthGasParams {
 }
 
 final class EthApi {
-    private let rpcURL: URL
+    private let rpcURL: URL?
+    private let rawRPC: String
     private let chainIdOverride: Int?
+    private let cacheLock = NSLock()
     private var cachedChainId: Int?
+
+    /// Validates and resolves a configured EVM RPC URL (defaulting to publicnode ONLY when empty;
+    /// malformed non-empty strings return `nil` so callers fail closed instead of routing to Mainnet).
+    static func validatedRPCURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return URL(string: "https://ethereum-rpc.publicnode.com")!
+        }
+        guard !trimmed.unicodeScalars.contains(where: {
+            CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+        }) else {
+            return nil
+        }
+        guard let parsed = URL(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              let host = parsed.host, !host.isEmpty else {
+            return nil
+        }
+        return parsed
+    }
 
     init(rpc: String, chainIdOverride: Int?) {
         let trimmed = rpc.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effective = trimmed.isEmpty ? "https://ethereum-rpc.publicnode.com" : trimmed
-        self.rpcURL = URL(string: effective) ?? URL(string: "https://ethereum-rpc.publicnode.com")!
+        self.rawRPC = trimmed
+        self.rpcURL = Self.validatedRPCURL(trimmed)
         self.chainIdOverride = chainIdOverride
     }
 
+    private func resolvedURL() throws -> URL {
+        guard let url = rpcURL else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH RPC URL 无效: \(rawRPC)"])
+        }
+        return url
+    }
+
     func chainId() async throws -> Int {
-        if let override = chainIdOverride { return override }
-        if let cached = cachedChainId { return cached }
-        let result = try await JsonRpc.call(rpcURL, method: "eth_chainId")
+        let url = try resolvedURL()
+        if let override = chainIdOverride, override > 0 { return override }
+        if let cached = cacheLock.withLock({ cachedChainId }) { return cached }
+        let result = try await JsonRpc.call(url, method: "eth_chainId")
         guard let id = HexUtil.uintFromHex(result).flatMap({ Int(exactly: $0) }), id > 0 else {
             throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "chainId 解析失败"])
         }
-        cachedChainId = id
+        cacheLock.withLock { cachedChainId = id }
         return id
     }
 
     func balance(address: [UInt8]) async throws -> U256 {
-        let result = try await JsonRpc.call(rpcURL, method: "eth_getBalance",
+        let result = try await JsonRpc.call(try resolvedURL(), method: "eth_getBalance",
                                              params: ["0x" + Hex.encode(address), "latest"])
-        return HexUtil.u256FromHex(result) ?? .zero
+        guard let val = HexUtil.u256FromHex(result) else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH 余额数值解析失败"])
+        }
+        return val
+    }
+
+    /// Strictly parses an ABI-encoded 32-byte (64-hex-char) `uint256` `balanceOf(address)` response.
+    /// Fails closed on empty `"0x"` (no deployed code at contract address on current chain) or truncated hex.
+    static func parseERC20BalanceHex(_ any: Any) -> U256? {
+        guard let s = any as? String else { return nil }
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("0x") || t.hasPrefix("0X") { t.removeFirst(2) }
+        guard t.count == 64 else { return nil }
+        return U256(hex: t)
     }
 
     func erc20Balance(contract: [UInt8], owner: [UInt8]) async throws -> U256 {
@@ -148,8 +202,11 @@ final class EthApi {
             "to": "0x" + Hex.encode(contract),
             "data": "0x" + Hex.encode(ERC20.balanceOfData(owner: owner)),
         ]
-        let result = try await JsonRpc.call(rpcURL, method: "eth_call", params: [callObject, "latest"])
-        return HexUtil.u256FromHex(result) ?? .zero
+        let result = try await JsonRpc.call(try resolvedURL(), method: "eth_call", params: [callObject, "latest"])
+        guard let val = Self.parseERC20BalanceHex(result) else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ERC20 余额响应无效（当前网络该合约地址可能无代码或返回值格式异常）"])
+        }
+        return val
     }
 
     /// Canonical Multicall3 address deployed identically across Ethereum and major L2/EVM chains.
@@ -191,11 +248,16 @@ final class EthApi {
 
     /// Decodes the ABI return payload of `aggregate3((address,bool,bytes)[])` into optional `U256` balances.
     static func decodeMulticall3ERC20Balances(hex: String, count: Int) -> [U256?]? {
+        guard count >= 0 else { return nil }
         var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.hasPrefix("0x") || clean.hasPrefix("0X") { clean.removeFirst(2) }
         guard let bytes = Hex.decode(clean), bytes.count >= 64 else { return nil }
+        func safeAdd(_ a: Int, _ b: Int) -> Int? {
+            let (sum, ov) = a.addingReportingOverflow(b)
+            return ov ? nil : sum
+        }
         func readUInt64(at offset: Int) -> Int? {
-            guard offset >= 0, offset + 32 <= bytes.count else { return nil }
+            guard offset >= 0, let end = safeAdd(offset, 32), end <= bytes.count else { return nil }
             // Ensure upper 24 bytes are zero for safe offsets/lengths.
             for i in offset..<(offset + 24) where bytes[i] != 0 { return nil }
             var val: UInt64 = 0
@@ -206,19 +268,29 @@ final class EthApi {
         }
         guard let arrayOffset = readUInt64(at: 0),
               let arrCount = readUInt64(at: arrayOffset),
-              arrCount == count else { return nil }
-        let elemsBase = arrayOffset + 32
+              arrCount == count,
+              let elemsBase = safeAdd(arrayOffset, 32),
+              elemsBase <= bytes.count else { return nil }
         var results: [U256?] = []
         results.reserveCapacity(count)
         for i in 0..<count {
-            guard let elemRel = readUInt64(at: elemsBase + i * 32) else { return nil }
-            let tupleStart = elemsBase + elemRel
-            guard let okFlag = readUInt64(at: tupleStart),
-                  let bytesRel = readUInt64(at: tupleStart + 32) else { return nil }
-            let bytesStart = tupleStart + bytesRel
-            guard let dataLen = readUInt64(at: bytesStart) else { return nil }
-            if okFlag != 0, dataLen >= 32, bytesStart + 64 <= bytes.count {
-                let wordBytes = Array(bytes[(bytesStart + 32)..<(bytesStart + 64)])
+            let (slotOff, mulOv) = i.multipliedReportingOverflow(by: 32)
+            guard !mulOv,
+                  let elemPtr = safeAdd(elemsBase, slotOff),
+                  let elemRel = readUInt64(at: elemPtr),
+                  let tupleStart = safeAdd(elemsBase, elemRel),
+                  let okFlag = readUInt64(at: tupleStart),
+                  let bytesRelPtr = safeAdd(tupleStart, 32),
+                  let bytesRel = readUInt64(at: bytesRelPtr),
+                  let bytesStart = safeAdd(tupleStart, bytesRel),
+                  let dataLen = readUInt64(at: bytesStart) else { return nil }
+            if okFlag != 0,
+               dataLen >= 32,
+               let wordStart = safeAdd(bytesStart, 32),
+               let wordEnd = safeAdd(bytesStart, 64),
+               wordEnd <= bytes.count,
+               dataLen <= bytes.count - wordStart {
+                let wordBytes = Array(bytes[wordStart..<wordEnd])
                 results.append(U256(bytes32BE: wordBytes))
             } else {
                 results.append(nil)
@@ -235,7 +307,7 @@ final class EthApi {
             "to": Self.multicall3Address,
             "data": "0x" + Hex.encode(payload),
         ]
-        let result = try await JsonRpc.call(rpcURL, method: "eth_call", params: [callObject, "latest"])
+        let result = try await JsonRpc.call(try resolvedURL(), method: "eth_call", params: [callObject, "latest"])
         guard let hex = result as? String,
               let decoded = Self.decodeMulticall3ERC20Balances(hex: hex, count: contracts.count) else {
             throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "Multicall3 响应解析失败"])
@@ -244,37 +316,167 @@ final class EthApi {
     }
 
     func nonce(address: [UInt8]) async throws -> UInt64 {
-        let result = try await JsonRpc.call(rpcURL, method: "eth_getTransactionCount",
+        let result = try await JsonRpc.call(try resolvedURL(), method: "eth_getTransactionCount",
                                              params: ["0x" + Hex.encode(address), "pending"])
-        return HexUtil.uintFromHex(result) ?? 0
+        guard let n = HexUtil.uintFromHex(result) else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH nonce 解析失败"])
+        }
+        return n
     }
 
-    func gasParams() async throws -> EthGasParams {
-        var priority: UInt64 = 2_000_000_000 // 2 gwei fallback
-        if let result = try? await JsonRpc.call(rpcURL, method: "eth_maxPriorityFeePerGas"),
-           let p = HexUtil.uintFromHex(result), p > 0 {
-            priority = p
+    func latestNonce(address: [UInt8]) async throws -> UInt64 {
+        let result = try await JsonRpc.call(try resolvedURL(), method: "eth_getTransactionCount",
+                                             params: ["0x" + Hex.encode(address), "latest"])
+        guard let n = HexUtil.uintFromHex(result) else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH latest nonce 解析失败"])
         }
-        var baseFee: UInt64 = 0
-        if let result = try? await JsonRpc.call(rpcURL, method: "eth_getBlockByNumber", params: ["latest", false]),
-           let block = result as? [String: Any],
-           let bf = HexUtil.uintFromHex(block["baseFeePerGas"] ?? "0x0") {
-            baseFee = bf
+        return n
+    }
+
+    /// Canonical OP-Stack `GasPriceOracle` predeploy address (Base, Optimism, and their testnets).
+    static let opStackGasPriceOracleAddress = "0x420000000000000000000000000000000000000F"
+
+    /// Returns true for OP-Stack L2 chains whose `op-geth` sequencer enforces
+    /// `balance >= value + gasLimit * maxFeePerGas + l1Fee` via `GasPriceOracle`.
+    static func isOPStackChain(_ chainId: Int) -> Bool {
+        chainId == 10 || chainId == 8453 || chainId == 84532 || chainId == 11155420
+    }
+
+    /// ABI-encodes `getL1FeeUpperBound(uint256)` (OP-Stack Fjord `GasPriceOracle`).
+    static func encodeOPStackL1FeeUpperBound(unsignedTxSize: UInt64) -> [UInt8] {
+        let selector = Array(Hashing.keccak256(Array("getL1FeeUpperBound(uint256)".utf8)).prefix(4))
+        var word = [UInt8](repeating: 0, count: 32)
+        for i in 0..<8 {
+            word[31 - i] = UInt8((unsignedTxSize >> (i * 8)) & 0xff)
         }
-        let cap: UInt64 = 10_000_000_000_000 // cap 10,000 gwei
+        return selector + word
+    }
+
+    /// ABI-encodes `getL1Fee(bytes)` using worst-case incompressible `0xff` bytes (fallback for pre-Fjord OP-Stack nodes).
+    static func encodeOPStackL1FeeFallback(worstCaseTxSize: Int) -> [UInt8] {
+        let selector = Array(Hashing.keccak256(Array("getL1Fee(bytes)".utf8)).prefix(4))
+        let len = max(1, min(worstCaseTxSize, 2048))
+        func u64Word(_ v: UInt64) -> [UInt8] {
+            var w = [UInt8](repeating: 0, count: 32)
+            for i in 0..<8 { w[31 - i] = UInt8((v >> (i * 8)) & 0xff) }
+            return w
+        }
+        let paddedLen = ((len + 31) / 32) * 32
+        var payload = [UInt8](repeating: 0xff, count: len)
+        if paddedLen > len {
+            payload += [UInt8](repeating: 0, count: paddedLen - len)
+        }
+        return selector + u64Word(32) + u64Word(UInt64(len)) + payload
+    }
+
+    /// Queries OP-Stack `GasPriceOracle` L1 data fee (wei) with a 20% L1 basefee-fluctuation safety margin.
+    func opStackL1FeeWei(unsignedTxByteLength: UInt64) async throws -> U256 {
+        let url = try resolvedURL()
+        let rawL1Fee: U256
+        let upperCall: [String: String] = [
+            "to": Self.opStackGasPriceOracleAddress,
+            "data": "0x" + Hex.encode(Self.encodeOPStackL1FeeUpperBound(unsignedTxSize: unsignedTxByteLength)),
+        ]
+        do {
+            let res = try await JsonRpc.call(url, method: "eth_call", params: [upperCall, "latest"])
+            guard let parsed = Self.parseERC20BalanceHex(res) else {
+                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "OP-Stack GasPriceOracle 返回值无效"])
+            }
+            rawL1Fee = parsed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let fallbackSize = Int(min(unsignedTxByteLength + 70, 2048))
+            let fallbackCall: [String: String] = [
+                "to": Self.opStackGasPriceOracleAddress,
+                "data": "0x" + Hex.encode(Self.encodeOPStackL1FeeFallback(worstCaseTxSize: fallbackSize)),
+            ]
+            let res = try await JsonRpc.call(url, method: "eth_call", params: [fallbackCall, "latest"])
+            guard let parsed = Self.parseERC20BalanceHex(res) else {
+                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "OP-Stack L1 数据费查询失败"])
+            }
+            rawL1Fee = parsed
+        }
+        // Add 20% headroom for L1 blob/basefee movement between eth_call and sequencer inclusion.
+        let (headroom, _) = U256.divmodBinary(hi: .zero, lo: rawL1Fee, v: U256(5))
+        let (padded, carry) = rawL1Fee.addingWithCarry(headroom)
+        guard !carry else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "OP-Stack L1 数据费计算溢出"])
+        }
+        return padded
+    }
+
+    /// Pure EIP-1559 fee calculation helper:
+    /// - When `baseFee > 0` (Ethereum, Arbitrum, Base, Optimism, Polygon): preserves legitimate `0` priority
+    ///   tips (e.g. Arbitrum One) and sets `maxFeePerGas = min(2 * baseFee + priority, cap)`.
+    /// - When `baseFee == 0` (e.g. BNB Chain / BSC or legacy RPC fallback): sets BOTH `maxFeePerGas` and
+    ///   `maxPriorityFeePerGas` to `gasPrice` so `effectiveGasPrice = 0 + min(tip, maxFee)` is never underpriced!
+    static func resolveGasFees(
+        baseFee: UInt64,
+        priority: UInt64,
+        gotPriority: Bool,
+        gasPrice: UInt64?,
+        cap: UInt64 = 10_000_000_000_000
+    ) -> EthGasParams? {
         let rawMaxFee: UInt64
+        let effectivePriority: UInt64
         if baseFee > 0 {
             let doubled = baseFee > UInt64.max / 2 ? UInt64.max : baseFee * 2
             rawMaxFee = doubled > UInt64.max - priority ? UInt64.max : doubled + priority
-        } else if let result = try? await JsonRpc.call(rpcURL, method: "eth_gasPrice"),
-                  let gasPrice = HexUtil.uintFromHex(result), gasPrice > 0 {
-            rawMaxFee = max(gasPrice, priority)
+            effectivePriority = priority
         } else {
-            rawMaxFee = priority
+            guard let gp = gasPrice, gp > 0 else { return nil }
+            rawMaxFee = gotPriority ? max(gp, priority) : gp
+            effectivePriority = rawMaxFee
         }
         let maxFee = min(rawMaxFee, cap)
-        let safePriority = min(priority, maxFee)
+        let safePriority = min(effectivePriority, maxFee)
         return EthGasParams(maxFeePerGas: maxFee, maxPriorityFeePerGas: safePriority, baseFeePerGas: baseFee)
+    }
+
+    func gasParams() async throws -> EthGasParams {
+        let url = try resolvedURL()
+        var priority: UInt64 = 1_500_000_000 // 1.5 gwei tip fallback when node omits eth_maxPriorityFeePerGas
+        var gotPriority = false
+        do {
+            let result = try await JsonRpc.call(url, method: "eth_maxPriorityFeePerGas")
+            if let p = HexUtil.uintFromHex(result) {
+                priority = p // Accept legitimate 0 priority fee on L2s like Arbitrum One.
+                gotPriority = true
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Optional on some legacy/L2 RPCs; handled below.
+        }
+
+        var baseFee: UInt64 = 0
+        do {
+            let result = try await JsonRpc.call(url, method: "eth_getBlockByNumber", params: ["latest", false])
+            if let block = result as? [String: Any],
+               let bf = HexUtil.uintFromHex(block["baseFeePerGas"] ?? "0x0") {
+                baseFee = bf
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Fall through to eth_gasPrice.
+        }
+
+        var gasPrice: UInt64?
+        if baseFee == 0 {
+            let gasPriceResult = try await JsonRpc.call(url, method: "eth_gasPrice")
+            gasPrice = HexUtil.uintFromHex(gasPriceResult)
+        }
+        guard let resolved = Self.resolveGasFees(
+            baseFee: baseFee,
+            priority: priority,
+            gotPriority: gotPriority,
+            gasPrice: gasPrice
+        ) else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法获取链上 Gas 费率，请检查 EVM RPC 节点"])
+        }
+        return resolved
     }
 
     func estimateGas(from: [UInt8], to: [UInt8], value: U256, data: [UInt8]) async throws -> UInt64 {
@@ -282,15 +484,23 @@ final class EthApi {
             "from": "0x" + Hex.encode(from),
             "to": "0x" + Hex.encode(to),
         ]
-        if !value.isZero { params["value"] = "0x" + Hex.encode(value.minimalBE) }
+        if !value.isZero { params["value"] = HexUtil.quantityHex(value) }
         if !data.isEmpty { params["data"] = "0x" + Hex.encode(data) }
-        let result = try await JsonRpc.call(rpcURL, method: "eth_estimateGas", params: [params])
-        return HexUtil.uintFromHex(result) ?? 0
+        let result = try await JsonRpc.call(try resolvedURL(), method: "eth_estimateGas", params: [params])
+        guard let gas = HexUtil.uintFromHex(result), gas > 0 else {
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "eth_estimateGas 返回无效数值"])
+        }
+        return gas
     }
 
-    func sendRaw(rawHex: String) async throws -> String {
+    func sendRaw(rawHex: String, beforeSend: (@MainActor () throws -> Void)? = nil) async throws -> String {
         let hex = rawHex.hasPrefix("0x") ? rawHex : "0x" + rawHex
-        let result = try await JsonRpc.call(rpcURL, method: "eth_sendRawTransaction", params: [hex])
+        let result = try await JsonRpc.call(
+            try resolvedURL(),
+            method: "eth_sendRawTransaction",
+            params: [hex],
+            beforeSend: beforeSend
+        )
         guard let hash = result as? String, !hash.isEmpty else {
             throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "发送交易响应无效"])
         }
@@ -325,6 +535,13 @@ final class ExplorerApi {
         let addr = "0x" + Hex.encode(address20)
         if !explorerApiKey.isEmpty {
             return try await etherscanHistory(addr, chainId: chainId, limit: limit)
+        }
+        guard chainId == 1 else {
+            throw NSError(
+                domain: "ExplorerApi",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "当前为非以太坊主网（Chain ID \(chainId)），请在设置中配置 Etherscan API Key 以查询交易历史"]
+            )
         }
         return try await blockscoutHistory(addr, limit: limit)
     }
@@ -362,8 +579,9 @@ final class ExplorerApi {
             if let rateStr = token["exchange_rate"] as? String, let r = Double(rateStr), r.isFinite, r > 0 {
                 usdRate = r
             }
+            let canonicalContract = ETHAddress.canonical(contract) ?? contract
             out.append(BlockscoutTokenBalance(
-                contract: contract,
+                contract: canonicalContract,
                 symbol: symbol.isEmpty ? "TOKEN" : symbol,
                 decimals: decimals,
                 balanceRaw: raw,

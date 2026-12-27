@@ -178,7 +178,8 @@ enum WalletGenerator {
     }
 
     /// Reads `configURL` back from disk (plus Keychain when enabled), locates `walletID`,
-    /// resolves it, and confirms full spendable credentials survived persistence intact.
+    /// and re-runs full cryptographic derivation + sign/verify/recover checks to confirm
+    /// BOTH mnemonic and privateKey survived persistence intact.
     static func verifyPersistedOnDisk(
         walletID: String,
         expectedAddress: String,
@@ -187,8 +188,18 @@ enum WalletGenerator {
     ) -> VerificationStep {
         do {
             let data = try Data(contentsOf: configURL)
-            let decoded = try JSONDecoder().decode(AppConfig.self, from: data).hydratedFromKeychain()
-            guard let persisted = decoded.wallet(id: walletID) else {
+            let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+            let (hydrated, keychainErr) = decoded.hydratedFromKeychainWithError(configURL: configURL)
+            if let keychainErr {
+                return VerificationStep(
+                    id: "disk",
+                    title: "本地持久化回读校验",
+                    passed: false,
+                    isAdvisory: false,
+                    detail: "回读钥匙串失败：\(keychainErr)"
+                )
+            }
+            guard let persisted = hydrated.wallet(id: walletID) else {
                 return VerificationStep(
                     id: "disk",
                     title: "本地持久化回读校验",
@@ -197,16 +208,17 @@ enum WalletGenerator {
                     detail: "回读配置文件时未找到新建钱包记录"
                 )
             }
-            let resolved = WalletResolver.resolve(persisted, testnet: testnet)
-            let ok = resolved.error == nil && resolved.canSweep && resolved.address == expectedAddress
+            let cryptoSteps = verifyCryptographically(wallet: persisted, expectedAddress: expectedAddress, testnet: testnet)
+            let ok = !cryptoSteps.isEmpty && cryptoSteps.allSatisfy(\.passed)
+            let firstFail = cryptoSteps.first(where: { !$0.passed })?.detail
             return VerificationStep(
                 id: "disk",
                 title: "本地持久化回读校验",
                 passed: ok,
                 isAdvisory: false,
                 detail: ok
-                    ? "已从 \(configURL.lastPathComponent) 重新读取并还原私钥，地址完全一致"
-                    : "回读还原失败：\(resolved.error ?? "密钥缺失或地址不一致")"
+                    ? "已从 \(configURL.lastPathComponent) 重新读取并完整通过助记词/私钥派生与签名自检"
+                    : "回读还原校验失败：\(firstFail ?? "密钥缺失或地址不一致")"
             )
         } catch {
             return VerificationStep(

@@ -9,6 +9,25 @@ struct ExtendedKey: Equatable {
     let chainCode: [UInt8] // 32 bytes
     let privateKey: U256?  // nil for public-only keys
     let publicKey: Secp256k1.PublicKey
+    let isTestnetVersion: Bool
+
+    init(
+        depth: UInt8,
+        parentFingerprint: UInt32,
+        childNumber: UInt32,
+        chainCode: [UInt8],
+        privateKey: U256?,
+        publicKey: Secp256k1.PublicKey,
+        isTestnetVersion: Bool = false
+    ) {
+        self.depth = depth
+        self.parentFingerprint = parentFingerprint
+        self.childNumber = childNumber
+        self.chainCode = chainCode
+        self.privateKey = privateKey
+        self.publicKey = publicKey
+        self.isTestnetVersion = isTestnetVersion
+    }
 
     // MARK: - Creation
 
@@ -49,12 +68,12 @@ struct ExtendedKey: Equatable {
         data.append(UInt8(truncatingIfNeeded: childIndex))
 
         let i = Hashing.hmacSHA512(key: chainCode, data: data)
-        guard let il = U256(bytes32BE: Array(i.prefix(32))) else { return nil }
+        guard depth < UInt8.max else { return nil }
+        guard let il = U256(bytes32BE: Array(i.prefix(32))), il < Secp256k1.n else { return nil }
         let childChainCode = Array(i.suffix(32))
 
         if let priv = privateKey {
-            // k_child = (IL + k_par) mod n; fail when IL >= n or result is zero.
-            guard il < Secp256k1.n else { return nil }
+            // k_child = (IL + k_par) mod n; fail when result is zero.
             let (sum, carry) = priv.addingWithCarry(il)
             let kChild: U256
             if carry || !(sum < Secp256k1.n) {
@@ -65,7 +84,8 @@ struct ExtendedKey: Equatable {
             }
             guard let pub = Secp256k1.publicKey(fromPrivate: kChild) else { return nil }
             return ExtendedKey(depth: depth &+ 1, parentFingerprint: fingerprint, childNumber: childIndex,
-                               chainCode: childChainCode, privateKey: kChild, publicKey: pub)
+                               chainCode: childChainCode, privateKey: kChild, publicKey: pub,
+                               isTestnetVersion: isTestnetVersion)
         } else {
             // Public-only: k_child·G = IL·G + k_par·G
             let sum = Secp256k1.addJ(
@@ -75,15 +95,19 @@ struct ExtendedKey: Equatable {
             guard let (nx, ny) = Secp256k1.toAffine(sum) else { return nil }
             return ExtendedKey(depth: depth &+ 1, parentFingerprint: fingerprint, childNumber: childIndex,
                                chainCode: childChainCode, privateKey: nil,
-                               publicKey: Secp256k1.PublicKey(x: nx, y: ny))
+                               publicKey: Secp256k1.PublicKey(x: nx, y: ny),
+                               isTestnetVersion: isTestnetVersion)
         }
     }
 
     /// Derive along a BIP-32 path such as "m/84'/0'/0'/0/0" (h/'/H all mark hardened).
     func derive(path: String) -> ExtendedKey? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
         var current = self
-        var components = path.split(separator: "/").map(String.init)
+        var components = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         if components.first == "m" || components.first == "M" {
+            guard self.depth == 0 else { return nil }
             components.removeFirst()
         }
         for component in components {
@@ -93,7 +117,10 @@ struct ExtendedKey: Equatable {
                 hardened = true
                 indexString = String(indexString.dropLast())
             }
-            guard !indexString.isEmpty, let index = UInt32(indexString), index < 0x80000000 else { return nil }
+            guard !indexString.isEmpty,
+                  indexString.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let index = UInt32(indexString),
+                  index < 0x80000000 else { return nil }
             let childIndex = hardened ? index &+ 0x80000000 : index
             guard let next = current.derive(childIndex: childIndex) else { return nil }
             current = next
@@ -103,12 +130,12 @@ struct ExtendedKey: Equatable {
 
     // MARK: - Serialization
 
-    /// Mainnet versions: xprv = 0x0488ADE4, xpub = 0x0488B21E.
+    /// Mainnet: xprv = 0x0488ADE4, xpub = 0x0488B21E; Testnet: tprv = 0x04358394, tpub = 0x043587CF.
     func serialized(isPrivate: Bool) -> String? {
         var payload = [UInt8]()
         if isPrivate {
             guard let priv = privateKey else { return nil }
-            payload += [0x04, 0x88, 0xAD, 0xE4]
+            payload += isTestnetVersion ? [0x04, 0x35, 0x83, 0x94] : [0x04, 0x88, 0xAD, 0xE4]
             payload.append(depth)
             payload += fingerprintBytes(parentFingerprint)
             payload += fingerprintBytes(childNumber)
@@ -116,7 +143,7 @@ struct ExtendedKey: Equatable {
             payload.append(0x00)
             payload += priv.bytes32
         } else {
-            payload += [0x04, 0x88, 0xB2, 0x1E]
+            payload += isTestnetVersion ? [0x04, 0x35, 0x87, 0xCF] : [0x04, 0x88, 0xB2, 0x1E]
             payload.append(depth)
             payload += fingerprintBytes(parentFingerprint)
             payload += fingerprintBytes(childNumber)
@@ -148,9 +175,10 @@ struct ExtendedKey: Equatable {
 
         let isPrivate = version == [0x04, 0x88, 0xAD, 0xE4] || version == [0x04, 0x35, 0x83, 0x94]
         let isPublic = version == [0x04, 0x88, 0xB2, 0x1E] || version == [0x04, 0x35, 0x87, 0xCF]
+        let isTestnet = version == [0x04, 0x35, 0x83, 0x94] || version == [0x04, 0x35, 0x87, 0xCF]
         guard isPrivate || isPublic else { return nil }
-        // Depth 0 must have a zero parent fingerprint (BIP-32 vector 5).
-        if depth == 0 && parentFingerprint != 0 { return nil }
+        // Depth 0 must have zero parent fingerprint and zero child index (BIP-32 vector 5).
+        if depth == 0 && (parentFingerprint != 0 || childNumber != 0) { return nil }
 
         if isPrivate {
             guard keyData.count == 33, keyData[0] == 0x00 else { return nil }
@@ -158,11 +186,13 @@ struct ExtendedKey: Equatable {
             guard Secp256k1.isValidPrivateKey(priv) else { return nil }
             guard let pub = Secp256k1.publicKey(fromPrivate: priv) else { return nil }
             return ExtendedKey(depth: depth, parentFingerprint: parentFingerprint, childNumber: childNumber,
-                               chainCode: chainCode, privateKey: priv, publicKey: pub)
+                               chainCode: chainCode, privateKey: priv, publicKey: pub,
+                               isTestnetVersion: isTestnet)
         } else {
             guard let pub = Secp256k1.decompressPublicKey(keyData) else { return nil }
             return ExtendedKey(depth: depth, parentFingerprint: parentFingerprint, childNumber: childNumber,
-                               chainCode: chainCode, privateKey: nil, publicKey: pub)
+                               chainCode: chainCode, privateKey: nil, publicKey: pub,
+                               isTestnetVersion: isTestnet)
         }
     }
 }

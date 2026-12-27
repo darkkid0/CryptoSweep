@@ -137,7 +137,7 @@ struct EventsView: View {
                 Spacer()
                 Button("关闭") { dismiss() }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .frame(width: 560)

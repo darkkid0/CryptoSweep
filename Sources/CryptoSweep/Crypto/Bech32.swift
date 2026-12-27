@@ -1,10 +1,22 @@
 import Foundation
 
-/// Bech32 (BIP-173) encoding plus segwit address helpers (BIP-141/173).
+/// Bech32 (BIP-173) and Bech32m (BIP-350) encoding plus segwit/taproot address helpers.
 enum Bech32 {
     static let charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 
-    // MARK: - Core bech32
+    enum Encoding: Equatable {
+        case bech32   // BIP-173 (witness v0)
+        case bech32m  // BIP-350 (witness v1..16, e.g. Taproot)
+
+        var constant: Int {
+            switch self {
+            case .bech32: return 1
+            case .bech32m: return 0x2bc830a3
+            }
+        }
+    }
+
+    // MARK: - Core bech32 / bech32m
 
     private static func polymod(_ values: [Int]) -> Int {
         let generator = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
@@ -27,37 +39,62 @@ enum Bech32 {
         return out
     }
 
-    static func encode(hrp: String, data: [Int]) -> String? {
+    static func encode(hrp: String, data: [Int], encoding: Encoding = .bech32) -> String? {
+        guard !hrp.isEmpty, hrp.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { return nil }
         guard data.allSatisfy({ $0 >= 0 && $0 < 32 }) else { return nil }
-        let values = hrpExpand(Array(hrp.utf8)) + data
-        let mod = polymod(values + [0, 0, 0, 0, 0, 0]) ^ 1
+        let lowerHRP = hrp.lowercased()
+        let values = hrpExpand(Array(lowerHRP.utf8)) + data
+        let mod = polymod(values + [0, 0, 0, 0, 0, 0]) ^ encoding.constant
         var checksum = [Int](repeating: 0, count: 6)
         for i in 0..<6 {
             checksum[i] = (mod >> UInt(5 * (5 - i))) & 31
         }
-        var result = hrp + "1"
+        var result = lowerHRP + "1"
         for d in data + checksum {
             result.append(charset[charset.index(charset.startIndex, offsetBy: d)])
         }
         return result
     }
 
-    /// Decodes a lowercase bech32 string. Uppercase/mixed case is rejected
-    /// (segwit addresses are lowercase per BIP-173).
-    static func decode(_ string: String) -> (hrp: String, data: [Int])? {
-        guard let oneIndex = string.lastIndex(of: "1") else { return nil }
-        let hrp = String(string[string.startIndex..<oneIndex])
-        let dataPart = String(string[string.index(after: oneIndex)...])
+    /// Decodes a bech32 or bech32m string. Accepts all-lowercase or all-uppercase per BIP-173/350;
+    /// mixed case is rejected.
+    static func decodeWithEncoding(_ string: String) -> (hrp: String, data: [Int], encoding: Encoding)? {
+        guard !string.isEmpty, string.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { return nil }
+        var hasLower = false
+        var hasUpper = false
+        for byte in string.utf8 {
+            if byte >= 97 && byte <= 122 { hasLower = true }
+            else if byte >= 65 && byte <= 90 { hasUpper = true }
+        }
+        guard !(hasLower && hasUpper) else { return nil }
+        let normalized = string.lowercased()
+        guard let oneIndex = normalized.lastIndex(of: "1") else { return nil }
+        let hrp = String(normalized[normalized.startIndex..<oneIndex])
+        let dataPart = String(normalized[normalized.index(after: oneIndex)...])
         guard !hrp.isEmpty else { return nil }
-        guard hrp.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { return nil }
         guard dataPart.count >= 6 else { return nil }
         var data = [Int]()
+        data.reserveCapacity(dataPart.count)
         for c in dataPart {
             guard let idx = charset.firstIndex(of: c) else { return nil }
             data.append(charset.distance(from: charset.startIndex, to: idx))
         }
-        guard polymod(hrpExpand(Array(hrp.utf8)) + data) == 1 else { return nil }
-        return (hrp, Array(data.dropLast(6)))
+        let chk = polymod(hrpExpand(Array(hrp.utf8)) + data)
+        let encoding: Encoding
+        if chk == Encoding.bech32.constant {
+            encoding = .bech32
+        } else if chk == Encoding.bech32m.constant {
+            encoding = .bech32m
+        } else {
+            return nil
+        }
+        return (hrp, Array(data.dropLast(6)), encoding)
+    }
+
+    /// Decodes a bech32 (BIP-173) string (all-lowercase or all-uppercase; mixed case rejected).
+    static func decode(_ string: String) -> (hrp: String, data: [Int])? {
+        guard let decoded = decodeWithEncoding(string), decoded.encoding == .bech32 else { return nil }
+        return (decoded.hrp, decoded.data)
     }
 
     // MARK: - Bit conversion
@@ -84,9 +121,9 @@ enum Bech32 {
         return out
     }
 
-    // MARK: - Segwit addresses
+    // MARK: - Segwit / Taproot addresses
 
-    struct SegwitAddress {
+    struct SegwitAddress: Equatable {
         let hrp: String
         let witnessVersion: Int
         let program: [UInt8]
@@ -102,15 +139,20 @@ enum Bech32 {
         guard let converted = convertBits(program, fromBits: 8, toBits: 5, pad: true) else { return nil }
         var data = [witnessVersion]
         data += converted
-        return encode(hrp: hrp, data: data)
+        return encode(hrp: hrp, data: data, encoding: witnessVersion == 0 ? .bech32 : .bech32m)
     }
 
     static func decodeSegwitAddress(_ address: String) -> SegwitAddress? {
         guard address.count <= 90 else { return nil }
-        guard let (hrp, data) = decode(address) else { return nil }
+        guard let (hrp, data, encoding) = decodeWithEncoding(address) else { return nil }
         guard !data.isEmpty else { return nil }
         let witnessVersion = data[0]
         guard witnessVersion >= 0 && witnessVersion <= 16 else { return nil }
+        if witnessVersion == 0 {
+            guard encoding == .bech32 else { return nil }
+        } else {
+            guard encoding == .bech32m else { return nil }
+        }
         guard let programGroups = convertBits(Array(data.dropFirst().map { UInt8($0) }), fromBits: 5, toBits: 8, pad: false) else { return nil }
         let program = programGroups.map { UInt8($0) }
         if witnessVersion == 0 {

@@ -25,9 +25,13 @@ enum AutoTransferExecutionMode: String, Codable, CaseIterable {
 enum SecureFile {
     /// Writes `data` to `url` via a sibling temp file created with mode `0600`,
     /// `fchmod(0600)` (ignoring umask), `fsync`, and atomic `rename`.
+    /// Ensures parent config directory exists with mode `0700` when writing inside `.config/cryptosweep`.
     static func writeAtomic(_ data: Data, to url: URL) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if dir.standardizedFileURL.path == AppConfig.defaultConfigDirectory.standardizedFileURL.path {
+            chmod(dir.path, 0o700)
+        }
         let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else {
@@ -95,13 +99,15 @@ struct TokenConfig: Codable, Equatable {
     static let usdc = TokenConfig(symbol: "USDC", contract: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", decimals: 6, priceId: "usd-coin")
     /// USDT on TRON (TRC-20). Contract stored as base58 "TR…" (hex "41…" also accepted).
     static let tronUsdt = TokenConfig(symbol: "USDT", contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", decimals: 6, priceId: "tether")
+    /// USDC on TRON (TRC-20).
+    static let tronUsdc = TokenConfig(symbol: "USDC", contract: "TEkxiTehnzSmSe2XqrBj4w32RUN966rdz8", decimals: 6, priceId: "usd-coin")
 
     private enum CodingKeys: String, CodingKey { case symbol, contract, decimals, priceId }
 
     init(symbol: String = "USDT", contract: String = "", decimals: Int = 6, priceId: String = "") {
         self.symbol = symbol
         self.contract = contract
-       self.decimals = decimals
+        self.decimals = decimals
         self.priceId = priceId
     }
 
@@ -136,6 +142,7 @@ struct WalletConfig: Codable, Equatable, Identifiable {
     var privateKey: String = ""
     var derivationPath: String = ""
     var addressOverride: String = "" // query-only wallet (no secret needed)
+    var cachedAddress: String = ""   // last known canonical address (used for safe detach even if secrets cannot resolve)
 
     // BTC-specific.
     var btcAddressType: String = "" // "" auto | p2pkh | p2shP2wpkh | p2wpkh
@@ -169,7 +176,7 @@ struct WalletConfig: Codable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, chain, mnemonic, mnemonicPassphrase, xprv, privateKey
-        case derivationPath, addressOverride, btcAddressType, token
+        case derivationPath, addressOverride, cachedAddress, btcAddressType, token
         case threshold, targetAddress, sweepEnabled, sweepMode
         case includeExtraTokensOnAutoTransfer, nativeGasReserve, isVault, verifiedLocally, autoTransferPausedReason
         case priceId, enabled
@@ -189,6 +196,7 @@ struct WalletConfig: Codable, Equatable, Identifiable {
         privateKey = try c.orDefault(String.self, .privateKey, "")
         derivationPath = try c.orDefault(String.self, .derivationPath, "")
         addressOverride = try c.orDefault(String.self, .addressOverride, "")
+        cachedAddress = try c.orDefault(String.self, .cachedAddress, "")
         btcAddressType = try c.orDefault(String.self, .btcAddressType, "")
         token = try c.decodeIfPresent(TokenConfig.self, forKey: .token)
         threshold = try c.orDefault(Double.self, .threshold, 0)
@@ -218,6 +226,9 @@ struct WalletConfig: Codable, Equatable, Identifiable {
         try c.encode(privateKey, forKey: .privateKey)
         try c.encode(derivationPath, forKey: .derivationPath)
         try c.encode(addressOverride, forKey: .addressOverride)
+        if !cachedAddress.isEmpty {
+            try c.encode(cachedAddress, forKey: .cachedAddress)
+        }
         try c.encode(btcAddressType, forKey: .btcAddressType)
         try c.encodeIfPresent(token, forKey: .token)
         try c.encode(threshold, forKey: .threshold)
@@ -315,6 +326,26 @@ struct AddressBookEntry: Codable, Equatable, Identifiable {
     var chain: Chain = .tron // base chain: .btc, .eth, .tron
     var address: String = ""
     var note: String = ""
+
+    private enum CodingKeys: String, CodingKey { case id, label, chain, address, note }
+
+    init(id: String = UUID().uuidString, label: String = "", chain: Chain = .tron, address: String = "", note: String = "") {
+        self.id = id
+        self.label = label
+        self.chain = WalletGenerator.baseChain(for: chain)
+        self.address = address
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.orDefault(String.self, .id, UUID().uuidString)
+        label = try c.orDefault(String.self, .label, "")
+        let rawChain = try c.orDefault(Chain.self, .chain, .tron)
+        chain = WalletGenerator.baseChain(for: rawChain)
+        address = try c.orDefault(String.self, .address, "")
+        note = try c.orDefault(String.self, .note, "")
+    }
 }
 
 // MARK: - Settings
@@ -420,12 +451,34 @@ struct AppConfig: Codable, Equatable {
         providers = try c.orDefault(ProviderConfig.self, .providers, ProviderConfig())
         wallets = try c.orDefault([WalletConfig].self, .wallets, [])
         addressBook = try c.orDefault([AddressBookEntry].self, .addressBook, [])
+        var seenWalletIDs: Set<String> = []
+        for wallet in wallets {
+            let trimmedID = wallet.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .wallets,
+                    in: c,
+                    debugDescription: "配置文件包含空的钱包 ID"
+                )
+            }
+            guard seenWalletIDs.insert(trimmedID).inserted else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .wallets,
+                    in: c,
+                    debugDescription: "配置文件包含重复的钱包 ID: \(trimmedID)"
+                )
+            }
+        }
     }
 
     // MARK: Paths
 
+    static var standardHomeConfigURL: URL {
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent(".config/cryptosweep/config.json")
+    }
+
     static var defaultConfigDirectory: URL {
-        let fm = FileManager.default
         let base: URL
         if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !xdg.isEmpty, xdg.hasPrefix("/") {
@@ -433,12 +486,7 @@ struct AppConfig: Codable, Equatable {
         } else {
             base = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(".config", isDirectory: true)
         }
-        let dir = base.appendingPathComponent("cryptosweep", isDirectory: true)
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
-        chmod(dir.path, 0o700)
-        return dir
+        return base.appendingPathComponent("cryptosweep", isDirectory: true)
     }
 
     static var legacyAppSupportDirectory: URL {
@@ -452,6 +500,13 @@ struct AppConfig: Codable, Equatable {
             return true
         }
         return false
+    }
+
+    /// True ONLY when neither `CRYPTOSWEEP_CONFIG` nor a custom `XDG_CONFIG_HOME` overrides
+    /// the standard `~/.config/cryptosweep/config.json` path.
+    static var isStandardConfigLocation: Bool {
+        guard !hasConfigOverride else { return false }
+        return configURL.standardizedFileURL.path == standardHomeConfigURL.standardizedFileURL.path
     }
 
     static var configURL: URL {
@@ -481,8 +536,11 @@ struct AppConfig: Codable, Equatable {
 
     /// Content hash of the last save (used by the file watcher to ignore self-writes).
     static var lastSavedHash: String?
-    /// Non-nil when an existing config file failed to load/parse; original file is preserved.
+    /// Non-nil when an existing config file failed to load/parse or Keychain hydration failed; original file/secrets are preserved.
     static var lastLoadError: String?
+    /// Non-nil when macOS Keychain failed to hydrate secrets (distinct from item-not-found).
+    /// While set, `save()` hard-blocks writes so missing hydrated fields can never wipe Keychain entries.
+    static var lastKeychainError: String?
 
     private static let backupStampFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -505,10 +563,10 @@ struct AppConfig: Codable, Equatable {
         }
     }
 
-    /// Migrates legacy config/log from `~/Library/Application Support/CryptoSweep/` when the new
-    /// XDG path does not exist yet (copies safely with 0600 permissions without deleting the source).
+    /// Migrates legacy config/log from `~/Library/Application Support/CryptoSweep/` ONLY for the
+    /// standard `~/.config/cryptosweep/` location (never into isolated `CRYPTOSWEEP_CONFIG` or custom `XDG_CONFIG_HOME`).
     private static func migrateLegacyFilesIfNeeded(to targetConfigURL: URL) {
-        guard !hasConfigOverride else { return }
+        guard isStandardConfigLocation else { return }
         let fm = FileManager.default
         let legacyConfig = legacyAppSupportDirectory.appendingPathComponent("config.json")
         if fm.fileExists(atPath: legacyConfig.path), !fm.fileExists(atPath: targetConfigURL.path),
@@ -523,59 +581,203 @@ struct AppConfig: Codable, Equatable {
         }
     }
 
-    static func loadOrCreate() -> AppConfig {
-        let url = configURL
-        if !FileManager.default.fileExists(atPath: url.path) {
-            migrateLegacyFilesIfNeeded(to: url)
+    /// Restores raw pre-write `config.json` bytes on rollback without re-querying Keychain
+    /// (so rollback still succeeds even if macOS Keychain locked mid-operation).
+    @discardableResult
+    static func restoreRawConfigFile(_ previousData: Data?, at url: URL = configURL) -> Bool {
+        if let previousData {
+            do {
+                try SecureFile.writeAtomic(previousData, to: url)
+                lastSavedHash = hashOf(previousData)
+                return true
+            } catch {
+                return false
+            }
+        } else {
+            do {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+                lastSavedHash = nil
+                return true
+            } catch {
+                return false
+            }
         }
-        if !FileManager.default.fileExists(atPath: url.path) {
+    }
+
+    static func loadOrCreate(createIfMissing: Bool = true, hydrateKeychain: Bool = true) -> AppConfig {
+        let url = configURL
+        let fm = FileManager.default
+        var readURL = url
+        if !fm.fileExists(atPath: url.path) {
+            if createIfMissing {
+                migrateLegacyFilesIfNeeded(to: url)
+            } else if isStandardConfigLocation {
+                // Read-only mode at standard location: read legacy config if present WITHOUT copying files.
+                let legacyConfig = legacyAppSupportDirectory.appendingPathComponent("config.json")
+                if fm.fileExists(atPath: legacyConfig.path) {
+                    readURL = legacyConfig
+                }
+            }
+        }
+        if !fm.fileExists(atPath: readURL.path) {
             lastLoadError = nil
+            lastKeychainError = nil
             let config = AppConfig()
-            try? config.save()
+            if createIfMissing {
+                _ = try? config.save()
+            }
             return config
         }
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: readURL)
             let config = try decoder.decode(AppConfig.self, from: data)
             lastLoadError = nil
+            lastKeychainError = nil
             lastSavedHash = hashOf(data)
-            return config.hydratedFromKeychain().sanitized()
+            guard hydrateKeychain else {
+                return config.sanitized()
+            }
+            let (hydrated, keychainErr) = config.hydratedFromKeychainWithError(configURL: readURL)
+            if let keychainErr {
+                lastKeychainError = keychainErr
+                lastLoadError = keychainErr
+                FileHandle.standardError.write(Data(("[CryptoSweep] \(keychainErr)\n").utf8))
+            }
+            return hydrated.sanitized()
         } catch {
-            let backup = backupCorruptFile(at: url)
+            // Only create a .corrupt-*.bak backup in writable/GUI startup mode; read-only CLI commands
+            // never overwrite config.json and should not leave extra secret backups on disk.
+            let backup = createIfMissing ? backupCorruptFile(at: readURL) : nil
             let backupNote = backup.map { "，已备份至 \($0.lastPathComponent)" } ?? ""
             let msg = "配置文件解析失败，已保留原文件未覆盖\(backupNote): \(error.localizedDescription)"
             lastLoadError = msg
+            lastKeychainError = nil
             FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
             return AppConfig()
         }
     }
 
-    func hydratedFromKeychain() -> AppConfig {
-        guard settings.useKeychainForSecrets else { return self }
+    func hydratedFromKeychainWithError(configURL: URL = AppConfig.configURL) -> (config: AppConfig, error: String?) {
+        guard settings.useKeychainForSecrets else { return (self, nil) }
         var copy = self
-        copy.wallets = copy.wallets.map { KeychainHelper.hydrate($0) }
-        return copy
+        var failures: [String] = []
+        for i in copy.wallets.indices {
+            let outcome = KeychainHelper.hydrateResult(copy.wallets[i], configURL: configURL)
+            copy.wallets[i] = outcome.wallet
+            if outcome.hadError {
+                let label = copy.wallets[i].name.isEmpty ? copy.wallets[i].id : copy.wallets[i].name
+                let codes = outcome.failedFields.map { "\($0.field):\($0.status)" }.joined(separator: ",")
+                failures.append("\(label)(\(codes))")
+            }
+        }
+        if !failures.isEmpty {
+            let err = "读取 macOS 钥匙串失败（\(failures.joined(separator: "、"))），已锁定保存操作以防清空私钥/助记词。请解锁钥匙串并授权后在设置中点击「从磁盘重载」。"
+            return (copy, err)
+        }
+        return (copy, nil)
     }
 
-    func save() throws {
-        var toWrite = self
-        if settings.useKeychainForSecrets {
-            for wallet in wallets {
-                guard KeychainHelper.saveWalletSecrets(wallet) else {
+    func hydratedFromKeychain(configURL: URL = AppConfig.configURL) -> AppConfig {
+        hydratedFromKeychainWithError(configURL: configURL).config
+    }
+
+    /// Reads `url` back from disk (WITHOUT Keychain hydration) and verifies every wallet's secret
+    /// fields persisted cleanly in plaintext before deleting any Keychain copies.
+    static func verifyPlaintextReadback(expectedWallets: [WalletConfig], at url: URL = configURL) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? decoder.decode(AppConfig.self, from: data),
+              !decoded.settings.useKeychainForSecrets else {
+            return false
+        }
+        let diskByID = Dictionary(decoded.wallets.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        for expected in expectedWallets {
+            guard let onDisk = diskByID[expected.id] else { return false }
+            if onDisk.mnemonic != expected.mnemonic ||
+               onDisk.mnemonicPassphrase != expected.mnemonicPassphrase ||
+               onDisk.xprv != expected.xprv ||
+               onDisk.privateKey != expected.privateKey {
+                return false
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    func save() throws -> AppConfig {
+        if let keychainErr = AppConfig.lastKeychainError {
+            throw NSError(
+                domain: "AppConfig",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: keychainErr]
+            )
+        }
+        let url = AppConfig.configURL
+        var toWrite = self.sanitized()
+        // Persist canonical cachedAddress for every resolvable wallet so detach-on-delete
+        // still works even if a vault's secrets cannot later be hydrated.
+        for i in toWrite.wallets.indices {
+            let resolved = WalletResolver.resolve(toWrite.wallets[i], testnet: toWrite.settings.testnet)
+            if resolved.error == nil, !resolved.address.isEmpty {
+                toWrite.wallets[i].cachedAddress = resolved.address
+            }
+        }
+        let hydratedWithCached = toWrite
+        var keychainSnapshot: [KeychainHelper.SnapshotEntry]?
+        if toWrite.settings.useKeychainForSecrets {
+            switch KeychainHelper.snapshotSecrets(for: toWrite.wallets, configURL: url) {
+            case .success(let snap):
+                keychainSnapshot = snap
+            case .failure(let err):
+                throw err
+            }
+            // Defense-in-depth: refuse to wipe existing Keychain secrets for a wallet whose
+            // in-memory secrets AND addressOverride are all empty (indicates an unhydrated wallet).
+            if let snap = keychainSnapshot {
+                let walletsWithStoredSecrets = Set(snap.compactMap { entry -> String? in
+                    if case .found = entry.previous { return entry.walletID }
+                    return nil
+                })
+                for wallet in toWrite.wallets {
+                    if wallet.isQueryOnly
+                        && wallet.addressOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && walletsWithStoredSecrets.contains(wallet.id) {
+                        let label = wallet.name.isEmpty ? wallet.id : wallet.name
+                        throw NSError(
+                            domain: "AppConfig",
+                            code: -3,
+                            userInfo: [NSLocalizedDescriptionKey: "检测到钱包「\(label)」在钥匙串中已有私钥但当前内存密钥为空，已拦截写入以防误删钥匙串密钥"]
+                        )
+                    }
+                }
+            }
+            for wallet in toWrite.wallets {
+                guard KeychainHelper.saveWalletSecrets(wallet, configURL: url) else {
+                    if let snap = keychainSnapshot {
+                        KeychainHelper.restoreSnapshot(snap, configURL: url)
+                    }
                     throw NSError(
                         domain: "AppConfig",
                         code: -1,
-                        userInfo: [NSLocalizedDescriptionKey: "写入 macOS 钥匙串失败，已中止保存以避免丢失钱包私钥/助记词"]
+                        userInfo: [NSLocalizedDescriptionKey: "写入 macOS 钥匙串失败，已回滚钥匙串并中止保存以避免丢失钱包私钥/助记词"]
                     )
                 }
             }
-            toWrite.wallets = wallets.map { KeychainHelper.stripped($0) }
+            toWrite.wallets = toWrite.wallets.map { KeychainHelper.stripped($0) }
         }
-        let data = try AppConfig.encoder.encode(toWrite)
-        let url = AppConfig.configURL
-        try SecureFile.writeAtomic(data, to: url)
-        AppConfig.lastSavedHash = Self.hashOf(data)
-        AppConfig.lastLoadError = nil
+        do {
+            let data = try AppConfig.encoder.encode(toWrite)
+            try SecureFile.writeAtomic(data, to: url)
+            AppConfig.lastSavedHash = Self.hashOf(data)
+            AppConfig.lastLoadError = nil
+            return hydratedWithCached
+        } catch {
+            if let snap = keychainSnapshot {
+                KeychainHelper.restoreSnapshot(snap, configURL: url)
+            }
+            throw error
+        }
     }
 
     static func hashOf(_ data: Data) -> String {
@@ -591,6 +793,12 @@ struct AppConfig: Codable, Equatable {
         copy.settings.feeSafetyFactor = min(max(copy.settings.feeSafetyFactor, 1.0), 3.0)
         copy.settings.feeRateSatPerVByte = min(max(copy.settings.feeRateSatPerVByte, 1), 1000)
         copy.settings.tronFeeLimitSun = max(0, copy.settings.tronFeeLimitSun)
+        if let totalTrigger = copy.settings.totalValueTriggerCNY, (!totalTrigger.isFinite || totalTrigger <= 0) {
+            copy.settings.totalValueTriggerCNY = nil
+        }
+        if let cid = copy.providers.ethChainId, cid <= 0 {
+            copy.providers.ethChainId = nil
+        }
         copy.providers.priceCacheSeconds = min(max(copy.providers.priceCacheSeconds, ProviderConfig.minPriceCacheSeconds), ProviderConfig.maxPriceCacheSeconds)
         for i in copy.wallets.indices {
             if !copy.wallets[i].nativeGasReserve.isFinite || copy.wallets[i].nativeGasReserve < 0 {
@@ -599,9 +807,16 @@ struct AppConfig: Codable, Equatable {
             if !copy.wallets[i].threshold.isFinite || copy.wallets[i].threshold < 0 {
                 copy.wallets[i].threshold = 0
             }
+            if var token = copy.wallets[i].token {
+                token.decimals = min(max(token.decimals, 0), 18)
+                copy.wallets[i].token = token
+            }
             if copy.wallets[i].isVault {
                 copy.wallets[i].sweepEnabled = false
             }
+        }
+        for i in copy.addressBook.indices {
+            copy.addressBook[i].chain = WalletGenerator.baseChain(for: copy.addressBook[i].chain)
         }
         return copy
     }
@@ -623,17 +838,43 @@ struct AppConfig: Codable, Equatable {
     }
 
     /// Finds all other wallets whose `targetAddress` points to the wallet with `id`.
+    /// Falls back to `cachedAddress` / `addressOverride` when secrets cannot be resolved (e.g. locked Keychain),
+    /// and checks BOTH mainnet & testnet BTC derivations so deleting a BTC vault while temporarily in
+    /// testnet mode still detaches mainnet dependents.
     func walletsTargeting(walletID: String, testnet: Bool) -> [WalletConfig] {
         guard let targetWallet = wallet(id: walletID) else { return [] }
-        let resolved = WalletResolver.resolve(targetWallet, testnet: testnet)
-        guard resolved.error == nil, !resolved.address.isEmpty else { return [] }
         let baseChain = WalletGenerator.baseChain(for: targetWallet.chain)
+        var candidateKeys: Set<String> = []
+
+        func record(_ raw: String) {
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return }
+            candidateKeys.insert(TokenCatalog.canonicalAddressKey(t, baseChain: baseChain))
+        }
+
+        if baseChain == .btc {
+            for net in [false, true] {
+                let res = WalletResolver.resolve(targetWallet, testnet: net)
+                if res.error == nil, !res.address.isEmpty { record(res.address) }
+            }
+        } else {
+            let res = WalletResolver.resolve(targetWallet, testnet: testnet)
+            if res.error == nil, !res.address.isEmpty { record(res.address) }
+        }
+        // Only fall back to cachedAddress / addressOverride when live resolution failed,
+        // so rotating a wallet's key to a new address never falsely matches its old cachedAddress.
+        if candidateKeys.isEmpty {
+            record(targetWallet.cachedAddress)
+            record(targetWallet.addressOverride)
+        }
+
+        guard !candidateKeys.isEmpty else { return [] }
         return wallets.filter { w in
             guard w.id != walletID, WalletGenerator.baseChain(for: w.chain) == baseChain else { return false }
             let t = w.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty else { return false }
-            let check = MonitorEngine.validateRecipient(t, baseChain: baseChain, sourceAddress: resolved.address, testnet: testnet)
-            return check.isValid && check.isSelfTransfer
+            let targetKey = TokenCatalog.canonicalAddressKey(t, baseChain: baseChain)
+            return candidateKeys.contains(targetKey)
         }
     }
 
@@ -667,10 +908,12 @@ struct AppConfig: Codable, Equatable {
     }
 
     mutating func upsertContact(_ entry: AddressBookEntry) {
-        if let idx = addressBook.firstIndex(where: { $0.id == entry.id }) {
-            addressBook[idx] = entry
+        var normalized = entry
+        normalized.chain = WalletGenerator.baseChain(for: entry.chain)
+        if let idx = addressBook.firstIndex(where: { $0.id == normalized.id }) {
+            addressBook[idx] = normalized
         } else {
-            addressBook.append(entry)
+            addressBook.append(normalized)
         }
     }
 

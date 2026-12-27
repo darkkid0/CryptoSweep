@@ -33,6 +33,12 @@ enum TRONAddress {
         return nil
     }
 
+    /// Canonical Base58Check "T..." string for any valid TRON address input ("T..." or "41...").
+    static func canonical(_ text: String) -> String? {
+        guard let raw21 = parse(text) else { return nil }
+        return toBase58Check(raw21)
+    }
+
     /// Hex form used inside transaction JSON payloads ("41" + 40 hex chars).
     static func hexForm(_ raw21: [UInt8]) -> String {
         Hex.encode(raw21)
@@ -74,6 +80,7 @@ enum TronTx {
 
     /// ERC/TRC-20 `transfer(address,uint256)` call data.
     static func trc20TransferData(toTvm20: [UInt8], amount: U256) -> [UInt8] {
+        precondition(toTvm20.count == 20, "TRC20 recipient must be 20-byte TVM address")
         var data = Hex.decode("a9059cbb")!
         data += [UInt8](repeating: 0, count: 12) + toTvm20
         data += amount.bytes32
@@ -86,6 +93,7 @@ enum TronTx {
 
     /// `balanceOf(address)` call data.
     static func balanceOfData(ownerTvm20: [UInt8]) -> [UInt8] {
+        precondition(ownerTvm20.count == 20, "TRC20 owner must be 20-byte TVM address")
         var data = Hex.decode("70a08231")!
         data += [UInt8](repeating: 0, count: 12) + ownerTvm20
         return data
@@ -103,6 +111,7 @@ enum TronTx {
 
         switch contract {
         case .trxTransfer(let owner, let to, let amountSun):
+            precondition(owner.count == 21 && to.count == 21, "TRON addresses must be 21 bytes")
             typeUrl = "type.googleapis.com/protocol.TransferContract"
             typeEnum = 1 // ContractType.TransferContract
             inner = []
@@ -110,6 +119,7 @@ enum TronTx {
             inner += Protobuf.fieldBytes(2, to)
             inner += Protobuf.fieldUInt64(3, amountSun)
         case .trc20Transfer(let owner, let contractAddress, let data):
+            precondition(owner.count == 21 && contractAddress.count == 21, "TRON addresses must be 21 bytes")
             typeUrl = "type.googleapis.com/protocol.TriggerSmartContract"
             typeEnum = 31 // ContractType.TriggerSmartContract
             inner = []
@@ -147,7 +157,8 @@ enum TronTx {
 
     /// 65-byte compact signature r||s||v over the txID digest.
     static func sign(txidDigest: [UInt8], priv: U256) -> [UInt8]? {
-        guard let sig = Secp256k1.sign(hash32: txidDigest, priv: priv) else { return nil }
+        guard txidDigest.count == 32 else { return nil }
+        guard let sig = Secp256k1.sign(hash32: txidDigest, priv: priv), sig.recid < 2 else { return nil }
         var out = sig.r.bytes32
         out += sig.s.bytes32
         out.append(UInt8(sig.recid & 1))

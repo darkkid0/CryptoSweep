@@ -7,7 +7,7 @@ struct WalletDetailView: View {
     @ObservedObject var model: AppModel
     let walletID: String
     let onEdit: (WalletConfig) -> Void
-    let onTransfer: (String?) -> Void
+    let onTransfer: (String?, AddressLookupResult?) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var isRequerying = false
@@ -68,9 +68,31 @@ struct WalletDetailView: View {
     private func detailPanel(rt: WalletRuntime, holdings: [DisplayHolding]) -> some View {
         let baseChain = rt.baseChain
         let baseStyle = ChainStyle.forChain(baseChain)
-        let unpriced = liveSnapshot?.unpricedItems ?? rt.unpricedTokens
-        let totalFiat = liveSnapshot?.totalCNY ?? rt.combinedValueCNY
-        let isTestnet = liveSnapshot?.isTestnet ?? model.config.settings.testnet
+        let unpriced: [UnpricedTokenItem] = {
+            let items = liveSnapshot?.unpricedItems ?? rt.unpricedTokens
+            guard !rt.primaryContractKey.isEmpty else { return items }
+            return items.filter {
+                TokenCatalog.canonicalContract($0.contract, baseChain: baseChain) != rt.primaryContractKey
+            }
+        }()
+        let totalFiat = holdings.reduce(0.0) { $0 + ($1.valueCNY ?? 0) }
+        let activeEvmChainId = liveSnapshot?.chainId ?? model.effectiveEvmChainId
+        let isTestnet: Bool = {
+            if let snap = liveSnapshot,
+               snap.baseChain == baseChain,
+               !rt.resolved.address.isEmpty,
+               TokenCatalog.canonicalAddressKey(snap.address, baseChain: baseChain) == TokenCatalog.canonicalAddressKey(rt.resolved.address, baseChain: baseChain) {
+                return snap.isTestnet
+            }
+            if baseChain == .eth {
+                if let cid = activeEvmChainId {
+                    let meta = EVMNetworkPreset.metadata(for: cid)
+                    return meta.isTestnet || (model.config.settings.testnet && cid != 1 && EVMNetworkPreset.byChainId(cid) == nil)
+                }
+                return model.config.settings.testnet
+            }
+            return model.config.settings.testnet
+        }()
         let updatedAt = liveSnapshot?.queriedAt ?? rt.lastChecked
         let transferableHoldings = holdings.filter { $0.eligibility.isAvailable }
         let footerDisableReason = transferableHoldings.isEmpty
@@ -79,12 +101,12 @@ struct WalletDetailView: View {
 
         SheetHeader(
             icon: "wallet.pass.fill",
-            tint: ChainStyle.tokenColor(symbol: rt.resolved.symbol, fallback: baseStyle.color),
+            tint: ChainStyle.tokenColor(symbol: rt.displaySymbol, fallback: baseStyle.color),
             title: rt.displayName,
             subtitle: Format.chainName(rt.config.chain)
         ) {
             Button {
-                requeryAddress(rt.resolved.address, baseChain: baseChain)
+                requeryAddress(rt: rt)
             } label: {
                 if isRequerying {
                     HStack(spacing: 5) {
@@ -107,7 +129,7 @@ struct WalletDetailView: View {
                     HStack(spacing: 8) {
                         ChainBadge(
                             chain: rt.config.chain,
-                            symbol: rt.resolved.symbol,
+                            symbol: rt.displaySymbol,
                             size: 36,
                             statusColor: statusColor(for: rt)
                         )
@@ -159,7 +181,7 @@ struct WalletDetailView: View {
                                     rt.resolved.address,
                                     baseChain: baseChain,
                                     testnet: isTestnet,
-                                    evmChainId: model.config.providers.ethChainId
+                                    evmChainId: activeEvmChainId
                                 ),
                                 help: "在区块浏览器中查看该地址"
                             )
@@ -199,7 +221,7 @@ struct WalletDetailView: View {
                                     Image(systemName: "waveform.path")
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.accentColor)
-                                    Text("带宽 \(res.bandwidthAvailable)")
+                                    Text("单笔可用带宽 \(res.singleTxBandwidthAvailable)")
                                         .font(.system(size: 11, design: .rounded))
                                         .monospacedDigit()
                                 }
@@ -352,7 +374,7 @@ struct WalletDetailView: View {
                                     Spacer(minLength: 4)
                                     CopyIconButton(textToCopy: item.contract, help: "复制完整合约地址")
                                     ExplorerLinkButton(
-                                        url: ExplorerURL.contract(item.contract, baseChain: baseChain, evmChainId: model.config.providers.ethChainId),
+                                        url: ExplorerURL.contract(item.contract, baseChain: baseChain, testnet: isTestnet, evmChainId: activeEvmChainId),
                                         help: "在区块浏览器中查看该合约"
                                     )
                                 }
@@ -407,7 +429,7 @@ struct WalletDetailView: View {
 
             Button {
                 queryTask?.cancel()
-                onTransfer(nil)
+                onTransfer(nil, liveSnapshot)
             } label: {
                 Label("转出资产…", systemImage: "paperplane.fill")
             }
@@ -444,8 +466,8 @@ struct WalletDetailView: View {
                         PillTag(text: item.typeLabel, color: item.typeLabel == "原生" ? baseStyle.color : .secondary)
                     }
                     HStack(spacing: 6) {
-                        if let price = item.priceCNY {
-                            Text(String(format: "单价 %@%.4g", displayFiat.symbol, price))
+                        if !isTestnet, let price = item.priceCNY {
+                            Text("单价 " + Format.unitPrice(price, currency: displayFiat))
                                 .font(.system(size: 10.5, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(.secondary)
@@ -466,7 +488,7 @@ struct WalletDetailView: View {
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(.primary)
-                    if let val = item.valueCNY {
+                    if !isTestnet, let val = item.valueCNY {
                         Text("≈ " + Format.fiat(val, currency: displayFiat))
                             .font(.system(size: 11.5, design: .rounded))
                             .monospacedDigit()
@@ -498,7 +520,12 @@ struct WalletDetailView: View {
                     Spacer(minLength: 4)
                     CopyIconButton(textToCopy: item.contract, help: "复制完整合约地址")
                     ExplorerLinkButton(
-                        url: ExplorerURL.contract(item.contract, baseChain: baseChain, evmChainId: model.config.providers.ethChainId),
+                        url: ExplorerURL.contract(
+                            item.contract,
+                            baseChain: baseChain,
+                            testnet: isTestnet,
+                            evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId
+                        ),
                         help: "在区块浏览器中查看该合约"
                     )
                 }
@@ -524,7 +551,7 @@ struct WalletDetailView: View {
                     Spacer(minLength: 8)
                     Button {
                         queryTask?.cancel()
-                        onTransfer(item.asset.id)
+                        onTransfer(item.asset.id, liveSnapshot)
                     } label: {
                         Label("转出", systemImage: "paperplane")
                     }
@@ -558,6 +585,7 @@ struct WalletDetailView: View {
     private func autoTransferSummaryCard(for rt: WalletRuntime, isTestnet: Bool) -> some View {
         let target = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let readiness = model.autoTransferReadiness(for: rt)
+        let isPaused = !(rt.config.autoTransferPausedReason?.isEmpty ?? true)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right.circle")
@@ -567,8 +595,8 @@ struct WalletDetailView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.secondary)
                 PillTag(
-                    text: readiness.isReady ? "已就绪" : "待补全",
-                    color: readiness.isReady ? .green : .orange
+                    text: isPaused ? "已熔断暂停" : (readiness.isReady ? "已就绪" : "待补全"),
+                    color: isPaused ? .orange : (readiness.isReady ? .green : .orange)
                 )
                 Spacer()
                 Text(rt.config.sweepMode == .all ? "全部转出" : "保留阈值，转出超出部分")
@@ -582,20 +610,20 @@ struct WalletDetailView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text("\(String(format: "%.6g", rt.config.threshold)) \(rt.resolved.symbol)")
+                    Text("\(String(format: "%.6g", rt.config.threshold)) \(rt.displaySymbol)")
                         .font(.system(size: 11.5, weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(rt.isAboveThreshold ? .orange : .primary)
                 }
             }
 
-            if rt.config.nativeGasReserve > 0 && (rt.baseChain == .eth || rt.baseChain == .tron) {
+            if rt.config.nativeGasReserve > 0 && (rt.config.chain == .eth || rt.config.chain == .tron) {
                 HStack {
                     Text("原生币保底 Gas 留存")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text("\(String(format: "%.6g", rt.config.nativeGasReserve)) \(rt.baseChain == .tron ? "TRX" : "ETH")")
+                    Text("\(String(format: "%.6g", rt.config.nativeGasReserve)) \(rt.displaySymbol)")
                         .font(.system(size: 11, design: .rounded))
                         .monospacedDigit()
                 }
@@ -619,7 +647,12 @@ struct WalletDetailView: View {
                         Spacer()
                         CopyIconButton(textToCopy: target, help: "复制完整收款地址")
                         ExplorerLinkButton(
-                            url: ExplorerURL.address(target, baseChain: rt.baseChain, testnet: isTestnet, evmChainId: model.config.providers.ethChainId),
+                            url: ExplorerURL.address(
+                                target,
+                                baseChain: rt.baseChain,
+                                testnet: isTestnet,
+                                evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId
+                            ),
                             help: "在区块浏览器中查看收款地址"
                         )
                     }
@@ -631,10 +664,26 @@ struct WalletDetailView: View {
                 }
             }
 
+            if let paused = rt.config.autoTransferPausedReason, !paused.isEmpty {
+                Text("熔断暂停：\(paused)")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if !readiness.issues.isEmpty {
                 Text("未就绪：\(readiness.issues.joined(separator: "；"))")
                     .font(.system(size: 10.5))
                     .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            let extraWarnings = readiness.warnings.filter { $0 != rt.config.autoTransferPausedReason }
+            if !extraWarnings.isEmpty {
+                Text("提示：\(extraWarnings.joined(separator: "；"))")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 12)
@@ -690,20 +739,34 @@ struct WalletDetailView: View {
         }
     }
 
-    private func requeryAddress(_ address: String, baseChain: Chain) {
+    private func requeryAddress(rt: WalletRuntime) {
+        let address = rt.resolved.address
+        let baseChain = rt.baseChain
+        let primaryHint: AddressLookupService.PrimaryTokenHint? = {
+            guard (rt.config.chain == .erc20 || rt.config.chain == .trc20),
+                  let token = rt.config.token else { return nil }
+            return AddressLookupService.PrimaryTokenHint(
+                chain: rt.config.chain,
+                token: token,
+                priceIdOverride: rt.config.priceId
+            )
+        }()
         queryTask?.cancel()
         queryError = nil
         isRequerying = true
         let providers = model.config.providers
         let priceService = model.engine.priceService
         let activeFiat = model.fiatCurrency
+        let isTestnet = model.config.settings.testnet
         queryTask = Task {
             do {
                 let res = try await AddressLookupService.lookup(
                     rawAddress: address,
                     providers: providers,
                     priceService: priceService,
-                    fiat: activeFiat
+                    fiat: activeFiat,
+                    testnet: isTestnet,
+                    primaryToken: primaryHint
                 )
                 guard !Task.isCancelled else { return }
                 isRequerying = false

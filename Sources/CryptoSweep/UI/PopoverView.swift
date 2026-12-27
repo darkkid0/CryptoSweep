@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 
 enum ActiveSheet: Identifiable {
     case detail(String)
-    case transfer(walletID: String, preselectedAssetID: String?, jumpToConfirm: Bool)
-    case editor(WalletConfig?)
+    case transfer(walletID: String, preselectedAssetID: String?, jumpToConfirm: Bool, initialSnapshot: AddressLookupResult? = nil)
+    case editor(WalletConfig?, initialNotice: String? = nil)
     case lookup
     case settings
     case events
@@ -15,8 +15,8 @@ enum ActiveSheet: Identifiable {
     var id: String {
         switch self {
         case .detail(let walletID): return "detail-\(walletID)"
-        case .transfer(let walletID, let assetID, let jump): return "transfer-\(walletID)-\(assetID ?? "all")-\(jump)"
-        case .editor: return "editor"
+        case .transfer(let walletID, let assetID, let jump, _): return "transfer-\(walletID)-\(assetID ?? "all")-\(jump)"
+        case .editor(let cfg, _): return "editor-\(cfg?.id ?? "new")"
         case .lookup: return "lookup"
         case .settings: return "settings"
         case .events: return "events"
@@ -29,15 +29,48 @@ enum ActiveSheet: Identifiable {
 struct PopoverRootView: View {
     @ObservedObject var model: AppModel
     @State private var activeSheet: ActiveSheet?
+    @State private var pendingSheet: ActiveSheet?
     @State private var listContentHeight: CGFloat = 128
     @State private var groupByChain = false
     @State private var draggingWalletID: String?
+    @State private var dragOrderIDs: [String]?
+    @State private var activeDropZones = 0
+
+    private var displayedRuntimes: [WalletRuntime] {
+        guard let dragOrderIDs else { return model.runtimes }
+        let byID = Dictionary(model.runtimes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        var ordered: [WalletRuntime] = []
+        var seen: Set<String> = []
+        for id in dragOrderIDs where !seen.contains(id) {
+            if let rt = byID[id] {
+                ordered.append(rt)
+                seen.insert(id)
+            }
+        }
+        for rt in model.runtimes where !seen.contains(rt.id) {
+            ordered.append(rt)
+        }
+        return ordered
+    }
 
     private var enabledCount: Int {
         model.runtimes.filter { $0.config.enabled }.count
     }
 
     private var fiat: FiatCurrency { model.fiatCurrency }
+
+    private var showAutoWarningBanner: Bool {
+        model.config.settings.autoSweepMaster && model.readyAutoTransferRuntimes.isEmpty
+    }
+
+    /// Reduces max scroll viewport height when stacked banners are shown so the bottom toolbar is never clipped.
+    private var maxWalletScrollHeight: CGFloat {
+        var deduction: CGFloat = 0
+        if showAutoWarningBanner { deduction += 68 }
+        if model.refreshNotice != nil { deduction += 34 }
+        if model.configLoadError != nil { deduction += 68 }
+        return max(200, 410 - deduction)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,42 +127,68 @@ struct PopoverRootView: View {
         }
         .animation(.easeInOut(duration: 0.16), value: model.refreshNotice)
         .frame(width: 444)
-        // Invisible shortcut buttons (active while popover window is key)
+        .onChange(of: model.runtimes.isEmpty) { isEmpty in
+            if isEmpty { listContentHeight = 128 }
+        }
+        .onChange(of: groupByChain) { _ in
+            draggingWalletID = nil
+            dragOrderIDs = nil
+            activeDropZones = 0
+        }
+        .onDisappear {
+            draggingWalletID = nil
+            dragOrderIDs = nil
+            activeDropZones = 0
+        }
+        .onDrop(
+            of: [UTType.text],
+            delegate: WalletOutsideCancelDropDelegate(
+                draggingID: $draggingWalletID,
+                onZoneEnter: { activeDropZones += 1 },
+                onZoneExit: { handleDropZoneExit() },
+                onCancel: {
+                    activeDropZones = 0
+                    draggingWalletID = nil
+                    dragOrderIDs = nil
+                }
+            )
+        )
+        // Invisible shortcut buttons (active only while popover itself is key without an open sheet)
         .background(shortcutButtons)
-        .sheet(item: $activeSheet) { sheet in
+        .sheet(item: $activeSheet, onDismiss: {
+            if let next = pendingSheet {
+                pendingSheet = nil
+                activeSheet = next
+            }
+        }) { sheet in
             switch sheet {
             case .detail(let walletID):
                 WalletDetailView(
                     model: model,
                     walletID: walletID,
                     onEdit: { cfg in
+                        pendingSheet = .editor(cfg)
                         activeSheet = nil
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                            activeSheet = .editor(cfg)
-                        }
                     },
-                    onTransfer: { assetID in
+                    onTransfer: { assetID, snapshot in
+                        pendingSheet = .transfer(walletID: walletID, preselectedAssetID: assetID, jumpToConfirm: false, initialSnapshot: snapshot)
                         activeSheet = nil
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                            activeSheet = .transfer(walletID: walletID, preselectedAssetID: assetID, jumpToConfirm: false)
-                        }
                     }
                 )
-            case .transfer(let walletID, let assetID, let jump):
+            case .transfer(let walletID, let assetID, let jump, let snapshot):
                 TransferWizardView(
                     model: model,
                     walletID: walletID,
                     preselectedAssetID: assetID,
-                    jumpToConfirmIfReady: jump
+                    jumpToConfirmIfReady: jump,
+                    initialSnapshot: snapshot
                 )
-            case .editor(let wallet):
-                WalletEditorView(model: model, existing: wallet)
+            case .editor(let wallet, let notice):
+                WalletEditorView(model: model, existing: wallet, initialNotice: notice)
             case .lookup:
                 AddressLookupView(model: model) { suggested in
+                    pendingSheet = .editor(suggested)
                     activeSheet = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        activeSheet = .editor(suggested)
-                    }
                 }
             case .settings:
                 SettingsView(model: model)
@@ -141,11 +200,13 @@ struct PopoverRootView: View {
 
     private var shortcutButtons: some View {
         ZStack {
-            Button("") { model.refresh() }.keyboardShortcut("r", modifiers: .command)
-            Button("") { activeSheet = .lookup }.keyboardShortcut("f", modifiers: .command)
-            Button("") { activeSheet = .editor(nil) }.keyboardShortcut("n", modifiers: .command)
-            Button("") { activeSheet = .settings }.keyboardShortcut(",", modifiers: .command)
-            Button("") { activeSheet = .events }.keyboardShortcut("e", modifiers: .command)
+            if activeSheet == nil {
+                Button("") { model.refresh() }.keyboardShortcut("r", modifiers: .command)
+                Button("") { activeSheet = .lookup }.keyboardShortcut("f", modifiers: .command)
+                Button("") { activeSheet = .editor(nil) }.keyboardShortcut("n", modifiers: .command)
+                Button("") { activeSheet = .settings }.keyboardShortcut(",", modifiers: .command)
+                Button("") { activeSheet = .events }.keyboardShortcut("e", modifiers: .command)
+            }
         }
         .frame(width: 0, height: 0)
         .opacity(0)
@@ -194,7 +255,7 @@ struct PopoverRootView: View {
         for rt in model.runtimes where rt.config.enabled {
             let pKey = TokenCatalog.portfolioAssetKey(baseChain: rt.baseChain, address: rt.resolved.address, contract: rt.primaryContractKey)
             if let v = rt.valueCNY, v > 0, (rt.lastError == nil || seen[pKey] == nil) {
-                seen[pKey] = (rt.resolved.symbol, rt.baseChain, v)
+                seen[pKey] = (rt.displaySymbol, rt.baseChain, v)
             }
             for h in rt.extraHoldings {
                 let eKey = TokenCatalog.portfolioAssetKey(baseChain: rt.baseChain, address: rt.resolved.address, contract: h.contract)
@@ -304,17 +365,20 @@ struct PopoverRootView: View {
             set: { newValue in
                 if newValue {
                     if model.runtimes.isEmpty {
-                        model.showRefreshNotice("请先添加钱包并设置收款目标，再开启自动转账")
-                        activeSheet = .editor(nil)
+                        let msg = "请先添加钱包并设置收款目标，再开启自动转账"
+                        model.showRefreshNotice(msg)
+                        activeSheet = .editor(nil, initialNotice: msg)
                         return
                     }
                     if model.readyAutoTransferRuntimes.isEmpty {
                         if let target = model.firstConfigurableSpendableWallet {
-                            model.showRefreshNotice("请先为「\(target.displayName)」设置阈值并选择或新建收款冷钱包")
-                            activeSheet = .editor(target.config)
+                            let msg = "请先为「\(target.displayName)」设置触发阈值并选择或新建收款冷钱包，再开启自动转账"
+                            model.showRefreshNotice(msg)
+                            activeSheet = .editor(target.config, initialNotice: msg)
                         } else {
-                            model.showRefreshNotice("当前没有带私钥的可转出钱包，请先添加监控钱包")
-                            activeSheet = .editor(nil)
+                            let msg = "当前没有带私钥的可转出钱包，请先添加监控钱包"
+                            model.showRefreshNotice(msg)
+                            activeSheet = .editor(nil, initialNotice: msg)
                         }
                         return
                     }
@@ -367,12 +431,12 @@ struct PopoverRootView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 6)
 
-                ScrollView(.vertical, showsIndicators: listContentHeight > 410) {
+                ScrollView(.vertical, showsIndicators: listContentHeight > maxWalletScrollHeight) {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if groupByChain {
                             groupedWalletList
                         } else {
-                            ForEach(model.runtimes) { rt in
+                            ForEach(displayedRuntimes) { rt in
                                 WalletRowView(
                                     rt: rt,
                                     model: model,
@@ -380,10 +444,14 @@ struct PopoverRootView: View {
                                     onTransfer: { jump in
                                         activeSheet = .transfer(walletID: rt.id, preselectedAssetID: nil, jumpToConfirm: jump)
                                     },
-                                    onEdit: { activeSheet = .editor(rt.config) }
+                                    onEdit: { notice in
+                                        activeSheet = .editor(rt.config, initialNotice: notice)
+                                    }
                                 )
                                 .onDrag {
+                                    dragOrderIDs = model.runtimes.map(\.id)
                                     draggingWalletID = rt.id
+                                    activeDropZones = 0
                                     return NSItemProvider(object: rt.id as NSString)
                                 }
                                 .onDrop(
@@ -391,10 +459,21 @@ struct PopoverRootView: View {
                                     delegate: WalletDropDelegate(
                                         targetID: rt.id,
                                         draggingID: $draggingWalletID,
-                                        onMove: { fromID, toID in
+                                        onZoneEnter: { activeDropZones += 1 },
+                                        onZoneExit: { handleDropZoneExit() },
+                                        onMovePreview: { fromID, toID in
                                             withAnimation(.easeInOut(duration: 0.16)) {
-                                                model.moveWallet(fromID: fromID, toID: toID)
+                                                var ids = dragOrderIDs ?? model.runtimes.map(\.id)
+                                                guard let fromIdx = ids.firstIndex(of: fromID),
+                                                      let toIdx = ids.firstIndex(of: toID),
+                                                      fromIdx != toIdx else { return }
+                                                let moved = ids.remove(at: fromIdx)
+                                                ids.insert(moved, at: toIdx)
+                                                dragOrderIDs = ids
                                             }
+                                        },
+                                        onCommitOrder: {
+                                            commitPendingDragOrder()
                                         }
                                     )
                                 )
@@ -409,7 +488,16 @@ struct PopoverRootView: View {
                         }
                     )
                 }
-                .frame(height: min(max(listContentHeight, 96), 410))
+                .onDrop(
+                    of: [UTType.text],
+                    delegate: WalletContainerDropDelegate(
+                        draggingID: $draggingWalletID,
+                        onZoneEnter: { activeDropZones += 1 },
+                        onZoneExit: { handleDropZoneExit() },
+                        onCommitOrder: { commitPendingDragOrder() }
+                    )
+                )
+                .frame(height: min(max(listContentHeight, 96), maxWalletScrollHeight))
                 .onPreferenceChange(ContentHeightKey.self) { height in
                     guard height > 0, abs(height - listContentHeight) > 0.5 else { return }
                     listContentHeight = height
@@ -441,7 +529,9 @@ struct PopoverRootView: View {
                         onTransfer: { jump in
                             activeSheet = .transfer(walletID: rt.id, preselectedAssetID: nil, jumpToConfirm: jump)
                         },
-                        onEdit: { activeSheet = .editor(rt.config) }
+                        onEdit: { notice in
+                            activeSheet = .editor(rt.config, initialNotice: notice)
+                        }
                     )
                 }
             }
@@ -492,6 +582,29 @@ struct PopoverRootView: View {
         )
     }
 
+    private func handleDropZoneExit() {
+        activeDropZones = max(0, activeDropZones - 1)
+        // Defer cancellation by one main-loop turn so synchronous exit->enter handoffs between
+        // nested popover/list/row drop delegates never abort an in-progress drag, while leaving the
+        // popover window completely (even directly from a row) cleanly resets preview state.
+        DispatchQueue.main.async {
+            if activeDropZones == 0 && draggingWalletID != nil {
+                draggingWalletID = nil
+                dragOrderIDs = nil
+            }
+        }
+    }
+
+    private func commitPendingDragOrder() {
+        let pending = dragOrderIDs
+        activeDropZones = 0
+        draggingWalletID = nil
+        dragOrderIDs = nil
+        if let pending {
+            _ = model.applyWalletOrder(pending)
+        }
+    }
+
     private var footer: some View {
         VStack(spacing: 0) {
             Divider()
@@ -528,19 +641,98 @@ struct PopoverRootView: View {
 private struct WalletDropDelegate: DropDelegate {
     let targetID: String
     @Binding var draggingID: String?
-    let onMove: (String, String) -> Void
+    let onZoneEnter: () -> Void
+    let onZoneExit: () -> Void
+    let onMovePreview: (String, String) -> Void
+    let onCommitOrder: () -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingID != nil
+    }
 
     func dropEntered(info: DropInfo) {
-        guard let draggingID, draggingID != targetID else { return }
-        onMove(draggingID, targetID)
+        guard let draggingID else { return }
+        onZoneEnter()
+        if draggingID != targetID {
+            onMovePreview(draggingID, targetID)
+        }
+    }
+
+    func dropExited(info: DropInfo) {
+        guard draggingID != nil else { return }
+        onZoneExit()
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+        draggingID != nil ? DropProposal(operation: .move) : nil
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        draggingID = nil
+        guard draggingID != nil else { return false }
+        onCommitOrder()
+        return true
+    }
+}
+
+private struct WalletContainerDropDelegate: DropDelegate {
+    @Binding var draggingID: String?
+    let onZoneEnter: () -> Void
+    let onZoneExit: () -> Void
+    let onCommitOrder: () -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard draggingID != nil else { return }
+        onZoneEnter()
+    }
+
+    func dropExited(info: DropInfo) {
+        guard draggingID != nil else { return }
+        onZoneExit()
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        draggingID != nil ? DropProposal(operation: .move) : nil
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard draggingID != nil else { return false }
+        onCommitOrder()
+        return true
+    }
+}
+
+/// Resets drag preview state if a drag is released on non-list areas (header/hero/footer) or leaves the popover.
+private struct WalletOutsideCancelDropDelegate: DropDelegate {
+    @Binding var draggingID: String?
+    let onZoneEnter: () -> Void
+    let onZoneExit: () -> Void
+    let onCancel: () -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard draggingID != nil else { return }
+        onZoneEnter()
+    }
+
+    func dropExited(info: DropInfo) {
+        guard draggingID != nil else { return }
+        onZoneExit()
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        draggingID != nil ? DropProposal(operation: .cancel) : nil
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard draggingID != nil else { return false }
+        onCancel()
         return true
     }
 }
@@ -552,7 +744,7 @@ struct WalletRowView: View {
     @ObservedObject var model: AppModel
     let onSelect: () -> Void
     let onTransfer: (Bool) -> Void
-    let onEdit: () -> Void
+    let onEdit: (String?) -> Void
     @State private var showingHistory = false
     @State private var confirmDelete = false
     @State private var isHovered = false
@@ -566,7 +758,7 @@ struct WalletRowView: View {
             HStack(alignment: .center, spacing: 10) {
                 ChainBadge(
                     chain: rt.config.chain,
-                    symbol: rt.resolved.symbol,
+                    symbol: rt.displaySymbol,
                     size: 34,
                     statusColor: statusColor
                 )
@@ -578,8 +770,8 @@ struct WalletRowView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         PillTag(
-                            text: rt.resolved.symbol,
-                            color: ChainStyle.tokenColor(symbol: rt.resolved.symbol, fallback: chainStyle.color)
+                            text: rt.displaySymbol,
+                            color: ChainStyle.tokenColor(symbol: rt.displaySymbol, fallback: chainStyle.color)
                         )
                         if rt.config.isVault {
                             PillTag(text: rt.config.verifiedLocally ? "已验证冷钱包" : "收款冷钱包", color: rt.config.verifiedLocally ? .green : .indigo)
@@ -671,7 +863,7 @@ struct WalletRowView: View {
                         .foregroundColor(.orange)
                         .lineLimit(2)
                     Spacer(minLength: 4)
-                    Button("编辑") { onEdit() }
+                    Button("编辑") { onEdit(nil) }
                         .buttonStyle(.plain)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.accentColor)
@@ -692,7 +884,7 @@ struct WalletRowView: View {
                         .foregroundColor(.orange)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Button("去配置") { onEdit() }
+                    Button("去配置") { onEdit(readiness.issues.first) }
                         .buttonStyle(.plain)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.accentColor)
@@ -778,7 +970,7 @@ struct WalletRowView: View {
                         systemName: "pencil",
                         help: "编辑钱包",
                         size: 22,
-                        action: onEdit
+                        action: { onEdit(nil) }
                     )
                     ToolbarIconButton(
                         systemName: "trash",
@@ -919,7 +1111,9 @@ struct WalletRowView: View {
                             textToCopy: tx.hash,
                             displayText: String(tx.hash.prefix(12)) + "…",
                             showIcon: false,
-                            font: .system(size: 10.5, design: .monospaced)
+                            font: .system(size: 10.5, design: .monospaced),
+                            copiedText: "已复制哈希",
+                            helpText: "点击复制完整交易哈希"
                         )
                         .padding(.leading, -5)
                         ExplorerLinkButton(
@@ -927,7 +1121,7 @@ struct WalletRowView: View {
                                 tx.hash,
                                 baseChain: rt.baseChain,
                                 testnet: model.config.settings.testnet,
-                                evmChainId: model.config.providers.ethChainId
+                                evmChainId: model.effectiveEvmChainId
                             ),
                             help: "在区块浏览器中查看该交易"
                         )
@@ -965,7 +1159,7 @@ struct WalletRowView: View {
             set: { newValue in
                 let result = model.setWalletSweep(id: rt.id, enabled: newValue)
                 if newValue && !result.allowed {
-                    onEdit()
+                    onEdit(result.reason ?? "请先完善自动转账前置条件（触发阈值与收款目标钱包）")
                 }
             }
         )

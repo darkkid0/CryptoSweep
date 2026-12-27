@@ -52,7 +52,7 @@ enum WalletResolver {
                 guard !trimmed(config.addressOverride).isEmpty else {
                     return "BTC 钱包需要助记词 / xprv / 私钥之一，或填写仅查询地址"
                 }
-                guard BTCAddress.parse(config.addressOverride, testnet: testnet) != nil else {
+                guard BTCAddress.parseRecipient(config.addressOverride, testnet: testnet) != nil else {
                     return testnet ? "BTC 测试网地址格式无效" : "BTC 地址格式无效（如为测试网请在设置中开启测试网）"
                 }
             } else if !trimmed(config.mnemonic).isEmpty {
@@ -61,9 +61,19 @@ enum WalletResolver {
                 guard let parsed = ExtendedKey.parse(trimmed(config.xprv)), parsed.privateKey != nil else {
                     return "xprv 格式无效或不包含私钥"
                 }
+                if parsed.isTestnetVersion != testnet {
+                    return parsed.isTestnetVersion
+                        ? "该 tprv 为测试网扩展私钥，请在设置中开启测试网或更换主网 xprv"
+                        : "该 xprv 为主网扩展私钥，与当前测试网模式不匹配"
+                }
             } else if !trimmed(config.privateKey).isEmpty {
                 guard let info = BTCAddress.parsePrivateKeyInfo(config.privateKey) else {
                     return "私钥格式无效（支持 WIF 或 64 位 hex）"
+                }
+                if let wifTestnet = info.isTestnetWIF, wifTestnet != testnet {
+                    return wifTestnet
+                        ? "该 WIF 为测试网私钥，请在设置中开启测试网或更换主网私钥"
+                        : "该 WIF 为主网私钥，与当前测试网模式不匹配"
                 }
                 let explicitType = config.btcAddressType.isEmpty ? nil : BTCAddressType(rawValue: config.btcAddressType)
                 let inferredType = explicitType ?? BTCAddressType.fromDerivationPath(trimmed(config.derivationPath)) ?? .p2pkh
@@ -104,9 +114,12 @@ enum WalletResolver {
                 guard token.decimals >= 0 && token.decimals <= 18 else { return "decimals 应在 0-18 之间" }
             }
         }
+        let resolvedSource = resolve(config, testnet: testnet)
+        if let err = resolvedSource.error {
+            return err
+        }
         let target = trimmed(config.targetAddress)
         if !target.isEmpty {
-            let resolvedSource = resolve(config, testnet: testnet)
             let targetCheck = MonitorEngine.validateRecipient(
                 target,
                 baseChain: WalletGenerator.baseChain(for: config.chain),
@@ -129,8 +142,26 @@ enum WalletResolver {
                 return "原生币保底 Gas 留存必须小于触发阈值，否则触发时可转余额为 0"
             }
         }
-        guard config.threshold >= 0 else { return "阈值不能为负" }
-        guard config.nativeGasReserve >= 0 else { return "原生币保底留存不能为负" }
+        guard config.threshold.isFinite && config.threshold >= 0 else { return "阈值不能为负或无效数字" }
+        guard config.nativeGasReserve.isFinite && config.nativeGasReserve >= 0 else { return "原生币保底留存不能为负或无效数字" }
+        let primaryDecimals: Int = {
+            switch config.chain {
+            case .btc: return 8
+            case .eth: return 18
+            case .tron: return 6
+            case .erc20: return config.token?.decimals ?? 18
+            case .trc20: return config.token?.decimals ?? 6
+            }
+        }()
+        if config.threshold > 0 && U256.fromDisplay(config.threshold, decimals: primaryDecimals) == nil {
+            return "阈值数值过小（低于最小精度单位）或超出范围"
+        }
+        if config.nativeGasReserve > 0 && (config.chain == .eth || config.chain == .tron) {
+            let nativeDecimals = (config.chain == .eth) ? 18 : 6
+            if U256.fromDisplay(config.nativeGasReserve, decimals: nativeDecimals) == nil {
+                return "原生币保底留存过小（低于最小精度单位）或超出范围"
+            }
+        }
         return nil
     }
 
@@ -196,7 +227,14 @@ enum WalletResolver {
     // MARK: - BTC
 
     private static func resolveBTC(_ config: WalletConfig, testnet: Bool) -> ResolvedWallet {
-        let explicitType = config.btcAddressType.isEmpty ? nil : BTCAddressType(rawValue: config.btcAddressType)
+        let explicitType: BTCAddressType?
+        if config.btcAddressType.isEmpty {
+            explicitType = nil
+        } else if let parsedType = BTCAddressType(rawValue: config.btcAddressType) {
+            explicitType = parsedType
+        } else {
+            return failed(config, "BTC 地址类型无效: \(config.btcAddressType)")
+        }
 
         if !config.isQueryOnly {
             var privKey: U256?
@@ -216,7 +254,9 @@ enum WalletResolver {
                 guard let master = ExtendedKey.master(fromSeed: seed) else {
                     return failed(config, "BIP32 主密钥派生失败")
                 }
-                let type = explicitType ?? .p2wpkh
+                let type = explicitType
+                    ?? (path.isEmpty ? nil : BTCAddressType.fromDerivationPath(path))
+                    ?? .p2wpkh
                 let derivation = path.isEmpty ? defaultBTCPath(for: type, testnet: testnet) : path
                 guard let derived = master.derive(path: derivation) else {
                     return failed(config, "派生路径失败: \(derivation)")
@@ -230,6 +270,11 @@ enum WalletResolver {
                 }
                 guard parsed.privateKey != nil else {
                     return failed(config, "xprv 不包含私钥（需要 xprv 而非 xpub）")
+                }
+                if parsed.isTestnetVersion != testnet {
+                    return failed(config, parsed.isTestnetVersion
+                        ? "该 tprv 为测试网扩展私钥，与当前主网模式不匹配"
+                        : "该 xprv 为主网扩展私钥，与当前测试网模式不匹配")
                 }
                 let derived: ExtendedKey
                 if path.isEmpty {
@@ -249,6 +294,11 @@ enum WalletResolver {
             } else if !privateKey.isEmpty {
                 guard let info = BTCAddress.parsePrivateKeyInfo(privateKey) else {
                     return failed(config, "私钥格式无效（支持 WIF 或 64 位 hex）")
+                }
+                if let wifTestnet = info.isTestnetWIF, wifTestnet != testnet {
+                    return failed(config, wifTestnet
+                        ? "该 WIF 为测试网私钥，与当前主网模式不匹配"
+                        : "该 WIF 为主网私钥，与当前测试网模式不匹配")
                 }
                 guard let pub = Secp256k1.publicKey(fromPrivate: info.key) else {
                     return failed(config, "公钥派生失败")
@@ -276,14 +326,19 @@ enum WalletResolver {
             }
         }
 
-        // Query-only (or fallback): parse the provided address.
+        // Query-only (or fallback): parse the provided address (including P2WSH / Taproot P2TR).
         let override = trimmed(config.addressOverride)
-        guard !override.isEmpty, let parsed = BTCAddress.parse(override, testnet: testnet) else {
-            return failed(config, "未提供有效私钥，且地址无法解析或与网络模式不匹配")
+        if !override.isEmpty, let parsed = BTCAddress.parse(override, testnet: testnet) {
+            return ResolvedWallet(config: config, address: parsed.canonicalAddress, btcType: parsed.type, btcHash160: parsed.hash160,
+                                  btcCompressed: true, ethAddress: nil, tronRaw: nil,
+                                  privateKey: nil, publicKey: nil, error: nil)
         }
-        return ResolvedWallet(config: config, address: override, btcType: parsed.type, btcHash160: parsed.hash160,
-                              btcCompressed: true, ethAddress: nil, tronRaw: nil,
-                              privateKey: nil, publicKey: nil, error: nil)
+        if !override.isEmpty, let recipient = BTCAddress.parseRecipient(override, testnet: testnet) {
+            return ResolvedWallet(config: config, address: recipient.canonicalAddress, btcType: nil, btcHash160: nil,
+                                  btcCompressed: true, ethAddress: nil, tronRaw: nil,
+                                  privateKey: nil, publicKey: nil, error: nil)
+        }
+        return failed(config, "未提供有效私钥，且地址无法解析或与网络模式不匹配")
     }
 
     private static func defaultBTCPath(for type: BTCAddressType, testnet: Bool) -> String {
@@ -318,7 +373,7 @@ enum WalletResolver {
         guard !override.isEmpty, let address = ETHAddress.parse(override) else {
             return failed(config, "未提供有效私钥，且地址无法解析")
         }
-        return ResolvedWallet(config: config, address: override, btcType: nil, btcHash160: nil,
+        return ResolvedWallet(config: config, address: ETHAddress.toChecksumHex(address), btcType: nil, btcHash160: nil,
                               btcCompressed: true, ethAddress: address, tronRaw: nil,
                               privateKey: nil, publicKey: nil, error: nil)
     }
@@ -345,10 +400,11 @@ enum WalletResolver {
         }
 
         let override = trimmed(config.addressOverride)
-        guard !override.isEmpty, let raw21 = TRONAddress.parse(override) else {
+        guard !override.isEmpty, let raw21 = TRONAddress.parse(override),
+              let canonical = TRONAddress.toBase58Check(raw21) else {
             return failed(config, "未提供有效私钥，且地址无法解析")
         }
-        return ResolvedWallet(config: config, address: override, btcType: nil, btcHash160: nil,
+        return ResolvedWallet(config: config, address: canonical, btcType: nil, btcHash160: nil,
                               btcCompressed: true, ethAddress: nil, tronRaw: raw21,
                               privateKey: nil, publicKey: nil, error: nil)
     }

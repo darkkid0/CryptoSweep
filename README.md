@@ -4,7 +4,7 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#核心功能)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 轻量级、**零第三方依赖**的纯 Swift macOS 菜单栏加密钱包监控、资产查询与安全自动转账工具。原生适配 macOS 13+（Apple Silicon `arm64`），支持 **BTC / ETH（及 Arbitrum / Base / Optimism / Polygon / BNB Chain 等 EVM）/ TRON (TRC20)** 多链资产实时估值、向导式安全转出与达阈值自动转账。
 
@@ -93,7 +93,7 @@ open CryptoSweep.app
 | 命令 | 说明 |
 | --- | --- |
 | `cryptosweep` | 启动菜单栏 GUI 应用 |
-| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**476 项**） |
+| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**678 项**） |
 | `cryptosweep lookup <地址>` | 直接查询任意 BTC / ETH / TRON 公开地址持仓与当前法币估值（含 Multicall3） |
 | `cryptosweep check` | 只读复用监测引擎查询所有钱包多币种余额与去重总估值 |
 | `cryptosweep derive` | 校验配置并打印各钱包推导地址 |
@@ -122,7 +122,7 @@ open CryptoSweep.app
 | 手动刷新冷却 | `15` 秒 | 固定下限 | 避免连续点击刷新触发突发限流 |
 | `settings.autoTransferMode` | `auto` | `auto` / `confirm` | 达阈值自动广播，或仅通知并高亮等待人工确认 |
 | `settings.maxConsecutiveAutoTransferFailures` | `3` 次 | `1...10` 次 | 连续失败达到上限后自动熔断暂停该钱包自动转账 |
-| `settings.tronFeeLimitSun` | `30000000` sun | `>= 0` | 仅 TRC20 合约调用生效；`0` 表示仅依赖质押/租用能量 |
+| `settings.tronFeeLimitSun` | `30000000` sun | `>= 0` | TRC20 合约调用总能量上限（含质押与燃烧，0 将导致 TRC20 失败；未激活目标建议 ≥ 60,000,000） |
 | `settings.useKeychainForSecrets` | `false` | 布尔 | 可选开启 macOS 钥匙串存储敏感字段 |
 | `settings.sweepDryRun` | `false` | 布尔 | 建议测试阶段在设置中开启模拟模式 |
 
@@ -156,7 +156,7 @@ git push origin v1.1.0
 ├── .github/workflows/              # ci.yml & release.yml（macos-15 + Node 24 Actions）
 ├── docs/screenshots/popover.jpg    # README 脱敏截图
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT License
+├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── build.sh                        # 一键构建、图标拷贝、打包与 ad-hoc 签名
 ├── config.example.json             # 示例配置
 └── Sources/CryptoSweep/
@@ -189,6 +189,6 @@ git push origin v1.1.0
     │   ├── AppMain.swift           # 菜单栏状态反馈、休眠唤醒刷新与失焦自动收起
     │   └── AppModel.swift          # 视图模型、配置监听与安全删库联动
     ├── CLI.swift                   # CLI 子命令实现
-    ├── SelfTest.swift              # 476 项离线自检
+    ├── SelfTest.swift              # 678 项离线自检
     └── main.swift                  # 应用入口
 ```

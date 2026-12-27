@@ -6,13 +6,20 @@ enum BTCAddressType: String, Codable, CaseIterable {
     case p2wpkh      // native segwit (BIP84, m/84')
     case p2shP2wpkh  // wrapped segwit (BIP49, m/49')
 
-    /// Infer the address type from a BIP-44 derivation path purpose segment.
+    /// Infer the address type strictly from the BIP-43 purpose segment (first component after `m/`).
+    /// Prevents account/index segments like `m/84'/0'/44'/0/0` from being misclassified as P2PKH.
     static func fromDerivationPath(_ path: String) -> BTCAddressType? {
-        let normalized = path.lowercased()
-        if normalized.contains("/44'") || normalized.contains("/44h") { return .p2pkh }
-        if normalized.contains("/49'") || normalized.contains("/49h") { return .p2shP2wpkh }
-        if normalized.contains("/84'") || normalized.contains("/84h") { return .p2wpkh }
-        return nil
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = trimmed.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { return nil }
+        let purposeIndex = (parts[0] == "m") ? 1 : 0
+        guard purposeIndex < parts.count else { return nil }
+        switch parts[purposeIndex] {
+        case "44'", "44h": return .p2pkh
+        case "49'", "49h": return .p2shP2wpkh
+        case "84'", "84h": return .p2wpkh
+        default: return nil
+        }
     }
 }
 
@@ -38,45 +45,113 @@ enum BTCAddress {
         [0x00, 0x14] + hash160
     }
 
-    /// Parsed address: type plus the 20-byte hash160 / witness program.
-    struct Parsed {
+    /// Parsed spendable address: type plus the 20-byte hash160 / scriptHash and exact canonical address.
+    /// NOTE: For `.p2shP2wpkh`, `hash160` holds the 20-byte scriptHash (NOT pubkey hash), so
+    /// `canonicalAddress` MUST be stored directly without re-running `BTCAddress.encode(...)`!
+    struct Parsed: Equatable {
         let type: BTCAddressType
         let hash160: [UInt8]
+        let isTestnet: Bool
+        let canonicalAddress: String
     }
 
-    /// Parse a bech32 or base58check Bitcoin address. When `testnet` is provided,
-    /// enforces matching network prefix (`bc` / `0x00` / `0x05` vs `tb` / `0x6f` / `0xc4`).
-    /// Base58 0x05/0xc4 (P2SH) addresses are assumed to be P2SH-P2WPKH (the common wrapped form);
-    /// spending a plain-P2SH address with the derived redeem script simply fails safely at broadcast time.
-    static func parse(_ address: String, testnet: Bool? = nil) -> Parsed? {
-        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let segwit = Bech32.decodeSegwitAddress(trimmed), segwit.witnessVersion == 0, segwit.program.count == 20 {
-            if let testnet {
-                guard segwit.hrp == (testnet ? "tb" : "bc") else { return nil }
-            } else {
-                guard segwit.hrp == "bc" || segwit.hrp == "tb" else { return nil }
+    /// Any valid Bitcoin recipient output address (includes P2PKH, P2SH, P2WPKH, P2WSH, and Taproot P2TR).
+    struct Recipient: Equatable {
+        enum Kind: Equatable {
+            case p2pkh([UInt8])  // 20-byte pubkey hash
+            case p2sh([UInt8])   // 20-byte script hash
+            case p2wpkh([UInt8]) // v0, 20-byte witness program
+            case p2wsh([UInt8])  // v0, 32-byte witness program
+            case p2tr([UInt8])   // v1, 32-byte Taproot x-only pubkey
+        }
+
+        let kind: Kind
+        let isTestnet: Bool
+        let canonicalAddress: String
+
+        var scriptPubKey: [UInt8] {
+            switch kind {
+            case .p2pkh(let h): return BitcoinScript.p2pkh(hash160: h)
+            case .p2sh(let h): return BitcoinScript.p2sh(scriptHash: h)
+            case .p2wpkh(let h): return BitcoinScript.p2wpkh(hash160: h)
+            case .p2wsh(let h): return BitcoinScript.p2wsh(scriptHash32: h)
+            case .p2tr(let k): return BitcoinScript.p2tr(outputKey32: k)
             }
-            return Parsed(type: .p2wpkh, hash160: segwit.program)
+        }
+
+        /// Output serialized weight contribution in vBytes.
+        var outputSizeVBytes: Int {
+            switch kind {
+            case .p2pkh: return 34
+            case .p2sh: return 32
+            case .p2wpkh: return 31
+            case .p2wsh, .p2tr: return 43
+            }
+        }
+    }
+
+    /// Parse any valid Bitcoin recipient/lookup address (P2PKH, P2SH, P2WPKH, P2WSH, Taproot P2TR).
+    /// Supports both lowercase and all-uppercase Bech32/Bech32m per BIP-173/350.
+    static func parseRecipient(_ address: String, testnet: Bool? = nil) -> Recipient? {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let segwit = Bech32.decodeSegwitAddress(trimmed) {
+            let isTest: Bool
+            if segwit.hrp == "bc" {
+                isTest = false
+            } else if segwit.hrp == "tb" {
+                isTest = true
+            } else {
+                return nil
+            }
+            if let testnet, testnet != isTest { return nil }
+            let canonical = trimmed.lowercased()
+            if segwit.witnessVersion == 0 && segwit.program.count == 20 {
+                return Recipient(kind: .p2wpkh(segwit.program), isTestnet: isTest, canonicalAddress: canonical)
+            }
+            if segwit.witnessVersion == 0 && segwit.program.count == 32 {
+                return Recipient(kind: .p2wsh(segwit.program), isTestnet: isTest, canonicalAddress: canonical)
+            }
+            if segwit.witnessVersion == 1 && segwit.program.count == 32 {
+                return Recipient(kind: .p2tr(segwit.program), isTestnet: isTest, canonicalAddress: canonical)
+            }
+            return nil
         }
         if let payload = Base58.decodeCheck(trimmed), payload.count == 21 {
+            let body = Array(payload[1...])
             switch payload[0] {
             case 0x00:
                 guard testnet != true else { return nil }
-                return Parsed(type: .p2pkh, hash160: Array(payload[1...]))
+                return Recipient(kind: .p2pkh(body), isTestnet: false, canonicalAddress: trimmed)
             case 0x6f:
                 guard testnet != false else { return nil }
-                return Parsed(type: .p2pkh, hash160: Array(payload[1...]))
+                return Recipient(kind: .p2pkh(body), isTestnet: true, canonicalAddress: trimmed)
             case 0x05:
                 guard testnet != true else { return nil }
-                return Parsed(type: .p2shP2wpkh, hash160: Array(payload[1...]))
+                return Recipient(kind: .p2sh(body), isTestnet: false, canonicalAddress: trimmed)
             case 0xc4:
                 guard testnet != false else { return nil }
-                return Parsed(type: .p2shP2wpkh, hash160: Array(payload[1...]))
+                return Recipient(kind: .p2sh(body), isTestnet: true, canonicalAddress: trimmed)
             default:
                 return nil
             }
         }
         return nil
+    }
+
+    /// Parse a bech32 or base58check spendable Bitcoin address (P2PKH / P2SH-P2WPKH / P2WPKH).
+    /// When `testnet` is provided, enforces matching network prefix (`bc` / `0x00` / `0x05` vs `tb` / `0x6f` / `0xc4`).
+    static func parse(_ address: String, testnet: Bool? = nil) -> Parsed? {
+        guard let recipient = parseRecipient(address, testnet: testnet) else { return nil }
+        switch recipient.kind {
+        case .p2pkh(let h):
+            return Parsed(type: .p2pkh, hash160: h, isTestnet: recipient.isTestnet, canonicalAddress: recipient.canonicalAddress)
+        case .p2sh(let h):
+            return Parsed(type: .p2shP2wpkh, hash160: h, isTestnet: recipient.isTestnet, canonicalAddress: recipient.canonicalAddress)
+        case .p2wpkh(let h):
+            return Parsed(type: .p2wpkh, hash160: h, isTestnet: recipient.isTestnet, canonicalAddress: recipient.canonicalAddress)
+        case .p2wsh, .p2tr:
+            return nil
+        }
     }
 
     /// Hash160 of a public key for the given address type.
@@ -90,9 +165,11 @@ enum BTCAddress {
     struct PrivateKeyInfo: Equatable {
         let key: U256
         let compressed: Bool
+        /// Non-nil for WIF keys (`false` = mainnet `0x80`, `true` = testnet `0xef`); `nil` for raw 64-hex keys.
+        let isTestnetWIF: Bool?
     }
 
-    /// Parse a WIF-encoded private key (preserving compression flag) or raw 32-byte hex (compressed).
+    /// Parse a WIF-encoded private key (preserving compression flag & network prefix) or raw 32-byte hex (compressed).
     static func parsePrivateKeyInfo(_ text: String) -> PrivateKeyInfo? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // WIF
@@ -103,12 +180,12 @@ enum BTCAddress {
             guard payload[0] == 0x80 || payload[0] == 0xef else { return nil }
             let keyBytes = Array(payload[1..<33])
             guard let d = U256(bytes32BE: keyBytes), Secp256k1.isValidPrivateKey(d) else { return nil }
-            return PrivateKeyInfo(key: d, compressed: isCompressed)
+            return PrivateKeyInfo(key: d, compressed: isCompressed, isTestnetWIF: payload[0] == 0xef)
         }
         // Raw hex
         if let bytes = Hex.decode(trimmed), bytes.count == 32,
            let d = U256(bytes32BE: bytes), Secp256k1.isValidPrivateKey(d) {
-            return PrivateKeyInfo(key: d, compressed: true)
+            return PrivateKeyInfo(key: d, compressed: true, isTestnetWIF: nil)
         }
         return nil
     }
@@ -160,12 +237,21 @@ enum ETHAddress {
         return out
     }
 
+    /// Canonical EIP-55 checksummed "0x..." address string for any valid ETH address input.
+    static func canonical(_ text: String) -> String? {
+        guard let bytes = parse(text) else { return nil }
+        return toChecksumHex(bytes)
+    }
+
     /// Parse "0x..."/"..." address. Mixed-case input must have a valid EIP-55
     /// checksum; lowercase/uppercase-only input is accepted as-is.
     static func parse(_ text: String) -> [UInt8]? {
         var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("0x") || s.hasPrefix("0X") { s.removeFirst(2) }
-        guard s.count == 40, let bytes = Hex.decode(s) else { return nil }
+        guard s.count == 40,
+              s.unicodeScalars.allSatisfy({ (48...57).contains($0.value) || (65...70).contains($0.value) || (97...102).contains($0.value) }),
+              let bytes = Hex.decode(s),
+              bytes.count == 20 else { return nil }
         let hasUpper = s.contains(where: { $0 >= "A" && $0 <= "F" })
         let hasLower = s.contains(where: { $0 >= "a" && $0 <= "f" })
         if hasUpper && hasLower {

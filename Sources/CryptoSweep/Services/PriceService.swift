@@ -12,6 +12,7 @@ final class PriceService {
     private var cache: [String: Quote] = [:]
     private var lastFailureAt: Date?
     private var providers: ProviderConfig
+    private var generation: UInt64 = 0
 
     init(providers: ProviderConfig) {
         self.providers = providers
@@ -23,9 +24,23 @@ final class PriceService {
                 || self.providers.priceApiKey.trimmingCharacters(in: .whitespacesAndNewlines) != providers.priceApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             self.providers = providers
             if endpointChanged {
+                generation &+= 1
                 cache.removeAll()
                 lastFailureAt = nil
             }
+        }
+    }
+
+    /// Synchronous read-only lookup of currently cached quotes (used for instant fiat switching).
+    func cachedPrices(ids: [String], fiat: FiatCurrency) -> [String: Double] {
+        lock.withLock {
+            var res: [String: Double] = [:]
+            for id in ids where !id.isEmpty {
+                if let quote = cache[id], let val = (fiat == .usd ? quote.usd : quote.cny) {
+                    res[id] = val
+                }
+            }
+            return res
         }
     }
 
@@ -38,6 +53,7 @@ final class PriceService {
         case "USDT": return "tether"
         case "USDC": return "usd-coin"
         case "BNB": return "binancecoin"
+        case "POL", "MATIC": return "polygon-ecosystem-token"
         case "SOL": return "solana"
         case "XRP": return "ripple"
         case "DOGE": return "dogecoin"
@@ -54,7 +70,7 @@ final class PriceService {
         guard !uniqueIDs.isEmpty else { return [:] }
 
         let now = Date()
-        let (activeProviders, initialResult, missing, inCooldown): (ProviderConfig, [String: Double], [String], Bool) = lock.withLock {
+        let (activeProviders, startGen, initialResult, missing, inCooldown): (ProviderConfig, UInt64, [String: Double], [String], Bool) = lock.withLock {
             let p = self.providers
             let ttl = TimeInterval(p.priceCacheSeconds)
             var res: [String: Double] = [:]
@@ -71,7 +87,7 @@ final class PriceService {
                 }
             }
             let coolingDown = self.lastFailureAt.map { now.timeIntervalSince($0) < min(ttl, 60.0) } ?? false
-            return (p, res, miss, coolingDown)
+            return (p, self.generation, res, miss, coolingDown)
         }
         var result = initialResult
 
@@ -86,19 +102,47 @@ final class PriceService {
                 }
                 return result
             }
-            if let fetched = try? await fetch(ids: missing, providers: activeProviders) {
+            do {
+                let fetched = try await fetch(ids: missing, providers: activeProviders)
+                let fetchedAt = Date()
                 lock.withLock {
+                    guard self.generation == startGen else { return }
                     lastFailureAt = nil
                     for (id, pair) in fetched {
-                        let quote = Quote(cny: pair.cny, usd: pair.usd, fetchedAt: now)
+                        let quote = Quote(cny: pair.cny, usd: pair.usd, fetchedAt: fetchedAt)
                         cache[id] = quote
                         if let val = (fiat == .usd ? quote.usd : quote.cny) {
                             result[id] = val
                         }
                     }
                 }
-            } else {
+            } catch is CancellationError {
                 lock.withLock {
+                    for id in missing {
+                        if let quote = cache[id], let val = (fiat == .usd ? quote.usd : quote.cny) {
+                            result[id] = val
+                        }
+                    }
+                }
+            } catch let urlErr as URLError where urlErr.code == .cancelled {
+                lock.withLock {
+                    for id in missing {
+                        if let quote = cache[id], let val = (fiat == .usd ? quote.usd : quote.cny) {
+                            result[id] = val
+                        }
+                    }
+                }
+            } catch let nsErr as NSError where nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                lock.withLock {
+                    for id in missing {
+                        if let quote = cache[id], let val = (fiat == .usd ? quote.usd : quote.cny) {
+                            result[id] = val
+                        }
+                    }
+                }
+            } catch {
+                lock.withLock {
+                    guard self.generation == startGen else { return }
                     lastFailureAt = Date()
                     for id in missing {
                         if let quote = cache[id], let val = (fiat == .usd ? quote.usd : quote.cny) {

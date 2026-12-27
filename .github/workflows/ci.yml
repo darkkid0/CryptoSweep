@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build-and-selftest:
     name: Build & SelfTest (macOS arm64)
@@ -21,11 +24,42 @@ jobs:
           chmod +x build.sh
           ./build.sh
 
-      - name: Verify signature & Info.plist
+      - name: Verify signature, architecture & Info.plist
         run: |
           plutil -lint CryptoSweep.app/Contents/Info.plist
+          lipo -info CryptoSweep.app/Contents/MacOS/cryptosweep | grep -q arm64
           codesign --verify --deep --strict CryptoSweep.app
 
-      - name: Run offline self-tests
+      - name: Run offline self-tests & CLI smoke tests
         run: |
-          ./CryptoSweep.app/Contents/MacOS/cryptosweep selftest
+          BIN="./CryptoSweep.app/Contents/MacOS/cryptosweep"
+          "$BIN" selftest
+          "$BIN" help >/dev/null
+          "$BIN" generate --chain tron >/dev/null
+          python3 -m json.tool config.example.json >/dev/null
+          # Verify config.example.json decodes cleanly (placeholder secrets fail resolution, not JSON parsing)
+          EXAMPLE_OUT="$(CRYPTOSWEEP_CONFIG="$(pwd)/config.example.json" "$BIN" derive 2>&1 || true)"
+          echo "$EXAMPLE_OUT" | grep -q "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+          if echo "$EXAMPLE_OUT" | grep -q "配置文件解析失败"; then
+            echo "error: config.example.json failed to decode" >&2
+            exit 1
+          fi
+          # End-to-end closed-loop generate --save + derive smoke test in an isolated temp config
+          TMP_CFG="$(mktemp -d)/config.json"
+          CRYPTOSWEEP_CONFIG="$TMP_CFG" "$BIN" generate --chain tron --save >/dev/null
+          CRYPTOSWEEP_CONFIG="$TMP_CFG" "$BIN" derive | grep -q "收款冷钱包"
+          rm -rf "$(dirname "$TMP_CFG")"
+          set +e
+          "$BIN" --sweep >/dev/null 2>&1; RC1=$?
+          "$BIN" --sweep --tick >/dev/null 2>&1; RC2=$?
+          "$BIN" --tick --sweep demo >/dev/null 2>&1; RC3=$?
+          "$BIN" --sweep a --sweep b >/dev/null 2>&1; RC4=$?
+          "$BIN" generate --bogus >/dev/null 2>&1; RC5=$?
+          "$BIN" generate --chain btc --chain eth >/dev/null 2>&1; RC6=$?
+          set -e
+          test "$RC1" -eq 2
+          test "$RC2" -eq 2
+          test "$RC3" -eq 2
+          test "$RC4" -eq 2
+          test "$RC5" -eq 2
+          test "$RC6" -eq 2

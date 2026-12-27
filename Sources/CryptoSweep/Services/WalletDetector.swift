@@ -13,7 +13,7 @@ struct WalletCandidate: Identifiable, Equatable {
     let id: String
     let chain: Chain
     let btcAddressType: BTCAddressType?
-    let token: TokenConfig?
+    var token: TokenConfig?
     let address: String
     let derivationPath: String
     let title: String
@@ -147,14 +147,22 @@ enum WalletAutoDetector {
                 derived = d
             }
             let candidates = candidatesFromPublicKey(derived.publicKey, compressed: true, path: trimmedPath, testnet: testnet)
-            let isTestnetKey = trimmed.hasPrefix("tprv")
+            let isTestnetKey = parsed.isTestnetVersion
+            let hint: String
+            if isTestnetKey != testnet {
+                hint = isTestnetKey
+                    ? "检测到 tprv 测试网扩展私钥，如用于 BTC 请先在设置中开启「使用测试网地址」"
+                    : "检测到 xprv 主网扩展私钥，如用于 BTC 请在设置中关闭「使用测试网地址」"
+            } else {
+                hint = "请在下方选择对应的钱包类型与链"
+            }
             return WalletDetectionResult(
                 sourceKind: .xprv,
                 inputMode: .xprv,
                 normalizedInput: trimmed,
                 candidates: candidates,
                 badgeText: isTestnetKey ? "已识别：tprv 测试网扩展私钥" : "已识别：xprv 扩展私钥",
-                hintText: "请在下方选择对应的钱包类型与链"
+                hintText: hint
             )
         }
         if trimmed.hasPrefix("xpub") || trimmed.hasPrefix("tpub") {
@@ -168,16 +176,25 @@ enum WalletAutoDetector {
             )
         }
 
-        // 3) Query-only wallet addresses (BTC / ETH / TRON).
-        if let parsedBTC = BTCAddress.parse(trimmed, testnet: nil) {
-            let isTestnetAddr = BTCAddress.parse(trimmed, testnet: true) != nil
-            let label = btcTypeLabel(parsedBTC.type)
+        // 3) Query-only wallet addresses (BTC / ETH / TRON — including P2WSH, Taproot, uppercase Bech32).
+        if let recipientBTC = BTCAddress.parseRecipient(trimmed, testnet: nil) {
+            let parsedBTC = BTCAddress.parse(trimmed, testnet: nil)
+            let isTestnetAddr = recipientBTC.isTestnet
+            let label: String
+            let idSuffix: String
+            switch recipientBTC.kind {
+            case .p2pkh: label = "P2PKH"; idSuffix = "p2pkh"
+            case .p2sh: label = "P2SH-P2WPKH"; idSuffix = "p2shP2wpkh"
+            case .p2wpkh: label = "P2WPKH"; idSuffix = "p2wpkh"
+            case .p2wsh: label = "P2WSH"; idSuffix = "p2wsh"
+            case .p2tr: label = "Taproot (P2TR)"; idSuffix = "p2tr"
+            }
             let candidate = WalletCandidate(
-                id: "btc-\(parsedBTC.type.rawValue)",
+                id: "btc-\(idSuffix)",
                 chain: .btc,
-                btcAddressType: parsedBTC.type,
+                btcAddressType: parsedBTC?.type,
                 token: nil,
-                address: trimmed,
+                address: recipientBTC.canonicalAddress,
                 derivationPath: "",
                 title: "Bitcoin · \(label)",
                 subtitle: "仅查询（无私钥）"
@@ -188,7 +205,7 @@ enum WalletAutoDetector {
             return WalletDetectionResult(
                 sourceKind: .btcAddress(isTestnetPrefix: isTestnetAddr),
                 inputMode: .addressOnly,
-                normalizedInput: trimmed,
+                normalizedInput: recipientBTC.canonicalAddress,
                 candidates: [candidate],
                 badgeText: "已识别：Bitcoin \(label) 地址（仅查询）",
                 hintText: mismatchHint
@@ -325,7 +342,8 @@ enum WalletAutoDetector {
     /// when a chain actually has balance or activation), optional token overrides, and a summary.
     static func probeBalances(
         candidates: [WalletCandidate],
-        providers: ProviderConfig
+        providers: ProviderConfig,
+        testnet: Bool = false
     ) async -> (
         candidates: [WalletCandidate],
         bestCandidateID: String?,
@@ -333,10 +351,10 @@ enum WalletAutoDetector {
         tokenOverrideForTRC20: TokenConfig?,
         summaryHint: String
     ) {
-        let btcApi = BtcApi(base: providers.btcApiBase)
+        let btcApi = BtcApi(base: providers.btcApiBase, testnet: testnet)
         let ethApi = EthApi(rpc: providers.ethRpc, chainIdOverride: providers.ethChainId)
         let explorerApi = ExplorerApi(explorerApiKey: providers.explorerApiKey)
-        let tronApi = TronApi(base: providers.tronApiBase, apiKey: providers.tronApiKey)
+        let tronApi = TronApi(base: providers.tronApiBase, apiKey: providers.tronApiKey, testnet: testnet)
         let priceService = PriceService(providers: providers)
 
         var updated = candidates
@@ -358,12 +376,13 @@ enum WalletAutoDetector {
         // Launch BTC, ETH/ERC20, TRON/TRC20, and price probes concurrently.
         var btcBalances: [String: UInt64] = [:]
         var ethNativeBal: U256?
+        var ethChainMeta: EVMNetworkPreset.ChainMetadata?
         var ethBestToken: (entry: TokenCatalog.Entry, raw: U256, usdRate: Double?)?
         var ethTokensQueried = false
         var tronOverview: TronApi.AccountOverview?
 
         let pricesTask = Task {
-            await priceService.pricesCNY(ids: ["bitcoin", "ethereum", "tron", "tether", "usd-coin"])
+            await priceService.pricesCNY(ids: ["bitcoin", "ethereum", "tron", "tether", "usd-coin", "binancecoin", "polygon-ecosystem-token"])
         }
 
         await withTaskGroup(of: (String, UInt64?).self) { group in
@@ -380,41 +399,41 @@ enum WalletAutoDetector {
         }
 
         if let owner = ethAddrBytes {
-            let usdtContract = ETHAddress.parse(TokenConfig.usdt.contract)
-            let usdcContract = ETHAddress.parse(TokenConfig.usdc.contract)
             async let native = try? ethApi.balance(address: owner)
-            async let chainId = try? ethApi.chainId()
-            async let usdt: U256? = {
-                guard let c = usdtContract else { return nil }
-                return try? await ethApi.erc20Balance(contract: c, owner: owner)
-            }()
-            async let usdc: U256? = {
-                guard let c = usdcContract else { return nil }
-                return try? await ethApi.erc20Balance(contract: c, owner: owner)
-            }()
+            async let chainIdTask = try? ethApi.chainId()
             ethNativeBal = await native
-            let resolvedChainId = await chainId
-            if resolvedChainId == 1, let bsTokens = try? await explorerApi.ethTokenBalances(address20: owner) {
-                ethTokensQueried = true
-                for t in bsTokens {
-                    if let known = TokenCatalog.lookupEth(contract: t.contract) {
-                        if known.symbol == "USDT" || ethBestToken == nil {
-                            ethBestToken = (known, t.balanceRaw, t.exchangeRateUSD)
-                            if known.symbol == "USDT" { break }
+            let resolvedChainId = (await chainIdTask) ?? providers.ethChainId
+            if let resolvedChainId {
+                ethChainMeta = EVMNetworkPreset.metadata(for: resolvedChainId)
+            }
+            if resolvedChainId == 1 {
+                if let bsTokens = try? await explorerApi.ethTokenBalances(address20: owner) {
+                    ethTokensQueried = true
+                    for t in bsTokens {
+                        if let known = TokenCatalog.lookupEth(contract: t.contract) {
+                            if known.symbol == "USDT" || ethBestToken == nil {
+                                ethBestToken = (known, t.balanceRaw, t.exchangeRateUSD)
+                                if known.symbol == "USDT" { break }
+                            }
+                        } else if let rate = t.exchangeRateUSD, rate > 0, ethBestToken == nil {
+                            ethBestToken = (TokenCatalog.Entry(symbol: t.symbol, contract: t.contract, decimals: t.decimals, priceId: ""), t.balanceRaw, rate)
                         }
-                    } else if let rate = t.exchangeRateUSD, rate > 0, ethBestToken == nil {
-                        ethBestToken = (TokenCatalog.Entry(symbol: t.symbol, contract: t.contract, decimals: t.decimals, priceId: ""), t.balanceRaw, rate)
+                    }
+                } else {
+                    let usdtContract = ETHAddress.parse(TokenConfig.usdt.contract)
+                    let usdcContract = ETHAddress.parse(TokenConfig.usdc.contract)
+                    let u: U256? = if let c = usdtContract { try? await ethApi.erc20Balance(contract: c, owner: owner) } else { nil }
+                    let cBal: U256? = if let c = usdcContract { try? await ethApi.erc20Balance(contract: c, owner: owner) } else { nil }
+                    if u != nil || cBal != nil { ethTokensQueried = true }
+                    if let u, !u.isZero {
+                        ethBestToken = (TokenCatalog.lookupEth(contract: TokenConfig.usdt.contract)!, u, nil)
+                    } else if let cBal, !cBal.isZero {
+                        ethBestToken = (TokenCatalog.lookupEth(contract: TokenConfig.usdc.contract)!, cBal, nil)
                     }
                 }
-            } else {
-                let u = await usdt
-                let cBal = await usdc
-                if u != nil || cBal != nil { ethTokensQueried = true }
-                if let u, !u.isZero {
-                    ethBestToken = (TokenCatalog.lookupEth(contract: TokenConfig.usdt.contract)!, u, nil)
-                } else if let cBal, !cBal.isZero {
-                    ethBestToken = (TokenCatalog.lookupEth(contract: TokenConfig.usdc.contract)!, cBal, nil)
-                }
+            } else if resolvedChainId != nil {
+                // Non-mainnet EVM chain: do NOT probe Ethereum L1 USDT/USDC contracts.
+                ethTokensQueried = true
             }
         }
 
@@ -429,15 +448,31 @@ enum WalletAutoDetector {
         }
         var trcBestToken: (entry: TokenCatalog.Entry, raw: U256)?
         if let overview = tronOverview {
-            for item in overview.trc20Balances {
-                if let known = TokenCatalog.lookupTron(contract: item.contract) {
-                    if known.symbol == "USDT" || trcBestToken == nil {
-                        trcBestToken = (known, item.raw)
-                        if known.symbol == "USDT" { break }
+            if overview.isActivated {
+                for item in overview.trc20Balances {
+                    if let known = TokenCatalog.lookupTron(contract: item.contract) {
+                        if known.symbol == "USDT" || trcBestToken == nil {
+                            trcBestToken = (known, item.raw)
+                            if known.symbol == "USDT" { break }
+                        }
                     }
                 }
+            } else if !testnet, let addr = tronAddrStr, let raw21 = TRONAddress.parse(addr) {
+                // Unactivated mainnet TRON addresses return `data: []` from `/v1/accounts` even when
+                // holding USDT/USDC, so probe USDT & USDC directly via contract call.
+                let ownerTvm20 = Array(raw21[1...])
+                for fallbackToken in [TokenConfig.tronUsdt, TokenConfig.tronUsdc] {
+                    guard let c21 = TRONAddress.parse(fallbackToken.contract),
+                          let raw = try? await tronApi.trc20Balance(contract21: c21, ownerTvm20: ownerTvm20),
+                          !raw.isZero,
+                          let known = TokenCatalog.lookupTron(contract: fallbackToken.contract) else {
+                        continue
+                    }
+                    trcBestToken = (known, raw)
+                    if known.symbol == "USDT" { break }
+                }
             }
-            if let trcTok = trcBestToken, prices[trcTok.entry.priceId] == nil {
+            if !testnet, let trcTok = trcBestToken, prices[trcTok.entry.priceId] == nil {
                 let extra = await priceService.pricesCNY(ids: [trcTok.entry.priceId])
                 for (k, v) in extra { prices[k] = v }
             }
@@ -455,7 +490,7 @@ enum WalletAutoDetector {
                     let display = Double(sats) / 1e8
                     updated[i].hasBalance = sats > 0
                     updated[i].detectedBalance = sats > 0 ? String(format: "%.6g BTC", display) : "0 BTC"
-                    if sats > 0, let p = prices["bitcoin"] {
+                    if !testnet, sats > 0, let p = prices["bitcoin"] {
                         updated[i].estimatedCNY = display * p
                     }
                 } else {
@@ -464,9 +499,11 @@ enum WalletAutoDetector {
             case .eth:
                 if let wei = ethNativeBal {
                     let display = wei.toDouble(decimals: 18)
+                    let sym = ethChainMeta?.nativeSymbol ?? "ETH"
                     updated[i].hasBalance = !wei.isZero
-                    updated[i].detectedBalance = !wei.isZero ? String(format: "%.6g ETH", display) : "0 ETH"
-                    if !wei.isZero, let p = prices["ethereum"] {
+                    updated[i].detectedBalance = !wei.isZero ? String(format: "%.6g %@", display, sym) : "0 \(sym)"
+                    if !wei.isZero, let meta = ethChainMeta, !meta.isTestnet,
+                       let pid = meta.nativePriceId, let p = prices[pid] {
                         updated[i].estimatedCNY = display * p
                     }
                 } else {
@@ -482,14 +519,16 @@ enum WalletAutoDetector {
                     } else if let usd = tok.usdRate, let fx = tetherCNY {
                         updated[i].estimatedCNY = display * usd * fx
                     }
-                    tokenOverrideERC20 = TokenConfig(
+                    let tokConfig = TokenConfig(
                         symbol: tok.entry.symbol,
                         contract: tok.entry.contract,
                         decimals: tok.entry.decimals,
                         priceId: tok.entry.priceId
                     )
+                    updated[i].token = tokConfig
+                    tokenOverrideERC20 = tokConfig
                 } else if ethTokensQueried {
-                    updated[i].detectedBalance = "0 ERC20"
+                    updated[i].detectedBalance = (ethChainMeta?.chainId ?? 1) == 1 ? "0 ERC20" : "需指定合约"
                 } else {
                     updated[i].detectedBalance = "查询失败"
                 }
@@ -501,7 +540,7 @@ enum WalletAutoDetector {
                     updated[i].detectedBalance = overview.trxSun > 0
                         ? String(format: "%.6g TRX", display)
                         : (overview.isActivated ? "0 TRX（已激活）" : "0 TRX")
-                    if overview.trxSun > 0, let p = prices["tron"] {
+                    if !testnet, overview.trxSun > 0, let p = prices["tron"] {
                         updated[i].estimatedCNY = display * p
                     }
                 } else {
@@ -513,15 +552,17 @@ enum WalletAutoDetector {
                     updated[i].hasBalance = true
                     updated[i].isActivated = tronOverview?.isActivated ?? false
                     updated[i].detectedBalance = String(format: "%.6g %@", display, tok.entry.symbol)
-                    if let p = prices[tok.entry.priceId] {
+                    if !testnet, let p = prices[tok.entry.priceId] {
                         updated[i].estimatedCNY = display * p
                     }
-                    tokenOverrideTRC20 = TokenConfig(
+                    let tokConfig = TokenConfig(
                         symbol: tok.entry.symbol,
                         contract: tok.entry.contract,
                         decimals: tok.entry.decimals,
                         priceId: tok.entry.priceId
                     )
+                    updated[i].token = tokConfig
+                    tokenOverrideTRC20 = tokConfig
                 } else if let overview = tronOverview {
                     updated[i].isActivated = overview.isActivated
                     updated[i].detectedBalance = "0 TRC20"

@@ -29,9 +29,10 @@ struct EthereumTx {
 
     /// Sign and produce the raw transaction bytes (0x02 || rlp([..., r, s, yParity])).
     func signedRaw(privateKey: U256) -> [UInt8]? {
+        guard to.count == 20 else { return nil }
         let payload = signingPayload()
         let hash = Hashing.keccak256(payload)
-        guard let sig = Secp256k1.sign(hash32: hash, priv: privateKey) else { return nil }
+        guard let sig = Secp256k1.sign(hash32: hash, priv: privateKey), sig.recid < 2 else { return nil }
         var contents = [UInt8]()
         contents += RLP.encode(int: chainId)
         contents += RLP.encode(int: nonce)
@@ -59,6 +60,7 @@ struct EthereumTx {
 /// ERC-20 call data builders.
 enum ERC20 {
     static func transferData(to: [UInt8], amount: U256) -> [UInt8] {
+        precondition(to.count == 20, "ERC20 recipient must be 20 bytes")
         var data = Hex.decode("a9059cbb")!
         data += pad32(to)
         data += pad32(amount.bytes32)
@@ -66,6 +68,7 @@ enum ERC20 {
     }
 
     static func balanceOfData(owner: [UInt8]) -> [UInt8] {
+        precondition(owner.count == 20, "ERC20 owner must be 20 bytes")
         var data = Hex.decode("70a08231")!
         data += pad32(owner)
         return data

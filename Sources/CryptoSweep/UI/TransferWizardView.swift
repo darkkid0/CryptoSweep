@@ -38,6 +38,7 @@ struct TransferWizardView: View {
     @State private var sendAllByAsset: [String: Bool] = [:]
     @State private var amountTextByAsset: [String: String] = [:]
     @State private var nativeGasReserveInput = ""
+    @State private var btcExcessReserveSats: U256? = nil
 
     // Step 2: destination & inline create-and-verify vault flow
     @State private var useManualAddress = false
@@ -54,12 +55,30 @@ struct TransferWizardView: View {
     @State private var feeEstimates: [String: TransferFeeEstimate] = [:]
     @State private var isEstimatingFees = false
     @State private var estimateTask: Task<Void, Never>?
+    @State private var estimateToken = 0
     @State private var tronResource: TronApi.AccountResource?
 
-    // Step 4: batch execution state
+    // Step 4: batch execution state (frozen at startExecution so mid-flight edits cannot mutate display)
+    @State private var executionStarted = false
     @State private var executionPlan: [BatchTransferPlanItem] = []
     @State private var executionResults: [String: BatchTransferOutcomeItem] = [:]
+    @State private var executedTargetAddress: String = ""
+    @State private var executedDryRun: Bool = false
     @State private var executionFinished = false
+
+    init(
+        model: AppModel,
+        walletID: String,
+        preselectedAssetID: String?,
+        jumpToConfirmIfReady: Bool,
+        initialSnapshot: AddressLookupResult? = nil
+    ) {
+        self.model = model
+        self.walletID = walletID
+        self.preselectedAssetID = preselectedAssetID
+        self.jumpToConfirmIfReady = jumpToConfirmIfReady
+        _liveSnapshot = State(initialValue: initialSnapshot)
+    }
 
     private var runtime: WalletRuntime? {
         model.runtimes.first(where: { $0.id == walletID })
@@ -112,6 +131,7 @@ struct TransferWizardView: View {
         }
         .frame(width: 610)
         .frame(minHeight: 540, maxHeight: 740)
+        .interactiveDismissDisabled((step == .execute && !executionFinished) || isCreatingVault)
         .onAppear {
             initializeIfNeeded()
         }
@@ -139,19 +159,79 @@ struct TransferWizardView: View {
             selectedAssetIDs = [match.asset.id]
             sendAllByAsset[match.asset.id] = false
         } else if jumpToConfirmIfReady {
-            // Pre-select primary (plus eligible extra tokens when configured) for pending auto-transfer approval.
+            // Pre-select primary (respecting `.excess` threshold!) plus TokenCatalog-verified extra tokens when configured.
             var picked: Set<String> = []
+            var pickedPrimary = false
+            var canJumpDirectly = true
             for item in eligible {
-                if item.isPrimary || (rt.config.includeExtraTokensOnAutoTransfer && !item.asset.isNative) {
+                if item.isPrimary {
+                    pickedPrimary = true
                     picked.insert(item.asset.id)
-                    sendAllByAsset[item.asset.id] = true
+                    if rt.config.sweepMode == .excess && rt.config.threshold > 0 {
+                        if let threshRaw = rt.thresholdRaw, item.asset.balanceRaw > threshRaw {
+                            if item.asset.isNative && (item.asset.baseChain == .eth || item.asset.baseChain == .tron) {
+                                // Keep native `.all` + reserve so network gas/activation fees never raid the threshold.
+                                sendAllByAsset[item.asset.id] = true
+                                var reserveRaw = threshRaw
+                                if rt.config.nativeGasReserve > 0,
+                                   let gasBuf = U256.fromDisplay(rt.config.nativeGasReserve, decimals: item.asset.decimals),
+                                   gasBuf > reserveRaw {
+                                    reserveRaw = gasBuf
+                                }
+                                nativeGasReserveInput = Self.formatExactDecimal(reserveRaw, decimals: item.asset.decimals)
+                            } else if item.asset.isNative && item.asset.baseChain == .btc {
+                                if threshRaw >= U256(TxService.btcDustSats) {
+                                    sendAllByAsset[item.asset.id] = true
+                                    btcExcessReserveSats = threshRaw
+                                } else {
+                                    sendAllByAsset[item.asset.id] = false
+                                    amountTextByAsset[item.asset.id] = ""
+                                    canJumpDirectly = false
+                                }
+                            } else {
+                                // ERC-20 / TRC-20 network fees come from ETH/TRX, so exact(balance - threshold) preserves threshold.
+                                let excessRaw = item.asset.balanceRaw.subtracting(threshRaw)
+                                sendAllByAsset[item.asset.id] = false
+                                amountTextByAsset[item.asset.id] = Self.formatExactDecimal(excessRaw, decimals: item.asset.decimals)
+                            }
+                        } else {
+                            // Balance no longer strictly exceeds threshold — stay on Step 1 instead of arming full drain!
+                            sendAllByAsset[item.asset.id] = false
+                            amountTextByAsset[item.asset.id] = ""
+                            canJumpDirectly = false
+                        }
+                    } else {
+                        sendAllByAsset[item.asset.id] = true
+                    }
+                } else if rt.config.includeExtraTokensOnAutoTransfer && !item.asset.isNative {
+                    let catalogVerified = (rt.baseChain == .eth && TokenCatalog.lookupEth(contract: item.asset.contract) != nil)
+                        || (rt.baseChain == .tron && TokenCatalog.lookupTron(contract: item.asset.contract) != nil)
+                    if catalogVerified {
+                        picked.insert(item.asset.id)
+                        sendAllByAsset[item.asset.id] = true
+                    }
                 }
+            }
+            if !pickedPrimary {
+                canJumpDirectly = false
             }
             if picked.isEmpty, let first = eligible.first {
                 picked.insert(first.asset.id)
                 sendAllByAsset[first.asset.id] = true
+                canJumpDirectly = false
             }
             selectedAssetIDs = picked
+            if !canJumpDirectly {
+                // Keep user on Step 1 to inspect amounts cleanly.
+                if (rt.config.chain == .eth || rt.config.chain == .tron),
+                   nativeGasReserveInput.isEmpty,
+                   rt.config.nativeGasReserve > 0,
+                   let resRaw = U256.fromDisplay(rt.config.nativeGasReserve, decimals: rt.decimals) {
+                    nativeGasReserveInput = Self.formatExactDecimal(resRaw, decimals: rt.decimals)
+                }
+                bindInitialTarget(rt: rt)
+                return
+            }
         } else {
             // Default: select all eligible assets if primary is eligible (or first eligible), defaulting to send-all.
             if let primary = eligible.first(where: \.isPrimary) {
@@ -159,8 +239,12 @@ struct TransferWizardView: View {
                 sendAllByAsset[primary.asset.id] = true
                 if rt.config.includeExtraTokensOnAutoTransfer {
                     for item in eligible where !item.asset.isNative {
-                        selectedAssetIDs.insert(item.asset.id)
-                        sendAllByAsset[item.asset.id] = true
+                        let catalogVerified = (rt.baseChain == .eth && TokenCatalog.lookupEth(contract: item.asset.contract) != nil)
+                            || (rt.baseChain == .tron && TokenCatalog.lookupTron(contract: item.asset.contract) != nil)
+                        if catalogVerified {
+                            selectedAssetIDs.insert(item.asset.id)
+                            sendAllByAsset[item.asset.id] = true
+                        }
                     }
                 }
             } else if let first = eligible.first {
@@ -169,11 +253,28 @@ struct TransferWizardView: View {
             }
         }
 
-        if rt.config.nativeGasReserve > 0 {
-            nativeGasReserveInput = String(format: "%g", rt.config.nativeGasReserve)
+        if (rt.config.chain == .eth || rt.config.chain == .tron),
+           nativeGasReserveInput.isEmpty,
+           rt.config.nativeGasReserve > 0,
+           let resRaw = U256.fromDisplay(rt.config.nativeGasReserve, decimals: rt.decimals) {
+            nativeGasReserveInput = Self.formatExactDecimal(resRaw, decimals: rt.decimals)
         }
 
-        // Pre-bind configured target address if present.
+        let destinations = bindInitialTarget(rt: rt)
+
+        // If opened directly from a "待确认转出" notification and both assets & target are valid, jump straight to Step 3.
+        if jumpToConfirmIfReady && validateStep1(entries: entries).ok {
+            let target = currentTargetAddress(rt: rt, destinations: destinations)
+            let v = MonitorEngine.validateRecipient(target, baseChain: rt.baseChain, sourceAddress: rt.resolved.address, testnet: model.config.settings.testnet)
+            if v.isValid && !v.isSelfTransfer {
+                step = .confirm
+                refreshAllFeeEstimates(rt: rt, entries: entries, destinations: destinations)
+            }
+        }
+    }
+
+    @discardableResult
+    private func bindInitialTarget(rt: WalletRuntime) -> [SavedDestination] {
         let configuredTarget = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let destinations = model.savedDestinations(for: rt.baseChain, excludingSource: rt.resolved.address)
         if !configuredTarget.isEmpty {
@@ -191,18 +292,21 @@ struct TransferWizardView: View {
             selectedDestinationID = firstDest.id
             useManualAddress = false
         } else {
-            saveAsDefaultTarget = true
+            saveAsDefaultTarget = !rt.config.isVault
         }
+        return destinations
+    }
 
-        // If opened directly from a "待确认转出" notification and both assets & target are ready, jump straight to Step 3.
-        if jumpToConfirmIfReady && !selectedAssetIDs.isEmpty {
-            let target = currentTargetAddress(rt: rt, destinations: destinations)
-            let v = MonitorEngine.validateRecipient(target, baseChain: rt.baseChain, sourceAddress: rt.resolved.address, testnet: model.config.settings.testnet)
-            if v.isValid && !v.isSelfTransfer {
-                step = .confirm
-                refreshAllFeeEstimates(rt: rt, entries: entries, destinations: destinations)
-            }
+    private static func formatExactDecimal(_ raw: U256, decimals: Int) -> String {
+        guard decimals > 0, let pow10 = U256.pow10(decimals) else { return raw.decimalString }
+        let (whole, frac) = U256.divmodBinary(hi: .zero, lo: raw, v: pow10)
+        if frac.isZero { return whole.decimalString }
+        var fracStr = frac.decimalString
+        if fracStr.count < decimals {
+            fracStr = String(repeating: "0", count: decimals - fracStr.count) + fracStr
         }
+        while fracStr.hasSuffix("0") { fracStr.removeLast() }
+        return "\(whole.decimalString).\(fracStr)"
     }
 
     // MARK: - Header & Stepper
@@ -211,13 +315,13 @@ struct TransferWizardView: View {
         let baseStyle = ChainStyle.forChain(rt.baseChain)
         return SheetHeader(
             icon: "paperplane.circle.fill",
-            tint: ChainStyle.tokenColor(symbol: rt.resolved.symbol, fallback: baseStyle.color),
+            tint: ChainStyle.tokenColor(symbol: rt.displaySymbol, fallback: baseStyle.color),
             title: "转出资产 · \(rt.displayName)",
             subtitle: "\(Format.chainName(rt.config.chain)) · \(Format.shortAddress(rt.resolved.address))"
         ) {
             if step == .selectAssets {
                 Button {
-                    requeryAddress(rt.resolved.address)
+                    requeryAddress(rt: rt)
                 } label: {
                     if isRequerying {
                         HStack(spacing: 5) {
@@ -297,12 +401,26 @@ struct TransferWizardView: View {
         let baseStyle = ChainStyle.forChain(baseChain)
         let eligible = entries.filter { $0.eligibility.isAvailable }
         let ineligible = entries.filter { !$0.eligibility.isAvailable }
-        let unpriced = liveSnapshot?.unpricedItems ?? rt.unpricedTokens
+        let unpriced: [UnpricedTokenItem] = {
+            let items = liveSnapshot?.unpricedItems ?? rt.unpricedTokens
+            guard !rt.primaryContractKey.isEmpty else { return items }
+            return items.filter {
+                TokenCatalog.canonicalContract($0.contract, baseChain: baseChain) != rt.primaryContractKey
+            }
+        }()
         let orderedSelected = orderedSelectedAssets(from: entries)
         let hasTokenAndNative = orderedSelected.contains(where: { !$0.isNative }) && orderedSelected.contains(where: \.isNative)
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                if rt.config.isVault {
+                    BannerCard(
+                        style: .info,
+                        title: "收款冷钱包手动提币",
+                        message: "该钱包已标记为收款冷钱包（自动转出已锁定），您正在进行一次性手动提币，请仔细核对目标地址。",
+                        selectable: false
+                    )
+                }
                 if let queryError {
                     BannerCard(style: .error, title: "刷新余额失败", message: queryError)
                 }
@@ -333,15 +451,16 @@ struct TransferWizardView: View {
                             }
                             Spacer()
                             if eligible.count > 1 {
-                                Button(selectedAssetIDs.count == eligible.count ? "取消全选" : "全选可转币种") {
-                                    if selectedAssetIDs.count == eligible.count {
+                                let eligibleIDs = Set(eligible.map(\.asset.id))
+                                let allEligibleSelected = !eligibleIDs.isEmpty && eligibleIDs.isSubset(of: selectedAssetIDs)
+                                Button(allEligibleSelected ? "取消全选" : "全选可转币种") {
+                                    if allEligibleSelected {
                                         selectedAssetIDs.removeAll()
+                                        btcExcessReserveSats = nil
                                     } else {
-                                        for e in eligible {
-                                            selectedAssetIDs.insert(e.asset.id)
-                                            if sendAllByAsset[e.asset.id] == nil {
-                                                sendAllByAsset[e.asset.id] = true
-                                            }
+                                        selectedAssetIDs = eligibleIDs
+                                        for e in eligible where sendAllByAsset[e.asset.id] == nil {
+                                            sendAllByAsset[e.asset.id] = true
                                         }
                                     }
                                 }
@@ -505,7 +624,12 @@ struct TransferWizardView: View {
         let isSelected = selectedAssetIDs.contains(asset.id)
         let sendAllBinding = Binding<Bool>(
             get: { isSendAll(for: asset.id) },
-            set: { sendAllByAsset[asset.id] = $0 }
+            set: { newVal in
+                sendAllByAsset[asset.id] = newVal
+                if asset.baseChain == .btc && asset.isNative && !newVal {
+                    btcExcessReserveSats = nil
+                }
+            }
         )
         let amountBinding = Binding<String>(
             get: { amountTextByAsset[asset.id] ?? "" },
@@ -517,6 +641,9 @@ struct TransferWizardView: View {
             Button {
                 if isSelected {
                     selectedAssetIDs.remove(asset.id)
+                    if asset.baseChain == .btc && asset.isNative {
+                        btcExcessReserveSats = nil
+                    }
                 } else {
                     selectedAssetIDs.insert(asset.id)
                     if sendAllByAsset[asset.id] == nil {
@@ -592,11 +719,17 @@ struct TransferWizardView: View {
                             .foregroundColor(.secondary)
                     } else {
                         Spacer()
-                        Text(asset.isNative && (baseChain == .btc || baseChain == .eth)
-                             ? "将自动扣除网络手续费"
-                             : "转出全部可用余额")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.secondary)
+                        if asset.baseChain == .btc && asset.isNative, let btcRes = btcExcessReserveSats, !btcRes.isZero {
+                            Text("超额转出（保留 \(Self.formatExactDecimal(btcRes, decimals: 8)) BTC，自动扣矿工费）")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.orange)
+                        } else {
+                            Text(asset.isNative && (baseChain == .btc || baseChain == .eth)
+                                 ? "将自动扣除网络手续费"
+                                 : "转出全部可用余额")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
 
@@ -648,7 +781,7 @@ struct TransferWizardView: View {
                         // Explicit prompt when no saved wallets exist for this chain.
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 10) {
-                                IconWell(systemName: "shield.lefthalf.filled.badge.checkmark", color: .accentColor, size: 38, iconScale: 0.5)
+                                IconWell(systemName: "checkmark.shield.fill", color: .accentColor, size: 38, iconScale: 0.5)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("本地还没有已保存的 \(chainLabel) 收款钱包")
                                         .font(.system(size: 13.5, weight: .semibold))
@@ -854,8 +987,8 @@ struct TransferWizardView: View {
                     )
 
                     let target = currentTargetAddress(rt: rt, destinations: destinations)
-                    if !target.isEmpty && !addressesMatch(target, rt.config.targetAddress, baseChain: baseChain) {
-                        Toggle("同时将该收款钱包设为「\(rt.displayName)」的默认自动转账目标", isOn: $saveAsDefaultTarget)
+                    if !rt.config.isVault && !target.isEmpty && !addressesMatch(target, rt.config.targetAddress, baseChain: baseChain) {
+                        Toggle("同时将该收款钱包设为「\(rt.displayName)」的默认自动转账目标（确认转入时生效）", isOn: $saveAsDefaultTarget)
                             .font(.system(size: 11.5))
                             .padding(.horizontal, 2)
                     }
@@ -872,11 +1005,15 @@ struct TransferWizardView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("创建并验证 \(chainLabel) 收款冷钱包", systemImage: "shield.checkered")
+                Label("创建并验证 \(chainLabel) 收款冷钱包", systemImage: "lock.shield.fill")
                     .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
                 if !isCreatingVault {
                     Button("返回选择列表") {
+                        if let report = vaultReport, report.isLocallyVerified {
+                            selectedDestinationID = "wallet-\(report.wallet.id)"
+                            useManualAddress = false
+                        }
                         showCreateVaultPanel = false
                         vaultReport = nil
                     }
@@ -967,8 +1104,10 @@ struct TransferWizardView: View {
                 }
 
                 if report.isLocallyVerified {
-                    Toggle("同时设为「\(rt.displayName)」的默认自动转账收款目标", isOn: $saveAsDefaultTarget)
-                        .font(.system(size: 11.5))
+                    if !rt.config.isVault {
+                        Toggle("同时设为「\(rt.displayName)」的默认自动转账收款目标（确认转入时生效）", isOn: $saveAsDefaultTarget)
+                            .font(.system(size: 11.5))
+                    }
 
                     HStack(spacing: 8) {
                         Button {
@@ -984,9 +1123,6 @@ struct TransferWizardView: View {
                             selectedDestinationID = "wallet-\(report.wallet.id)"
                             useManualAddress = false
                             showCreateVaultPanel = false
-                            if saveAsDefaultTarget {
-                                model.setWalletTarget(walletID: rt.id, targetAddress: report.address)
-                            }
                             let entries = MonitorEngine.buildWalletTransferAssets(
                                 rt: rt, snapshot: liveSnapshot, tronFeeLimitSun: model.config.settings.tronFeeLimitSun
                             )
@@ -1005,6 +1141,7 @@ struct TransferWizardView: View {
                             runCreateAndVerifyVault(rt: rt)
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(isCreatingVault)
                     }
                 }
             } else {
@@ -1036,7 +1173,7 @@ struct TransferWizardView: View {
                                 Text("正在生成、保存并验证…")
                             }
                         } else {
-                            Label("创建并开始验证", systemImage: "shield.lefthalf.filled.badge.checkmark")
+                            Label("创建并开始验证", systemImage: "checkmark.shield.fill")
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -1119,8 +1256,8 @@ struct TransferWizardView: View {
                                 url: ExplorerURL.address(
                                     targetAddr,
                                     baseChain: baseChain,
-                                    testnet: model.config.settings.testnet,
-                                    evmChainId: model.config.providers.ethChainId
+                                    testnet: (liveSnapshot?.isTestnet ?? false) || model.config.settings.testnet,
+                                    evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId
                                 ),
                                 help: "在区块浏览器中查看收款地址"
                             )
@@ -1213,7 +1350,7 @@ struct TransferWizardView: View {
                     HStack(spacing: 12) {
                         Label("当前可用能量 \(res.energyAvailable) / \(res.energyLimit)", systemImage: "bolt.fill")
                             .foregroundColor(res.energyAvailable >= 65_000 ? .green : .orange)
-                        Label("带宽 \(res.bandwidthAvailable)", systemImage: "waveform.path")
+                        Label("单笔可用带宽 \(res.singleTxBandwidthAvailable)", systemImage: "waveform.path")
                             .foregroundColor(.secondary)
                     }
                     .font(.system(size: 10.5, design: .rounded))
@@ -1249,7 +1386,7 @@ struct TransferWizardView: View {
         let baseChain = rt.baseChain
         let successCount = executionPlan.filter { executionResults[$0.id]?.succeeded == true }.count
         let failCount = executionPlan.filter { executionResults[$0.id]?.error != nil }.count
-        let targetAddr = currentTargetAddress(rt: rt, destinations: destinations)
+        let targetAddr = executedTargetAddress.isEmpty ? currentTargetAddress(rt: rt, destinations: destinations) : executedTargetAddress
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -1257,7 +1394,7 @@ struct TransferWizardView: View {
                     if failCount == 0 && successCount > 0 {
                         BannerCard(
                             style: .success,
-                            title: model.config.settings.sweepDryRun ? "模拟转出全部完成（未广播）" : "转出已全部广播至链上",
+                            title: executedDryRun ? "模拟转出全部完成（未广播）" : "转出已全部广播至链上",
                             message: "共完成 \(successCount) 笔转出 → \(targetAddr)",
                             selectable: true
                         )
@@ -1327,8 +1464,9 @@ struct TransferWizardView: View {
                                         url: ExplorerURL.transaction(
                                             outcome.txid,
                                             baseChain: baseChain,
-                                            testnet: model.config.settings.testnet,
-                                            evmChainId: model.config.providers.ethChainId
+                                            testnet: (liveSnapshot?.isTestnet ?? false) || model.config.settings.testnet,
+                                            evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId,
+                                            isDryRun: outcome.dryRun
                                         ),
                                         help: "在区块浏览器中查看该交易"
                                     )
@@ -1382,6 +1520,13 @@ struct TransferWizardView: View {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("下一步：选择收款钱包") {
+                    queryTask?.cancel()
+                    isRequerying = false
+                    let validIDs = Set(entries.filter { $0.eligibility.isAvailable }.map(\.asset.id))
+                    selectedAssetIDs = selectedAssetIDs.intersection(validIDs)
+                    if !selectedAssetIDs.contains("native") {
+                        btcExcessReserveSats = nil
+                    }
                     step = .selectTarget
                 }
                 .buttonStyle(.borderedProminent)
@@ -1391,6 +1536,11 @@ struct TransferWizardView: View {
                 Button("上一步") {
                     showCreateVaultPanel = false
                     vaultReport = nil
+                    let validIDs = Set(entries.filter { $0.eligibility.isAvailable }.map(\.asset.id))
+                    selectedAssetIDs = selectedAssetIDs.intersection(validIDs)
+                    if !selectedAssetIDs.contains("native") {
+                        btcExcessReserveSats = nil
+                    }
                     step = .selectAssets
                 }
                 .disabled(isCreatingVault)
@@ -1411,9 +1561,6 @@ struct TransferWizardView: View {
                     )
                     let targetOK = v.isValid && !v.isSelfTransfer
                     Button("下一步：确认转入") {
-                        if saveAsDefaultTarget && targetOK {
-                            model.setWalletTarget(walletID: rt.id, targetAddress: target)
-                        }
                         step = .confirm
                         refreshAllFeeEstimates(rt: rt, entries: entries, destinations: destinations)
                     }
@@ -1422,16 +1569,41 @@ struct TransferWizardView: View {
                 }
 
             case .confirm:
+                let currentPlan = buildPlanItems(rt: rt, entries: entries)
+                let step1Check = validateStep1(entries: entries)
+                let planComplete = !currentPlan.isEmpty
+                    && currentPlan.count == selectedAssetIDs.count
+                    && step1Check.ok
+                let targetAddr = currentTargetAddress(rt: rt, destinations: destinations)
+                let targetCheck = MonitorEngine.validateRecipient(
+                    targetAddr,
+                    baseChain: rt.baseChain,
+                    sourceAddress: rt.resolved.address,
+                    testnet: model.config.settings.testnet
+                )
+                let canConfirm = planComplete && targetCheck.isValid && !targetCheck.isSelfTransfer && !executionStarted
                 Button("上一步") {
                     estimateTask?.cancel()
+                    estimateToken += 1
+                    isEstimatingFees = false
                     step = .selectTarget
+                }
+                .disabled(executionStarted)
+                if !planComplete {
+                    Text(step1Check.error ?? "所选币种余额已变化或不可转，请返回第 1 步重新选择")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Button("取消") {
                     estimateTask?.cancel()
+                    estimateToken += 1
+                    isEstimatingFees = false
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+                .disabled(executionStarted)
 
                 Button {
                     startExecution(rt: rt, entries: entries, destinations: destinations)
@@ -1440,6 +1612,7 @@ struct TransferWizardView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(model.config.settings.sweepDryRun ? .orange : .accentColor)
+                .disabled(!canConfirm)
 
             case .execute:
                 Spacer()
@@ -1470,17 +1643,24 @@ struct TransferWizardView: View {
 
     private func parseAmount(for asset: TransferAsset) -> (mode: TransferAmountMode?, error: String?, estimatedFiat: Double?) {
         if isSendAll(for: asset.id) {
+            if asset.baseChain == .btc && asset.isNative, let btcRes = btcExcessReserveSats, !btcRes.isZero {
+                let excessDisplay = asset.balanceRaw > btcRes ? asset.balanceRaw.subtracting(btcRes).toDouble(decimals: 8) : 0
+                return (.all, nil, asset.priceCNY.map { excessDisplay * $0 })
+            }
+            if let nativeRes = parseNativeGasReserveRaw(for: asset) {
+                let sendableDisplay = asset.balanceRaw > nativeRes
+                    ? asset.balanceRaw.subtracting(nativeRes).toDouble(decimals: asset.decimals)
+                    : 0
+                return (.all, nil, asset.priceCNY.map { sendableDisplay * $0 })
+            }
             return (.all, nil, asset.priceCNY.map { asset.balanceDisplay * $0 })
         }
         let trimmed = (amountTextByAsset[asset.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return (nil, "请输入 \(asset.symbol) 转出金额", nil)
         }
-        guard let value = Double(trimmed), value.isFinite, value > 0 else {
-            return (nil, "\(asset.symbol) 金额必须是大于 0 的数字", nil)
-        }
-        guard let raw = U256.fromDisplay(value, decimals: asset.decimals), !raw.isZero else {
-            return (nil, "\(asset.symbol) 金额超出精度范围", nil)
+        guard let raw = U256(decimalString: trimmed, decimals: asset.decimals), !raw.isZero else {
+            return (nil, "\(asset.symbol) 金额格式无效或超出 \(asset.decimals) 位小数精度", nil)
         }
         if raw > asset.balanceRaw {
             return (nil, "\(asset.symbol) 超过可用余额", nil)
@@ -1488,7 +1668,8 @@ struct TransferWizardView: View {
         if asset.baseChain == .btc && asset.isNative && raw < U256(546) {
             return (nil, "BTC 转账金额不能低于 546 sat", nil)
         }
-        return (.exact(raw), nil, asset.priceCNY.map { value * $0 })
+        let estDisplay = raw.toDouble(decimals: asset.decimals)
+        return (.exact(raw), nil, asset.priceCNY.map { estDisplay * $0 })
     }
 
     private func parseNativeGasReserveRaw(for asset: TransferAsset) -> U256? {
@@ -1496,20 +1677,20 @@ struct TransferWizardView: View {
         guard isSendAll(for: asset.id) else { return nil }
         let trimmed = nativeGasReserveInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        guard let val = Double(trimmed), val.isFinite, val > 0 else { return nil }
-        return U256.fromDisplay(val, decimals: asset.decimals)
+        guard let raw = U256(decimalString: trimmed, decimals: asset.decimals), !raw.isZero else { return nil }
+        return raw
     }
 
     private func nativeGasReserveError(for asset: TransferAsset) -> String? {
+        guard asset.isNative && (asset.baseChain == .eth || asset.baseChain == .tron) && isSendAll(for: asset.id) else {
+            return nil
+        }
         let trimmed = nativeGasReserveInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        guard let val = Double(trimmed), val.isFinite, val >= 0 else {
-            return "保底 Gas 留存必须是大于等于 0 的数字"
+        guard let raw = U256(decimalString: trimmed, decimals: asset.decimals) else {
+            return "保底 Gas 留存必须是大于等于 0 且不超过 \(asset.decimals) 位小数的有效数字"
         }
-        guard val > 0 else { return nil }
-        guard let raw = U256.fromDisplay(val, decimals: asset.decimals) else {
-            return "数值超出精度范围"
-        }
+        guard !raw.isZero else { return nil }
         if raw >= asset.balanceRaw {
             return "保底留存不能大于或等于当前可用余额（\(asset.balanceText)）"
         }
@@ -1549,6 +1730,13 @@ struct TransferWizardView: View {
             if asset.isNative, let resErr = nativeGasReserveError(for: asset) {
                 return (false, resErr)
             }
+            if asset.baseChain == .btc && asset.isNative && isSendAll(for: asset.id),
+               let btcRes = btcExcessReserveSats, !btcRes.isZero {
+                guard asset.balanceRaw > btcRes,
+                      asset.balanceRaw.subtracting(btcRes) >= U256(TxService.btcDustSats) else {
+                    return (false, "BTC 可转超额部分不足（需高于保留阈值与 546 sat 粉尘下限）")
+                }
+            }
         }
         return (true, nil)
     }
@@ -1556,14 +1744,28 @@ struct TransferWizardView: View {
     private func buildPlanItems(rt: WalletRuntime, entries: [WalletTransferAssetEntry]) -> [BatchTransferPlanItem] {
         orderedSelectedAssets(from: entries).compactMap { asset in
             guard let mode = parseAmount(for: asset).mode else { return nil }
+            if asset.isNative, nativeGasReserveError(for: asset) != nil { return nil }
             let reserve = parseNativeGasReserveRaw(for: asset)
-            return BatchTransferPlanItem(asset: asset, mode: mode, nativeGasReserveRaw: reserve)
+            let btcReserve: U256? = (asset.baseChain == .btc && asset.isNative && isSendAll(for: asset.id))
+                ? btcExcessReserveSats
+                : nil
+            if let btcRes = btcReserve, !btcRes.isZero {
+                guard asset.balanceRaw > btcRes,
+                      asset.balanceRaw.subtracting(btcRes) >= U256(TxService.btcDustSats) else {
+                    return nil
+                }
+            }
+            return BatchTransferPlanItem(asset: asset, mode: mode, nativeGasReserveRaw: reserve, btcExcessReserveSats: btcReserve)
         }
     }
 
     private func planAmountSummary(_ item: BatchTransferPlanItem) -> String {
         switch item.mode {
         case .all:
+            if let btcRes = item.btcExcessReserveSats, !btcRes.isZero {
+                let resText = Self.formatExactDecimal(btcRes, decimals: 8)
+                return "超额转出（保留 \(resText) BTC）"
+            }
             if let res = item.nativeGasReserveRaw, !res.isZero {
                 let resText = String(format: "%.6g", res.toDouble(decimals: item.asset.decimals))
                 return "全部（保留 \(resText) \(item.asset.symbol)）"
@@ -1589,7 +1791,7 @@ struct TransferWizardView: View {
         let ta = a.trimmingCharacters(in: .whitespacesAndNewlines)
         let tb = b.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ta.isEmpty && !tb.isEmpty else { return false }
-        return baseChain == .eth ? ta.lowercased() == tb.lowercased() : ta == tb
+        return TokenCatalog.canonicalAddressKey(ta, baseChain: baseChain) == TokenCatalog.canonicalAddressKey(tb, baseChain: baseChain)
     }
 
     private func recipientPlaceholder(for baseChain: Chain) -> String {
@@ -1624,26 +1826,46 @@ struct TransferWizardView: View {
         }
     }
 
-    private func requeryAddress(_ address: String) {
+    private func requeryAddress(rt: WalletRuntime) {
+        let address = rt.resolved.address
+        let primaryHint: AddressLookupService.PrimaryTokenHint? = {
+            guard (rt.config.chain == .erc20 || rt.config.chain == .trc20),
+                  let token = rt.config.token else { return nil }
+            return AddressLookupService.PrimaryTokenHint(
+                chain: rt.config.chain,
+                token: token,
+                priceIdOverride: rt.config.priceId
+            )
+        }()
         queryTask?.cancel()
         queryError = nil
         isRequerying = true
         let providers = model.config.providers
         let priceService = model.engine.priceService
         let activeFiat = model.fiatCurrency
+        let isTestnet = model.config.settings.testnet
         queryTask = Task {
             do {
                 let res = try await AddressLookupService.lookup(
                     rawAddress: address,
                     providers: providers,
                     priceService: priceService,
-                    fiat: activeFiat
+                    fiat: activeFiat,
+                    testnet: isTestnet,
+                    primaryToken: primaryHint
                 )
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, step == .selectAssets else { return }
                 isRequerying = false
                 liveSnapshot = res
+                if let rt = runtime {
+                    let refreshed = MonitorEngine.buildWalletTransferAssets(
+                        rt: rt, snapshot: res, tronFeeLimitSun: model.config.settings.tronFeeLimitSun
+                    )
+                    let validIDs = Set(refreshed.filter { $0.eligibility.isAvailable }.map(\.asset.id))
+                    selectedAssetIDs = selectedAssetIDs.intersection(validIDs)
+                }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, step == .selectAssets else { return }
                 isRequerying = false
                 queryError = error.localizedDescription
             }
@@ -1656,27 +1878,32 @@ struct TransferWizardView: View {
         destinations: [SavedDestination]
     ) {
         estimateTask?.cancel()
+        estimateToken += 1
+        let myToken = estimateToken
         let plan = buildPlanItems(rt: rt, entries: entries)
         let target = currentTargetAddress(rt: rt, destinations: destinations)
         feeEstimates = [:]
         isEstimatingFees = true
         estimateTask = Task {
             for item in plan {
-                guard !Task.isCancelled else { return }
-                if let est = await model.engine.estimateTransferFee(
+                guard !Task.isCancelled, myToken == estimateToken else { return }
+                let est = await model.engine.estimateTransferFee(
                     walletID: rt.id,
                     asset: item.asset,
                     amountMode: item.mode,
                     recipient: target.isEmpty ? nil : target,
-                    nativeGasReserveRaw: item.nativeGasReserveRaw ?? .zero
-                ) {
+                    nativeGasReserveRaw: item.nativeGasReserveRaw ?? .zero,
+                    btcExcessReserveSats: item.btcExcessReserveSats ?? .zero
+                )
+                guard !Task.isCancelled, myToken == estimateToken else { return }
+                if let est {
                     feeEstimates[item.asset.id] = est
                     if let r = est.tronResource {
                         tronResource = r
                     }
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, myToken == estimateToken else { return }
             isEstimatingFees = false
         }
     }
@@ -1686,22 +1913,46 @@ struct TransferWizardView: View {
         entries: [WalletTransferAssetEntry],
         destinations: [SavedDestination]
     ) {
+        guard step == .confirm && !executionStarted else { return }
         estimateTask?.cancel()
+        estimateToken += 1
+        isEstimatingFees = false
         let plan = buildPlanItems(rt: rt, entries: entries)
+        let step1Check = validateStep1(entries: entries)
+        let planComplete = !plan.isEmpty && plan.count == selectedAssetIDs.count && step1Check.ok
         let target = currentTargetAddress(rt: rt, destinations: destinations)
-        guard !plan.isEmpty, !target.isEmpty else { return }
+        let targetCheck = MonitorEngine.validateRecipient(
+            target,
+            baseChain: rt.baseChain,
+            sourceAddress: rt.resolved.address,
+            testnet: model.config.settings.testnet
+        )
+        guard planComplete, targetCheck.isValid, !targetCheck.isSelfTransfer else { return }
 
+        executionStarted = true
+        let shouldSaveDefaultTarget = saveAsDefaultTarget && !rt.config.isVault
+        let dryRun = model.config.settings.sweepDryRun
+        let confirmedProviders = model.config.providers
+        let confirmedTestnet = model.config.settings.testnet
+        executedTargetAddress = target
+        executedDryRun = dryRun
         executionPlan = plan
         executionResults = [:]
         executionFinished = false
         step = .execute
 
-        let dryRun = model.config.settings.sweepDryRun
         Task {
             let results = await model.engine.manualTransferBatch(
                 walletID: rt.id,
                 items: plan,
-                recipient: target
+                recipient: target,
+                expectedDryRun: dryRun,
+                expectedAddress: rt.resolved.address,
+                expectedChain: rt.config.chain,
+                expectedContractKey: rt.primaryContractKey,
+                expectedDecimals: rt.decimals,
+                expectedProviders: confirmedProviders,
+                expectedTestnet: confirmedTestnet
             ) { _, itemResult in
                 executionResults[itemResult.id] = itemResult
             }
@@ -1709,7 +1960,26 @@ struct TransferWizardView: View {
                 executionResults[r.id] = r
             }
             executionFinished = true
-            if !dryRun && results.contains(where: \.succeeded) {
+            // Persist default target ONLY after a real (non-dryRun) transfer succeeds,
+            // preserving dry-run side-effect isolation and avoiding any pre-lock race
+            // with Phase 2 auto-transfer before manualTransferBatch acquires locks.
+            let anyRealSuccess = !dryRun && results.contains(where: { $0.succeeded && $0.outcome?.dryRun == false })
+            if anyRealSuccess {
+                if shouldSaveDefaultTarget,
+                   let liveRT = runtime,
+                   !liveRT.config.isVault,
+                   liveRT.baseChain == rt.baseChain,
+                   !addressesMatch(target, liveRT.config.targetAddress, baseChain: liveRT.baseChain) {
+                    let check = MonitorEngine.validateRecipient(
+                        target,
+                        baseChain: liveRT.baseChain,
+                        sourceAddress: liveRT.resolved.address,
+                        testnet: model.config.settings.testnet
+                    )
+                    if check.isValid && !check.isSelfTransfer {
+                        model.setWalletTarget(walletID: liveRT.id, targetAddress: target)
+                    }
+                }
                 Task {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     await model.engine.refreshNow()

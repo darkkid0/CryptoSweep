@@ -41,10 +41,15 @@ struct AddressLookupView: View {
                         TextField("输入任意 BTC / ETH / TRON 地址…", text: $addressInput)
                             .font(.system(size: 12.5, design: .monospaced))
                             .textFieldStyle(.plain)
-                            .onSubmit { startLookup() }
+                            .onSubmit {
+                                if !isLoading { startLookup() }
+                            }
                         if !addressInput.isEmpty {
                             Button {
+                                lookupTask?.cancel()
+                                isLoading = false
                                 addressInput = ""
+                                result = nil
                                 errorMessage = nil
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -219,7 +224,7 @@ struct AddressLookupView: View {
                                         res.address,
                                         baseChain: res.baseChain,
                                         testnet: res.isTestnet,
-                                        evmChainId: model.config.providers.ethChainId
+                                        evmChainId: res.chainId ?? model.config.providers.ethChainId
                                     ),
                                     help: "在区块浏览器中查看该地址"
                                 )
@@ -279,7 +284,7 @@ struct AddressLookupView: View {
                                     )
                                 }
                                 if let unitPrice = h.priceCNY {
-                                    Text(String(format: "单价 %@%.4g", res.fiat.symbol, unitPrice))
+                                    Text("单价 " + Format.unitPrice(unitPrice, currency: res.fiat))
                                         .font(.system(size: 10.5, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
@@ -396,13 +401,15 @@ struct AddressLookupView: View {
         let providers = model.config.providers
         let priceService = model.engine.priceService
         let activeFiat = model.fiatCurrency
+        let isTestnet = model.config.settings.testnet
         lookupTask = Task {
             do {
                 let res = try await AddressLookupService.lookup(
                     rawAddress: trimmed,
                     providers: providers,
                     priceService: priceService,
-                    fiat: activeFiat
+                    fiat: activeFiat,
+                    testnet: isTestnet
                 )
                 guard !Task.isCancelled, myToken == lookupToken else { return }
                 isLoading = false

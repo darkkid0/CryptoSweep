@@ -134,6 +134,18 @@ enum BitcoinScript {
         [0x00, 0x14] + hash160
     }
 
+    /// Native P2WSH scriptPubKey: OP_0 <32>
+    static func p2wsh(scriptHash32: [UInt8]) -> [UInt8] {
+        precondition(scriptHash32.count == 32)
+        return [0x00, 0x20] + scriptHash32
+    }
+
+    /// Taproot P2TR scriptPubKey: OP_1 <32>
+    static func p2tr(outputKey32: [UInt8]) -> [UInt8] {
+        precondition(outputKey32.count == 32)
+        return [0x51, 0x20] + outputKey32
+    }
+
     /// P2SH scriptPubKey: OP_HASH160 <20> OP_EQUAL
     static func p2sh(scriptHash: [UInt8]) -> [UInt8] {
         [0xa9, 0x14] + scriptHash + [0x87]
@@ -181,11 +193,12 @@ enum BitcoinTx {
         return Hashing.sha256d(ser)
     }
 
-    /// BIP-143 digest for witness-v0 inputs.
+    /// BIP-143 digest for witness-v0 inputs (supports all standard sighash flags).
     static func bip143Sighash(tx: Transaction, inputIndex: Int, scriptCode: [UInt8], amountSats: UInt64, sighashType: UInt32 = 1) -> [UInt8] {
         let anyoneCanPay = sighashType & 0x80 != 0
         let isNone = (sighashType & 0x1f) == 0x02
         let isSingle = (sighashType & 0x1f) == 0x03
+        let zeroHash = [UInt8](repeating: 0, count: 32)
 
         var data = [UInt8]()
         data += Transaction.le32Public(UInt32(bitPattern: tx.version))
@@ -197,6 +210,8 @@ enum BitcoinTx {
                 outpoints += Transaction.le32Public(input.prevVout)
             }
             data += Hashing.sha256d(outpoints)
+        } else {
+            data += zeroHash
         }
 
         if !anyoneCanPay && !isNone && !isSingle {
@@ -205,6 +220,8 @@ enum BitcoinTx {
                 sequences += Transaction.le32Public(input.sequence)
             }
             data += Hashing.sha256d(sequences)
+        } else {
+            data += zeroHash
         }
 
         let input = tx.inputs[inputIndex]
@@ -223,6 +240,14 @@ enum BitcoinTx {
                 outputsData += output.scriptPubKey
             }
             data += Hashing.sha256d(outputsData)
+        } else if isSingle && inputIndex < tx.outputs.count {
+            let output = tx.outputs[inputIndex]
+            var singleOut = Transaction.le64Public(output.valueSats)
+            singleOut += Transaction.varint(UInt64(output.scriptPubKey.count))
+            singleOut += output.scriptPubKey
+            data += Hashing.sha256d(singleOut)
+        } else {
+            data += zeroHash
         }
 
         data += Transaction.le32Public(tx.lockTime)

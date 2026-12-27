@@ -53,28 +53,98 @@ enum TokenCatalog {
         Entry(symbol: "AAVE", contract: "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9", decimals: 18, priceId: "aave"),
     ]
 
-    private static let tronByContract: [String: Entry] = {
+    private static let tronByHexKey: [String: Entry] = {
         var map: [String: Entry] = [:]
-        for entry in tronTokens { map[entry.contract.lowercased()] = entry }
+        for entry in tronTokens {
+            if let raw = TRONAddress.parse(entry.contract) {
+                map[TRONAddress.hexForm(raw)] = entry
+            }
+        }
+        return map
+    }()
+
+    private static let tronByLowerBase58: [String: Entry] = {
+        var map: [String: Entry] = [:]
+        for entry in tronTokens {
+            map[entry.contract.lowercased()] = entry
+        }
         return map
     }()
 
     private static let ethByContract: [String: Entry] = {
         var map: [String: Entry] = [:]
-        for entry in ethTokens { map[entry.contract.lowercased()] = entry }
+        for entry in ethTokens {
+            if let bytes = ETHAddress.parse(entry.contract) {
+                map["0x" + Hex.encode(bytes)] = entry
+            }
+        }
         return map
     }()
 
+    /// Canonical contract key for dictionary lookup & comparison across hex / Base58 / checksum variants.
+    static func canonicalContract(_ contract: String, baseChain: Chain) -> String {
+        let trimmed = contract.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        switch WalletGenerator.baseChain(for: baseChain) {
+        case .eth:
+            if let bytes = ETHAddress.parse(trimmed) {
+                return "0x" + Hex.encode(bytes)
+            }
+            return trimmed.lowercased()
+        case .tron:
+            if let raw = TRONAddress.parse(trimmed) {
+                return TRONAddress.hexForm(raw)
+            }
+            if let known = tronByLowerBase58[trimmed.lowercased()],
+               let raw = TRONAddress.parse(known.contract) {
+                return TRONAddress.hexForm(raw)
+            }
+            return trimmed
+        default:
+            return trimmed.lowercased()
+        }
+    }
+
+    /// Canonical address key for locking, deduplication, and comparison.
+    static func canonicalAddressKey(_ address: String, baseChain: Chain) -> String {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        switch WalletGenerator.baseChain(for: baseChain) {
+        case .btc:
+            if let recipient = BTCAddress.parseRecipient(trimmed) {
+                return recipient.canonicalAddress
+            }
+            return trimmed
+        case .eth:
+            if let bytes = ETHAddress.parse(trimmed) {
+                return "0x" + Hex.encode(bytes)
+            }
+            return trimmed.lowercased()
+        case .tron:
+            if let raw = TRONAddress.parse(trimmed) {
+                return TRONAddress.hexForm(raw)
+            }
+            return trimmed
+        default:
+            return trimmed.lowercased()
+        }
+    }
+
     static func lookupTron(contract: String) -> Entry? {
-        tronByContract[contract.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        let key = canonicalContract(contract, baseChain: .tron)
+        return tronByHexKey[key]
     }
 
     static func lookupEth(contract: String) -> Entry? {
-        ethByContract[contract.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        let key = canonicalContract(contract, baseChain: .eth)
+        return ethByContract[key]
     }
 
     /// Canonical deduplication key for an address + asset so portfolio totals never double-count.
     static func portfolioAssetKey(baseChain: Chain, address: String, contract: String) -> String {
-        "\(baseChain.rawValue)|\(address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(contract.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        let base = WalletGenerator.baseChain(for: baseChain)
+        let normAddr = canonicalAddressKey(address, baseChain: base)
+        let normContract = canonicalContract(contract, baseChain: base)
+        return "\(base.rawValue)|\(normAddr)|\(normContract)"
     }
 }

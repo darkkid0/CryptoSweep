@@ -169,7 +169,9 @@ struct PillTag: View {
             }
             Text(text)
                 .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundColor(filled ? .white : color)
         .padding(.horizontal, 6.5)
         .padding(.vertical, 2.5)
@@ -251,13 +253,18 @@ struct AllocationBar: View {
                 GeometryReader { proxy in
                     let gap: CGFloat = segments.count > 1 ? 2 : 0
                     let usableWidth = max(0, proxy.size.width - gap * CGFloat(max(0, segments.count - 1)))
+                    let rawWidths = segments.map { max(3.0, usableWidth * CGFloat(max(0, $0.share))) }
+                    let rawSum = rawWidths.reduce(0, +)
+                    let scale: CGFloat = (rawSum > usableWidth && rawSum > 0) ? (usableWidth / rawSum) : 1.0
                     HStack(spacing: gap) {
-                        ForEach(segments) { seg in
+                        ForEach(Array(segments.enumerated()), id: \.element.id) { idx, seg in
                             Capsule()
                                 .fill(seg.color.opacity(0.85))
-                                .frame(width: max(4, usableWidth * CGFloat(seg.share)))
+                                .frame(width: max(1, rawWidths[idx] * scale))
                         }
                     }
+                    .frame(maxWidth: proxy.size.width, alignment: .leading)
+                    .clipped()
                 }
                 .frame(height: 4.5)
 
@@ -372,6 +379,14 @@ struct ToolbarIconButton: View {
                 isHovered = hovering
             }
         }
+        .onAppear {
+            if isSpinning {
+                rotation = 0
+                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                    rotation = 360
+                }
+            }
+        }
         .onChange(of: isSpinning) { spinning in
             if spinning {
                 rotation = 0
@@ -439,6 +454,8 @@ struct CopyAddressPill: View {
     let displayText: String
     var showIcon: Bool = true
     var font: Font = .system(size: 11, design: .monospaced)
+    var copiedText: String = "已复制地址"
+    var helpText: String = "点击复制完整地址"
 
     @State private var copied = false
     @State private var isHovered = false
@@ -463,7 +480,7 @@ struct CopyAddressPill: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(copied ? "已复制地址" : displayText)
+                Text(copied ? copiedText : displayText)
                     .font(copied ? .system(size: 10.5, weight: .medium) : font)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -482,7 +499,7 @@ struct CopyAddressPill: View {
             .contentShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help("点击复制完整地址")
+        .help(helpText)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering

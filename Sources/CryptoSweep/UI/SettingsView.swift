@@ -9,6 +9,10 @@ struct SettingsView: View {
 
     @State private var settings: Settings
     @State private var providers: ProviderConfig
+    @State private var draftAddressBook: [AddressBookEntry]
+    @State private var intervalInput: String
+    @State private var factorInput: String
+    @State private var tronFeeLimitInput: String
     @State private var totalTriggerText: String
     @State private var chainIdInput: String
     @State private var validationError: String?
@@ -21,9 +25,14 @@ struct SettingsView: View {
 
     init(model: AppModel) {
         self.model = model
-        _settings = State(initialValue: model.config.settings)
+        let s = model.config.settings
+        _settings = State(initialValue: s)
         _providers = State(initialValue: model.config.providers)
-        _totalTriggerText = State(initialValue: model.config.settings.totalValueTriggerCNY.map { String($0) } ?? "")
+        _draftAddressBook = State(initialValue: model.config.addressBook)
+        _intervalInput = State(initialValue: String(s.checkIntervalSeconds))
+        _factorInput = State(initialValue: String(format: "%.4g", locale: Locale(identifier: "en_US_POSIX"), s.feeSafetyFactor))
+        _tronFeeLimitInput = State(initialValue: String(s.tronFeeLimitSun))
+        _totalTriggerText = State(initialValue: s.totalValueTriggerCNY.map { String($0) } ?? "")
         _chainIdInput = State(initialValue: model.config.providers.ethChainId.map(String.init) ?? "")
     }
 
@@ -47,7 +56,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         LabeledContent("检查频率") {
                             HStack(spacing: 6) {
-                                TextField("", value: $settings.checkIntervalSeconds, formatter: intervalFormatter, prompt: Text("\(Settings.minCheckInterval)–\(Settings.maxCheckInterval)"))
+                                TextField("", text: $intervalInput, prompt: Text("\(Settings.minCheckInterval)–\(Settings.maxCheckInterval)"))
                                     .labelsHidden()
                                     .textFieldStyle(.roundedBorder)
                                     .multilineTextAlignment(.trailing)
@@ -72,17 +81,25 @@ struct SettingsView: View {
                                 .labelsHidden()
                         }
                     }
-                    LabeledContent("组合总值提醒线") {
-                        HStack(spacing: 6) {
-                            Text(settings.fiatCurrency.symbol)
-                                .font(.system(size: 12))
-                                .foregroundColor(.secondary)
-                            TextField("", text: $totalTriggerText, prompt: Text("可选"))
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .multilineTextAlignment(.trailing)
-                                .monospacedDigit()
-                                .frame(width: 112)
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent("组合总值提醒线") {
+                            HStack(spacing: 6) {
+                                Text(settings.fiatCurrency.symbol)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                TextField("", text: $totalTriggerText, prompt: Text("可选"))
+                                    .labelsHidden()
+                                    .textFieldStyle(.roundedBorder)
+                                    .multilineTextAlignment(.trailing)
+                                    .monospacedDigit()
+                                    .frame(width: 112)
+                            }
+                        }
+                        if settings.fiatCurrency != model.config.settings.fiatCurrency && !totalTriggerText.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Text("法币已切换为 \(settings.fiatCurrency.rawValue)，请确认该提醒线数值是否需要按新法币调整。")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Toggle("桌面通知", isOn: $settings.notifyEnabled)
@@ -135,7 +152,7 @@ struct SettingsView: View {
                     Toggle("dry-run（只记录，不真正广播交易）", isOn: $settings.sweepDryRun)
                     LabeledContent("BTC 手续费安全系数") {
                         HStack(spacing: 6) {
-                            TextField("", value: $settings.feeSafetyFactor, formatter: factorFormatter, prompt: Text("1.15"))
+                            TextField("", text: $factorInput, prompt: Text("1.15"))
                                 .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
@@ -158,7 +175,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         LabeledContent("TRON 手续费上限") {
                             HStack(spacing: 6) {
-                                TextField("", value: $settings.tronFeeLimitSun, formatter: sunFormatter, prompt: Text("0 = 仅靠能量"))
+                                TextField("", text: $tronFeeLimitInput, prompt: Text("30000000"))
                                     .labelsHidden()
                                     .textFieldStyle(.roundedBorder)
                                     .multilineTextAlignment(.trailing)
@@ -169,7 +186,7 @@ struct SettingsView: View {
                                     .foregroundColor(.secondary)
                             }
                         }
-                        Text("1 TRX = 1,000,000 sun；默认 30,000,000（30 TRX），仅用于 TRC20 合约调用。")
+                        Text("1 TRX = 1,000,000 sun；限制 TRC20 合约调用总能量上限（含质押与燃烧能量，0 将导致 TRC20 交易失败）。默认 30,000,000（30 TRX），向未激活地址转 USDT 建议 ≥ 60,000,000（60 TRX）。")
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -227,9 +244,9 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("常用地址簿（\(model.config.addressBook.count)）") {
-                    if !model.config.addressBook.isEmpty {
-                        ForEach(model.config.addressBook) { entry in
+                Section("常用地址簿（\(draftAddressBook.count)）") {
+                    if !draftAddressBook.isEmpty {
+                        ForEach(draftAddressBook) { entry in
                             HStack(spacing: 8) {
                                 PillTag(text: ChainStyle.forChain(entry.chain).shortLabel, color: ChainStyle.forChain(entry.chain).color)
                                 VStack(alignment: .leading, spacing: 1) {
@@ -244,14 +261,14 @@ struct SettingsView: View {
                                 Spacer()
                                 CopyIconButton(textToCopy: entry.address, help: "复制地址")
                                 Button(role: .destructive) {
-                                    model.deleteContact(id: entry.id)
+                                    draftAddressBook.removeAll { $0.id == entry.id }
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.system(size: 11))
                                 }
                                 .buttonStyle(.plain)
                                 .foregroundColor(.secondary)
-                                .help("删除常用地址")
+                                .help("删除常用地址（保存设置后生效）")
                             }
                         }
                     }
@@ -371,13 +388,32 @@ struct SettingsView: View {
             chain: newContactChain,
             address: addr
         )
-        model.saveContact(entry)
+        draftAddressBook.append(entry)
         newContactLabel = ""
         newContactAddress = ""
         contactError = nil
     }
 
     private func save() -> Bool {
+        guard let parsedInterval = Int(intervalInput.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parsedInterval >= Settings.minCheckInterval,
+              parsedInterval <= Settings.maxCheckInterval else {
+            validationError = "检查频率必须是 \(Settings.minCheckInterval)–\(Settings.maxCheckInterval) 秒之间的整数"
+            return false
+        }
+
+        guard let parsedFactor = Double(factorInput.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parsedFactor.isFinite, parsedFactor >= 1.0, parsedFactor <= 3.0 else {
+            validationError = "BTC 手续费安全系数必须在 1.0–3.0 之间"
+            return false
+        }
+
+        guard let parsedSun = Int(tronFeeLimitInput.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parsedSun >= 0 else {
+            validationError = "TRON 手续费上限必须是大于等于 0 的整数 (sun)"
+            return false
+        }
+
         let triggerTrim = totalTriggerText.trimmingCharacters(in: .whitespaces)
         var parsedTrigger: Double?
         if !triggerTrim.isEmpty {
@@ -398,44 +434,22 @@ struct SettingsView: View {
             parsedChainId = id
         }
 
-        guard settings.checkIntervalSeconds >= Settings.minCheckInterval else {
-            validationError = "检查频率最低 \(Settings.minCheckInterval) 秒，避免触发公共 API 限流"
-            return false
-        }
-
         var newSettings = settings
-        newSettings.checkIntervalSeconds = min(max(newSettings.checkIntervalSeconds, Settings.minCheckInterval), Settings.maxCheckInterval)
+        newSettings.checkIntervalSeconds = parsedInterval
+        newSettings.feeSafetyFactor = parsedFactor
+        newSettings.tronFeeLimitSun = parsedSun
         newSettings.totalValueTriggerCNY = parsedTrigger
         var newProviders = providers
         newProviders.ethChainId = parsedChainId
         newProviders.priceCacheSeconds = min(max(newProviders.priceCacheSeconds, ProviderConfig.minPriceCacheSeconds), ProviderConfig.maxPriceCacheSeconds)
         validationError = nil
-        model.updateSettingsAndProviders(newSettings, providers: newProviders)
+        let saved = model.updateSettingsAndProviders(newSettings, providers: newProviders, addressBook: draftAddressBook)
+        if !saved {
+            validationError = model.lastSaveError ?? "设置保存失败，请检查文件权限或钥匙串状态"
+            return false
+        }
         return true
     }
-
-    private let intervalFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .none
-        f.minimum = Settings.minCheckInterval as NSNumber
-        f.maximum = Settings.maxCheckInterval as NSNumber
-        return f
-    }()
-
-    private let factorFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.maximumFractionDigits = 2
-        f.usesGroupingSeparator = false
-        return f
-    }()
-
-    private let sunFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .none
-        f.minimum = 0
-        return f
-    }()
 
     private let soundOptions = [
         "Ping", "Glass", "Tink", "Pop", "Frog", "Morse", "Purr", "Sosumi",

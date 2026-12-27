@@ -1,11 +1,12 @@
 import Foundation
 
-/// Headless CLI subcommands: `derive` (address resolution) and `check`
-/// (one-shot balance + CNY value query). Useful for scripting and smoke tests.
+/// Headless CLI subcommands: `derive` (address resolution), `check` (one-shot read-only
+/// balance + fiat query), `lookup`, and `generate`. Useful for scripting and smoke tests.
 enum CLI {
     /// `cryptosweep generate [--chain btc|eth|tron] [--testnet] [--save] [--show-secrets]`
     static func generate(args: [String]) -> Int32 {
         var chainInput = "btc"
+        var chainSpecified = false
         var save = false
         var showSecrets = false
         var testnet = false
@@ -13,7 +14,17 @@ enum CLI {
         while i < args.count {
             switch args[i] {
             case "--chain":
-                if i + 1 < args.count { chainInput = args[i + 1]; i += 1 }
+                guard !chainSpecified else {
+                    print("错误: 不支持重复指定 --chain 参数")
+                    return 2
+                }
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    print("错误: --chain 缺少参数（支持 btc / eth / tron）")
+                    return 2
+                }
+                chainInput = args[i + 1]
+                chainSpecified = true
+                i += 1
             case "--save":
                 save = true
             case "--show-secrets":
@@ -21,7 +32,9 @@ enum CLI {
             case "--testnet":
                 testnet = true
             default:
-                break
+                print("未知参数: \(args[i])")
+                print("用法: cryptosweep generate [--chain btc|eth|tron] [--testnet] [--save] [--show-secrets]")
+                return 2
             }
             i += 1
         }
@@ -34,6 +47,24 @@ enum CLI {
             print("未知链: \(chainInput)（支持 btc / eth / tron）")
             return 2
         }
+
+        // When saving, check config health & testnet compatibility BEFORE generating (read-only first!).
+        var existingConfig: AppConfig?
+        var prevRawData: Data?
+        if save {
+            prevRawData = try? Data(contentsOf: AppConfig.configURL)
+            let loaded = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
+            if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
+                print("⚠️ \(loadErr)，已中止写入以避免覆盖原文件。")
+                return 1
+            }
+            if baseChain == .btc && testnet != loaded.settings.testnet {
+                print("错误: --testnet=\(testnet) 与当前配置文件 settings.testnet=\(loaded.settings.testnet) 不一致，请先统一网络模式后再保存。")
+                return 2
+            }
+            existingConfig = loaded
+        }
+
         guard let gw = WalletGenerator.generate(baseChain: baseChain, testnet: testnet) else {
             print("钱包生成失败")
             return 1
@@ -46,40 +77,78 @@ enum CLI {
             print("私钥: \(gw.privateKeyHex)")
             print("⚠️ 注意 shell 历史与屏幕肩窥风险。")
         } else {
-            print("（加 --show-secrets 显示助记词/私钥；加 --save 写入配置文件）")
+            print("（加 --show-secrets 显示助记词/私钥；加 --save 写入并验证配置文件）")
         }
-        if save {
-            var config = AppConfig.loadOrCreate().sanitized()
-            if let loadErr = AppConfig.lastLoadError {
-                print("⚠️ \(loadErr)，已中止写入以避免覆盖原文件。")
-                return 1
-            }
+        if save, let previousConfig = existingConfig {
+            var config = previousConfig
             var wc = WalletConfig()
             let formatter = DateFormatter()
             formatter.dateFormat = "MM-dd HH:mm"
-            wc.name = "自动冷钱包 \(formatter.string(from: Date()))"
+            wc.name = "\(gw.chain.rawValue.uppercased()) 收款冷钱包 \(formatter.string(from: Date()))"
             wc.chain = gw.chain
             wc.mnemonic = gw.mnemonic
             wc.privateKey = gw.privateKeyHex
             wc.derivationPath = gw.derivationPath
+            wc.isVault = true
+            wc.sweepEnabled = false
+            wc.verifiedLocally = false
             wc.generated = true
             wc.generatedAt = ISO8601DateFormatter().string(from: Date())
             wc.enabled = true
+
+            // Run full offline cryptographic verification before persisting.
+            let cryptoSteps = WalletGenerator.verifyCryptographically(
+                wallet: wc,
+                expectedAddress: gw.address,
+                testnet: testnet
+            )
+            guard cryptoSteps.allSatisfy(\.passed) else {
+                let reason = cryptoSteps.first(where: { !$0.passed })?.detail ?? "密码学自检失败"
+                print("✗ 新建冷钱包校验失败，已中止保存：\(reason)")
+                return 1
+            }
+
             config.upsert(wc)
             do {
                 try config.save()
-                print("已保存到配置文件: \(AppConfig.configURL.path)")
             } catch {
                 print("保存失败: \(error.localizedDescription)")
                 return 1
+            }
+
+            // Read back from disk and verify full cryptographic recovery.
+            let diskStep = WalletGenerator.verifyPersistedOnDisk(
+                walletID: wc.id,
+                expectedAddress: gw.address,
+                testnet: testnet
+            )
+            guard diskStep.passed else {
+                if config.settings.useKeychainForSecrets {
+                    KeychainHelper.delete(walletID: wc.id)
+                }
+                if AppConfig.restoreRawConfigFile(prevRawData) {
+                    print("✗ 磁盘回读校验失败，已回滚配置文件：\(diskStep.detail)")
+                } else {
+                    print("✗ 磁盘回读校验失败，且回滚原配置文件失败，请手动检查 \(AppConfig.configURL.path)：\(diskStep.detail)")
+                }
+                return 1
+            }
+
+            wc.verifiedLocally = true
+            config.upsert(wc)
+            do {
+                try config.save()
+                print("✓ 已保存并通过本地回读与签名闭环验证（收款冷钱包）: \(AppConfig.configURL.path)")
+            } catch {
+                print("警告: 钱包已验证保存，但更新验证标记失败: \(error.localizedDescription)")
             }
         }
         return 0
     }
 
     static func derive() -> Int32 {
-        let config = AppConfig.loadOrCreate().sanitized()
-        if let loadErr = AppConfig.lastLoadError {
+        let config = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
+        if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
             print("⚠️ \(loadErr)")
             return 1
         }
@@ -105,8 +174,8 @@ enum CLI {
     }
 
     static func check() async -> Int32 {
-        let config = AppConfig.loadOrCreate().sanitized()
-        if let loadErr = AppConfig.lastLoadError {
+        let config = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
+        if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
             print("⚠️ \(loadErr)")
             return 1
         }
@@ -127,7 +196,7 @@ enum CLI {
             return MonitorEngine(config: frozenConfig, eventLog: log)
         }.runReadOnlySnapshot()
 
-        let sym = config.settings.fiatCurrency.symbol
+        let fiat = config.settings.fiatCurrency
         var failures = 0
         for rt in runtimes {
             if !rt.config.enabled {
@@ -139,11 +208,11 @@ enum CLI {
                 failures += 1
                 continue
             }
-            let unitText = rt.priceCNY.map { String(format: " (@%@%.4g/%@)", sym, $0, rt.resolved.symbol) } ?? ""
-            let valueText = rt.valueCNY.map { String(format: " ≈ %@%.2f", sym, $0) } ?? " (暂无报价)"
+            let unitText = rt.priceCNY.map { " (@\(Format.unitPrice($0, currency: fiat))/\(rt.displaySymbol))" } ?? ""
+            let valueText = rt.valueCNY.map { " ≈ " + Format.fiat($0, currency: fiat) } ?? " (暂无报价)"
             print("✓ \(rt.displayName): \(rt.balanceText)\(valueText)\(unitText)")
             for h in rt.extraHoldings {
-                let hv = h.valueCNY.map { String(format: " ≈ %@%.2f", sym, $0) } ?? " (暂无报价)"
+                let hv = h.valueCNY.map { " ≈ " + Format.fiat($0, currency: fiat) } ?? " (暂无报价)"
                 print("  + \(h.balanceText)\(hv)")
             }
             if rt.unpricedTokenCount > 0 {
@@ -151,26 +220,30 @@ enum CLI {
             }
         }
         if totalCNY > 0 {
-            print(String(format: "\n总计 ≈ %@%.2f", sym, totalCNY))
+            print("\n总计 ≈ " + Format.fiat(totalCNY, currency: fiat))
         }
         return failures == 0 ? 0 : 1
     }
 
     /// `cryptosweep lookup <address>` — direct balance + fiat lookup for any public address.
     static func lookup(address: String) async -> Int32 {
-        let config = AppConfig.loadOrCreate().sanitized()
+        let config = AppConfig.loadOrCreate(createIfMissing: false, hydrateKeychain: false).sanitized()
         let fiat = config.settings.fiatCurrency
         do {
-            let result = try await AddressLookupService.lookup(rawAddress: address, providers: config.providers, fiat: fiat)
-            let sym = result.fiat.symbol
+            let result = try await AddressLookupService.lookup(
+                rawAddress: address,
+                providers: config.providers,
+                fiat: fiat,
+                testnet: config.settings.testnet
+            )
             var header = "[\(result.chainLabel)] \(result.address)"
             if let activated = result.isActivated, !activated {
                 header += " (未激活)"
             }
             print(header)
             for h in result.holdings {
-                let unit = h.priceCNY.map { String(format: " @%@%.4g", sym, $0) } ?? ""
-                let value = h.valueCNY.map { String(format: " ≈ %@%.2f", sym, $0) } ?? (result.isTestnet ? "" : " (暂无报价)")
+                let unit = h.priceCNY.map { " @\(Format.unitPrice($0, currency: result.fiat))" } ?? ""
+                let value = h.valueCNY.map { " ≈ " + Format.fiat($0, currency: result.fiat) } ?? (result.isTestnet ? "" : " (暂无报价)")
                 print("  • \(h.balanceText)\(value)\(unit)")
             }
             if !result.unpricedItems.isEmpty {
@@ -187,7 +260,7 @@ enum CLI {
                 print("ℹ️ \(note)")
             }
             if !result.isTestnet {
-                print(String(format: "总市值 ≈ %@%.2f", sym, result.totalCNY))
+                print("总市值 ≈ " + Format.fiat(result.totalCNY, currency: result.fiat))
             }
             return 0
         } catch {
@@ -195,5 +268,4 @@ enum CLI {
             return 1
         }
     }
-
 }

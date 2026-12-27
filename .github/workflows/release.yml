@@ -31,52 +31,87 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Resolve release version
+      - name: Resolve and validate release version
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          VERSION="${TAG#v}"
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
-          echo "Packaging ${TAG} (Info.plist version: ${VERSION}, build: ${GITHUB_RUN_NUMBER})"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: invalid release tag '$TAG' (expected vMAJOR.MINOR.PATCH[-prerelease])" >&2
+            exit 1
+          fi
+          # Strip leading 'v' and any '-prerelease' suffix for Apple CFBundleShortVersionString.
+          RAW_VERSION="${TAG#v}"
+          PLIST_VERSION="${RAW_VERSION%%-*}"
+          if [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+            MAKE_LATEST="false"
+          else
+            IS_PRERELEASE="false"
+            MAKE_LATEST="true"
+          fi
+          {
+            echo "RELEASE_TAG=${TAG}"
+            echo "APP_VERSION=${PLIST_VERSION}"
+            echo "IS_PRERELEASE=${IS_PRERELEASE}"
+            echo "MAKE_LATEST=${MAKE_LATEST}"
+          } >> "$GITHUB_ENV"
+          echo "Packaging ${TAG} (CFBundleShortVersionString=${PLIST_VERSION}, prerelease=${IS_PRERELEASE}, build=${GITHUB_RUN_NUMBER})"
 
       - name: Build CryptoSweep.app
         run: |
           chmod +x build.sh
           ./build.sh
 
-      - name: Stamp version & re-sign app bundle
+      - name: Stamp version, lint Info.plist & re-sign app bundle
         run: |
           PLIST="CryptoSweep.app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VERSION}" "$PLIST"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$PLIST"
+          plutil -lint "$PLIST"
+          lipo -info CryptoSweep.app/Contents/MacOS/cryptosweep | grep -q arm64
           codesign --force --sign - CryptoSweep.app
           codesign --verify --deep --strict CryptoSweep.app
 
-      - name: Run offline cryptographic & logic self-tests
+      - name: Run offline cryptographic & CLI self-tests
         run: |
-          ./CryptoSweep.app/Contents/MacOS/cryptosweep selftest
+          BIN="./CryptoSweep.app/Contents/MacOS/cryptosweep"
+          "$BIN" selftest
+          "$BIN" help >/dev/null
+          "$BIN" generate --chain tron >/dev/null
 
       - name: Package ZIP, DMG, and SHA256SUMS
         run: |
+          rm -rf dist dmg_stage
           mkdir -p dist dmg_stage
           ZIP_NAME="CryptoSweep-${RELEASE_TAG}-macos-arm64.zip"
           DMG_NAME="CryptoSweep-${RELEASE_TAG}-macos-arm64.dmg"
 
           ditto -c -k --sequesterRsrc --keepParent CryptoSweep.app "dist/${ZIP_NAME}"
 
-          cp -R CryptoSweep.app dmg_stage/
+          ditto CryptoSweep.app dmg_stage/CryptoSweep.app
           ln -s /Applications dmg_stage/Applications
-          hdiutil create \
-            -volname "CryptoSweep" \
-            -srcfolder dmg_stage \
-            -ov \
-            -format UDZO \
-            "dist/${DMG_NAME}"
+          for attempt in 1 2 3; do
+            if hdiutil create \
+              -volname "CryptoSweep" \
+              -srcfolder dmg_stage \
+              -ov \
+              -format UDZO \
+              "dist/${DMG_NAME}"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "error: hdiutil create failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep 3
+          done
           rm -rf dmg_stage
 
           (cd dist && shasum -a 256 "$ZIP_NAME" "$DMG_NAME" > SHA256SUMS.txt)
@@ -95,7 +130,8 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: CryptoSweep ${{ env.RELEASE_TAG }}
           generate_release_notes: true
-          make_latest: true
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          make_latest: ${{ env.MAKE_LATEST }}
           files: |
             dist/CryptoSweep-${{ env.RELEASE_TAG }}-macos-arm64.dmg
             dist/CryptoSweep-${{ env.RELEASE_TAG }}-macos-arm64.zip

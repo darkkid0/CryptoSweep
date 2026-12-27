@@ -29,6 +29,9 @@ struct U256: Equatable, Hashable, Comparable, CustomStringConvertible {
         var s = hex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if s.hasPrefix("0x") { s.removeFirst(2) }
         if s.isEmpty { return nil }
+        guard s.unicodeScalars.allSatisfy({ (48...57).contains($0.value) || (97...102).contains($0.value) }) else {
+            return nil
+        }
         while s.count > 64 && s.hasPrefix("0") { s.removeFirst() }
         if s.count > 64 { return nil }
         while s.count < 64 { s.insert("0", at: s.startIndex) }
@@ -136,27 +139,19 @@ struct U256: Equatable, Hashable, Comparable, CustomStringConvertible {
     // MARK: shifts
 
     func shiftedRight(_ k: Int) -> U256 {
+        if k <= 0 { return self }
         if k >= 256 { return .zero }
-        if k == 0 { return self }
         var out = [UInt64](repeating: 0, count: 4)
-        if k < 64 {
-            for i in 0..<4 {
-                var v = w[i] >> UInt64(k)
-                if i > 0 { v |= w[i - 1] << UInt64(64 - k) }
-                out[i] = v
+        let limbShift = k / 64
+        let bitShift = k % 64
+        for i in 0..<4 {
+            let src = i - limbShift
+            if src < 0 { continue }
+            var v = w[src] >> UInt64(bitShift)
+            if bitShift > 0 && src - 1 >= 0 {
+                v |= w[src - 1] << UInt64(64 - bitShift)
             }
-        } else {
-            let limbShift = k / 64
-            let bitShift = k % 64
-            for i in 0..<4 {
-                let src = i + limbShift
-                if src >= 4 { continue }
-                var v = w[src] >> UInt64(bitShift)
-                if bitShift > 0 && src - 1 >= 0 {
-                    v |= w[src - 1] << UInt64(64 - bitShift)
-                }
-                out[i] = v
-            }
+            out[i] = v
         }
         return U256(limbsMSB: out)
     }
@@ -379,31 +374,65 @@ extension U256 {
     }
 
     /// Converts raw integer units to a display `Double` (approximate, for UI/messages).
+    /// Returns 0 for invalid negative or out-of-range decimals (never `Double.infinity`).
     func toDouble(decimals: Int) -> Double {
-        guard !isZero else { return 0 }
-        guard let pow10 = U256.pow10(decimals) else { return Double.infinity }
-        let (whole, frac) = U256.divmodBinary(hi: .zero, lo: self, v: pow10)
-        let wholeDouble = Double(whole.decimalString) ?? 0
-        let fracDouble = Double(frac.decimalString) ?? 0
-        return wholeDouble + fracDouble / pow(10.0, Double(decimals))
+        guard !isZero, decimals >= 0, decimals <= 77 else { return 0 }
+        if let pow10 = U256.pow10(decimals) {
+            let (whole, frac) = U256.divmodBinary(hi: .zero, lo: self, v: pow10)
+            let wholeDouble = Double(whole.decimalString) ?? 0
+            let fracDouble = Double(frac.decimalString) ?? 0
+            let res = wholeDouble + fracDouble / pow(10.0, Double(decimals))
+            return res.isFinite ? res : 0
+        }
+        let rawDouble = Double(decimalString) ?? 0
+        let scale = pow(10.0, Double(decimals))
+        guard rawDouble.isFinite, scale.isFinite, scale > 0 else { return 0 }
+        let res = rawDouble / scale
+        return res.isFinite ? res : 0
     }
 
-    /// Converts a non-negative display `Double` to raw integer units (supports > UInt64.max).
-    static func fromDisplay(_ display: Double, decimals: Int) -> U256? {
-        guard display.isFinite, display >= 0, decimals >= 0, decimals <= 18 else { return nil }
-        if display == 0 { return .zero }
-        let formatted = String(format: "%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), display)
-        let parts = formatted.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+    /// Exact pure-string decimal parser: converts a non-negative human decimal string (e.g. "123.456789")
+    /// into raw integer units at `decimals` without IEEE-754 Double rounding or truncation.
+    /// Rejects negative values, signs, scientific notation, invalid characters, and non-zero digits beyond `decimals`.
+    init?(decimalString: String, decimals: Int) {
+        guard decimals >= 0 && decimals <= 18 else { return nil }
+        let trimmed = decimalString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: ".", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return nil }
         let intPart = String(parts[0])
-        var fracPart = parts.count > 1 ? String(parts[1]) : ""
+        let fracPartRaw = parts.count == 2 ? String(parts[1]) : ""
+        guard !intPart.isEmpty || !fracPartRaw.isEmpty else { return nil }
+        guard intPart.unicodeScalars.allSatisfy({ (48...57).contains($0.value) }),
+              fracPartRaw.unicodeScalars.allSatisfy({ (48...57).contains($0.value) }) else {
+            return nil
+        }
+        var fracPart = fracPartRaw
         if fracPart.count > decimals {
+            let excess = fracPart.dropFirst(decimals)
+            guard excess.allSatisfy({ $0 == "0" }) else { return nil }
             fracPart = String(fracPart.prefix(decimals))
         } else if fracPart.count < decimals {
             fracPart += String(repeating: "0", count: decimals - fracPart.count)
         }
         let combined = (intPart + fracPart).drop(while: { $0 == "0" })
-        if combined.isEmpty { return .zero }
-        return U256(decimal: String(combined))
+        if combined.isEmpty {
+            self = .zero
+            return
+        }
+        self.init(decimal: String(combined))
+    }
+
+    /// Converts a non-negative display `Double` to raw integer units (supports > UInt64.max).
+    /// Returns `nil` if a strictly positive display value rounds down to 0 atomic units (unrepresentable).
+    static func fromDisplay(_ display: Double, decimals: Int) -> U256? {
+        guard display.isFinite, display >= 0, decimals >= 0, decimals <= 18 else { return nil }
+        if display == 0 { return .zero }
+        let formatted = String(format: "%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), display)
+        guard let parsed = U256(decimalString: formatted, decimals: decimals), !parsed.isZero else {
+            return nil
+        }
+        return parsed
     }
 
     /// Decimal string representation (repeated division by 10^19).

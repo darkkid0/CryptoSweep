@@ -18,7 +18,12 @@ final class AppModel: ObservableObject {
     @Published var lastUpdated: Date?
     @Published var totalCNY: Double = 0
     @Published var configLoadError: String?
+    @Published var lastSaveError: String?
+    @Published var isExportPanelOpen = false
     @Published var recentLookupAddresses: [String] = []
+
+    var isTransferBusy: Bool { engine.isAnyTransferRunning }
+    var effectiveEvmChainId: Int? { engine.effectiveEvmChainId }
 
     var fiatCurrency: FiatCurrency { config.settings.fiatCurrency }
     var hasAnyError: Bool { runtimes.contains { $0.config.enabled && $0.status == .error } }
@@ -51,9 +56,10 @@ final class AppModel: ObservableObject {
     private var needsWatcherRearm = false
     private var lastManualRefreshAt: Date?
     private var noticeResetTask: Task<Void, Never>?
+    private weak var activeExportPanel: NSSavePanel?
 
-    init() {
-        let config = AppConfig.loadOrCreate()
+    init(enableConfigWatcher: Bool = true, createConfigIfMissing: Bool = true) {
+        let config = AppConfig.loadOrCreate(createIfMissing: createConfigIfMissing)
         self.config = config
         self.configLoadError = AppConfig.lastLoadError
         self.eventLog = EventLog()
@@ -70,7 +76,9 @@ final class AppModel: ObservableObject {
             self.syncFromEngine()
         }
         syncFromEngine()
-        startConfigWatcher()
+        if enableConfigWatcher {
+            startConfigWatcher()
+        }
     }
 
     func syncFromEngine() {
@@ -123,6 +131,27 @@ final class AppModel: ObservableObject {
 
     // MARK: - Wallet reordering & Address Book
 
+    /// Persists a new wallet order atomically only on drop commit (never mutates config during hover).
+    @discardableResult
+    func applyWalletOrder(_ orderedIDs: [String]) -> Bool {
+        var newConfig = config
+        let byID = Dictionary(newConfig.wallets.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        var reordered: [WalletConfig] = []
+        var seen: Set<String> = []
+        for id in orderedIDs where !seen.contains(id) {
+            if let w = byID[id] {
+                reordered.append(w)
+                seen.insert(id)
+            }
+        }
+        for w in newConfig.wallets where !seen.contains(w.id) {
+            reordered.append(w)
+        }
+        guard reordered.map(\.id) != newConfig.wallets.map(\.id) else { return true }
+        newConfig.wallets = reordered
+        return writeConfig(newConfig)
+    }
+
     func moveWallet(fromID: String, toID: String) {
         var newConfig = config
         newConfig.moveWallet(fromID: fromID, toID: toID)
@@ -132,8 +161,9 @@ final class AppModel: ObservableObject {
     func saveContact(_ entry: AddressBookEntry) {
         var newConfig = config
         newConfig.upsertContact(entry)
-        writeConfig(newConfig)
-        eventLog.log("info", "保存常用地址「\(entry.label.isEmpty ? Format.shortAddress(entry.address) : entry.label)」")
+        if writeConfig(newConfig) {
+            eventLog.log("info", "保存常用地址「\(entry.label.isEmpty ? Format.shortAddress(entry.address) : entry.label)」")
+        }
     }
 
     func deleteContact(id: String) {
@@ -149,32 +179,71 @@ final class AppModel: ObservableObject {
         events = eventLog.snapshot()
     }
 
+    /// Presents an `NSSavePanel` above active popover sheets (or attached to the open sheet)
+    /// and prevents opening overlapping panels concurrently.
+    private func presentSavePanel(
+        _ panel: NSSavePanel,
+        completion: @escaping @MainActor (NSApplication.ModalResponse, URL?) -> Void
+    ) {
+        if isExportPanelOpen {
+            NSApp.activate(ignoringOtherApps: true)
+            activeExportPanel?.makeKeyAndOrderFront(nil)
+            return
+        }
+        isExportPanelOpen = true
+        activeExportPanel = panel
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            let selectedURL = panel.url
+            Task { @MainActor in
+                guard let self else { return }
+                self.isExportPanelOpen = false
+                self.activeExportPanel = nil
+                completion(response, selectedURL)
+            }
+        }
+        if let hostSheet = NSApp.windows.first(where: { $0.isVisible && ($0.isSheet || $0.sheetParent != nil) && !($0 is NSSavePanel) }) {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.beginSheetModal(for: hostSheet, completionHandler: handleResponse)
+        } else {
+            panel.level = .statusBar
+            NSApp.activate(ignoringOtherApps: true)
+            panel.begin(completionHandler: handleResponse)
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
     func exportEvents() {
         let text = eventLog.exportText()
         let panel = NSSavePanel()
         panel.title = "导出事件日志"
         panel.nameFieldStringValue = "cryptosweep-events.log"
         panel.canCreateDirectories = true
-        panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
+        presentSavePanel(panel) { [weak self] response, url in
+            guard let self, response == .OK, let url else { return }
             do {
                 try SecureFile.writeAtomic(Data(text.utf8), to: url)
-                self?.eventLog.log("info", "已导出事件日志: \(url.path)")
-                self?.events = self?.eventLog.snapshot() ?? []
+                self.eventLog.log("info", "已导出事件日志: \(url.path)")
+                self.events = self.eventLog.snapshot()
+                self.showRefreshNotice("已导出事件日志")
             } catch {
-                self?.eventLog.log("error", "导出事件日志失败: \(error.localizedDescription)")
-                self?.events = self?.eventLog.snapshot() ?? []
+                self.eventLog.log("error", "导出事件日志失败: \(error.localizedDescription)")
+                self.events = self.eventLog.snapshot()
+                self.showRefreshNotice("导出失败: \(error.localizedDescription)")
             }
         }
     }
 
     // MARK: - Wallet CRUD
 
-    func saveWallet(_ wallet: WalletConfig) {
+    @discardableResult
+    func saveWallet(_ wallet: WalletConfig) -> Bool {
         var newConfig = config
         newConfig.upsert(wallet)
-        writeConfig(newConfig)
-        eventLog.log("info", "保存钱包「\(wallet.name.isEmpty ? wallet.id : wallet.name)」")
+        if writeConfig(newConfig) {
+            eventLog.log("info", "保存钱包「\(wallet.name.isEmpty ? wallet.id : wallet.name)」")
+            return true
+        }
+        return false
     }
 
     func walletsTargeting(walletID: String) -> [WalletConfig] {
@@ -279,25 +348,44 @@ final class AppModel: ObservableObject {
 
     // MARK: - Settings / providers
 
-    func updateSettings(_ settings: Settings) {
+    @discardableResult
+    func updateSettings(_ settings: Settings) -> Bool {
         var newConfig = config
         newConfig.settings = settings
         if writeConfig(newConfig) {
             applyLaunchAtLogin(settings.launchAtLogin)
+            return true
         }
+        return false
     }
 
-    func updateSettingsAndProviders(_ settings: Settings, providers: ProviderConfig) {
+    @discardableResult
+    func updateSettingsAndProviders(
+        _ settings: Settings,
+        providers: ProviderConfig,
+        addressBook: [AddressBookEntry]? = nil
+    ) -> Bool {
         var newConfig = config
         newConfig.settings = settings
         newConfig.providers = providers
+        if let addressBook {
+            newConfig.addressBook = addressBook
+        }
         if writeConfig(newConfig) {
             applyLaunchAtLogin(settings.launchAtLogin)
+            return true
         }
+        return false
     }
 
     @discardableResult
     private func writeConfig(_ newConfig: AppConfig) -> Bool {
+        if let keychainErr = AppConfig.lastKeychainError {
+            lastSaveError = keychainErr
+            eventLog.log("error", "已拦截保存：\(keychainErr)")
+            showRefreshNotice("钥匙串读取异常，已锁定保存（请在设置中从磁盘重载）")
+            return false
+        }
         if configLoadError != nil {
             // Preserve the unreadable original file before allowing an explicit UI save to replace it.
             AppConfig.backupCorruptFile()
@@ -305,18 +393,27 @@ final class AppModel: ObservableObject {
         let wasKeychain = config.settings.useKeychainForSecrets
         let sanitized = newConfig.sanitized()
         do {
-            try sanitized.save()
-            if wasKeychain && !sanitized.settings.useKeychainForSecrets {
-                for w in sanitized.wallets {
-                    KeychainHelper.delete(walletID: w.id)
+            let saved = try sanitized.save()
+            if wasKeychain && !saved.settings.useKeychainForSecrets {
+                // Only delete Keychain items AFTER reading config.json back from disk and
+                // verifying every wallet's plaintext secrets survived intact!
+                if AppConfig.verifyPlaintextReadback(expectedWallets: saved.wallets) {
+                    for w in saved.wallets {
+                        KeychainHelper.delete(walletID: w.id)
+                    }
+                } else {
+                    eventLog.log("warn", "明文回读校验未完全匹配，已保留 macOS 钥匙串副本以防密钥丢失")
                 }
             }
-            config = sanitized
+            config = saved
             configLoadError = nil
-            engine.refreshConfig(sanitized)
+            lastSaveError = nil
+            engine.refreshConfig(saved)
             return true
         } catch {
+            lastSaveError = error.localizedDescription
             eventLog.log("error", "配置保存失败: \(error.localizedDescription)")
+            showRefreshNotice("保存失败：\(error.localizedDescription)")
             return false
         }
     }
@@ -382,13 +479,26 @@ final class AppModel: ObservableObject {
     }
 
     private func reloadConfigIfChanged() {
-        guard let data = try? Data(contentsOf: AppConfig.configURL) else { return }
+        let url = AppConfig.configURL
+        guard let data = try? Data(contentsOf: url) else { return }
         let hash = AppConfig.hashOf(data)
         if hash == AppConfig.lastSavedHash { return } // our own write
         do {
-            let newConfig = try JSONDecoder().decode(AppConfig.self, from: data).hydratedFromKeychain()
-            self.config = newConfig.sanitized()
+            let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+            let (hydrated, keychainErr) = decoded.hydratedFromKeychainWithError(configURL: url)
+            if let keychainErr {
+                // Keep working in-memory hydrated wallets intact while locking saves & clearing stale approvals.
+                AppConfig.lastKeychainError = keychainErr
+                AppConfig.lastLoadError = keychainErr
+                self.configLoadError = keychainErr
+                self.eventLog.log("error", keychainErr)
+                self.engine.prunePendingApprovals()
+                return
+            }
+            AppConfig.lastKeychainError = nil
+            AppConfig.lastLoadError = nil
             self.configLoadError = nil
+            self.config = hydrated.sanitized()
             self.engine.refreshConfig(self.config)
             // Mark this content as known so a later revert to it is not reprocessed.
             AppConfig.lastSavedHash = hash
@@ -400,18 +510,36 @@ final class AppModel: ObservableObject {
     }
 
     func reloadConfigFromDisk() {
+        let url = AppConfig.configURL
         do {
-            let data = try Data(contentsOf: AppConfig.configURL)
-            let newConfig = try JSONDecoder().decode(AppConfig.self, from: data).hydratedFromKeychain()
-            config = newConfig.sanitized()
-            configLoadError = nil
-            AppConfig.lastLoadError = nil
+            let data = try Data(contentsOf: url)
+            let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+            let (hydrated, keychainErr) = decoded.hydratedFromKeychainWithError(configURL: url)
+            if let keychainErr {
+                AppConfig.lastKeychainError = keychainErr
+                AppConfig.lastLoadError = keychainErr
+                configLoadError = keychainErr
+                eventLog.log("error", keychainErr)
+                if self.config.wallets.contains(where: { !$0.isQueryOnly }) {
+                    // Do not clobber already-hydrated signing keys when Keychain is temporarily locked,
+                    // but immediately clear any stale pending auto-transfer approvals.
+                    engine.prunePendingApprovals()
+                    return
+                }
+            } else {
+                AppConfig.lastKeychainError = nil
+                AppConfig.lastLoadError = nil
+                configLoadError = nil
+                lastSaveError = nil
+            }
+            config = hydrated.sanitized()
             AppConfig.lastSavedHash = AppConfig.hashOf(data)
             engine.refreshConfig(config)
             startConfigWatcher()
             eventLog.log("info", "已从磁盘重新加载配置")
         } catch {
             let msg = "从磁盘加载配置失败: \(error.localizedDescription)"
+            AppConfig.lastLoadError = msg
             configLoadError = msg
             eventLog.log("error", msg)
         }
@@ -471,9 +599,11 @@ final class AppModel: ObservableObject {
         let resolved = WalletResolver.resolve(wallet, testnet: config.settings.testnet)
         let stamp = Self.backupStampFormatter.string(from: Date())
         let panel = NSSavePanel()
+        panel.title = "导出钱包备份文件"
+        panel.canCreateDirectories = true
         panel.nameFieldStringValue = "CryptoSweep-Backup-\(stamp)-\(String(wallet.id.prefix(6))).txt"
-        panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
+        presentSavePanel(panel) { [weak self] response, url in
+            guard let self, response == .OK, let url else { return }
             var lines: [String] = []
             lines.append("CryptoSweep 钱包备份")
             lines.append("====================")
@@ -500,9 +630,13 @@ final class AppModel: ObservableObject {
             let content = lines.joined(separator: "\n") + "\n"
             do {
                 try SecureFile.writeAtomic(Data(content.utf8), to: url)
-                self?.eventLog.log("info", "已导出钱包备份: \(url.path)")
+                self.eventLog.log("info", "已导出钱包备份: \(url.path)")
+                self.events = self.eventLog.snapshot()
+                self.showRefreshNotice("已导出钱包备份（0600 权限）")
             } catch {
-                self?.eventLog.log("error", "导出备份失败: \(error.localizedDescription)")
+                self.eventLog.log("error", "导出备份失败: \(error.localizedDescription)")
+                self.events = self.eventLog.snapshot()
+                self.showRefreshNotice("导出备份失败：\(error.localizedDescription)")
             }
         }
     }
@@ -517,6 +651,28 @@ enum Format {
         formatter.maximumFractionDigits = 2
         formatter.minimumFractionDigits = 2
         let s = formatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+        return currency.symbol + s
+    }
+
+    /// Formats a token unit price cleanly without scientific notation (e.g. ¥654,321.00 or ¥0.000125).
+    static func unitPrice(_ value: Double, currency: FiatCurrency = .cny) -> String {
+        guard value.isFinite else { return "—" }
+        let absVal = abs(value)
+        if absVal == 0 { return currency.symbol + "0.00" }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = absVal >= 1000
+        if absVal >= 1 {
+            formatter.minimumFractionDigits = 2
+            formatter.maximumFractionDigits = 2
+        } else if absVal >= 0.01 {
+            formatter.minimumFractionDigits = 2
+            formatter.maximumFractionDigits = 4
+        } else {
+            formatter.minimumFractionDigits = 4
+            formatter.maximumFractionDigits = 8
+        }
+        let s = formatter.string(from: NSNumber(value: value)) ?? String(format: "%.6f", value)
         return currency.symbol + s
     }
 
