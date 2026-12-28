@@ -3,6 +3,12 @@ import SwiftUI
 
 /// Menu bar (status item) application delegate.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private static let statusBarFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+    // NSStatusBarButtonCell places titleRect ~1pt above the optical center of SF Symbol icons;
+    // offsetting the baseline by -1pt centers digits with the icon and menu bar while omitting
+    // .foregroundColor preserves native vibrancy, highlight, and inactive-display dimming.
+    private static let statusBarBaselineOffset: CGFloat = -1.0
+
     var tickMode = false
     var sweepWalletID: String?
     private var statusItem: NSStatusItem?
@@ -92,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let image = NSImage(systemSymbolName: "bitcoinsign.circle", accessibilityDescription: "CryptoSweep")
             image?.isTemplate = true
             button.image = image
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            button.font = Self.statusBarFont
             // Omit NSStatusBarButton.toolTip: AppKit's NSToolTipPanel frequently gets
             // mispositioned or orphaned on variable-length menu bar items across macOS versions.
             button.toolTip = nil
@@ -197,8 +203,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             newTitle = ""
             newPosition = .imageOnly
         }
-        if button.title != newTitle {
-            button.title = newTitle
+        if newTitle.isEmpty {
+            if !button.attributedTitle.string.isEmpty || !button.title.isEmpty {
+                button.attributedTitle = NSAttributedString()
+            }
+        } else if button.attributedTitle.string != newTitle {
+            button.attributedTitle = NSAttributedString(
+                string: newTitle,
+                attributes: [
+                    .font: Self.statusBarFont,
+                    .baselineOffset: Self.statusBarBaselineOffset
+                ]
+            )
         }
         if button.imagePosition != newPosition {
             button.imagePosition = newPosition
