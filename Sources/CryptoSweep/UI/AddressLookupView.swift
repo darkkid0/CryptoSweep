@@ -15,6 +15,7 @@ struct AddressLookupView: View {
     @State private var showUnpriced = false
     @State private var lookupTask: Task<Void, Never>?
     @State private var lookupToken = 0
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,6 +42,7 @@ struct AddressLookupView: View {
                         TextField("输入任意 BTC / ETH / TRON 地址…", text: $addressInput)
                             .font(.system(size: 12.5, design: .monospaced))
                             .textFieldStyle(.plain)
+                            .focused($searchFocused)
                             .onSubmit {
                                 if !isLoading { startLookup() }
                             }
@@ -60,23 +62,18 @@ struct AddressLookupView: View {
                             .help("清空输入")
                         }
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color(nsColor: .textBackgroundColor))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
-                    )
+                    .appInputChrome(focused: searchFocused, height: 30)
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .onTapGesture {
+                        searchFocused = true
+                    }
 
                     Button {
                         pasteAndLookup()
                     } label: {
                         Label("粘贴", systemImage: "doc.on.clipboard")
                     }
-                    .controlSize(.regular)
+                    .buttonStyle(AppButtonStyle(.secondary, size: .regular))
 
                     Button {
                         startLookup()
@@ -90,7 +87,7 @@ struct AddressLookupView: View {
                             Text("查询")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppButtonStyle(.primary, size: .regular))
                     .disabled(isLoading || addressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
@@ -108,19 +105,8 @@ struct AddressLookupView: View {
                                     } label: {
                                         Text(Format.shortAddress(addr))
                                             .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundColor(.primary.opacity(0.85))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(
-                                                Capsule()
-                                                    .fill(Color.primary.opacity(0.06))
-                                            )
-                                            .overlay(
-                                                Capsule()
-                                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                                            )
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                                 }
                             }
                         }
@@ -164,27 +150,40 @@ struct AddressLookupView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(nsColor: .windowBackgroundColor))
 
             SheetFooter {
-                if let res = result {
+                if let res = result, !model.isLocked {
                     Button {
                         lookupTask?.cancel()
                         onAddToMonitor(res.suggestedMonitorWallet)
                     } label: {
                         Label("加入监测", systemImage: "plus.circle.fill")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 }
                 Spacer()
                 Button("关闭") {
                     lookupTask?.cancel()
                     dismiss()
                 }
+                .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 .keyboardShortcut(.cancelAction)
             }
         }
         .frame(width: 540)
         .frame(minHeight: 420, maxHeight: 660)
+        .onChange(of: model.isLocked) { locked in
+            if locked {
+                lookupTask?.cancel()
+                lookupToken += 1
+                isLoading = false
+                addressInput = ""
+                result = nil
+                errorMessage = nil
+                showUnpriced = false
+            }
+        }
         .onDisappear {
             lookupTask?.cancel()
         }
@@ -398,6 +397,7 @@ struct AddressLookupView: View {
         showUnpriced = false
         isLoading = true
 
+        let startedLocked = model.isLocked
         let providers = model.config.providers
         let priceService = model.engine.priceService
         let activeFiat = model.fiatCurrency
@@ -412,11 +412,22 @@ struct AddressLookupView: View {
                     testnet: isTestnet
                 )
                 guard !Task.isCancelled, myToken == lookupToken else { return }
+                // If vault locked mid-lookup (unlocked -> locked transition), discard pre-lock result cleanly.
+                if !startedLocked && model.isLocked {
+                    isLoading = false
+                    return
+                }
                 isLoading = false
                 result = res
-                model.recordRecentLookup(res.address)
+                if !model.isLocked {
+                    model.recordRecentLookup(res.address)
+                }
             } catch {
                 guard !Task.isCancelled, myToken == lookupToken else { return }
+                if !startedLocked && model.isLocked {
+                    isLoading = false
+                    return
+                }
                 isLoading = false
                 errorMessage = error.localizedDescription
             }

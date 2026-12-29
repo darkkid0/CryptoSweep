@@ -668,17 +668,19 @@ struct BannerCard<Trailing: View>: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(style.color)
                 }
-                if selectable {
-                    Text(message)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(style == .error ? .primary : .secondary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text(message)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(style == .error ? .primary : .secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                if !message.isEmpty {
+                    if selectable {
+                        Text(message)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(style == .error ? .primary : .secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(message)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(style == .error ? .primary : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
@@ -760,6 +762,855 @@ struct SheetFooter<Content: View>: View {
             .padding(.vertical, 12)
             .background(.ultraThinMaterial)
         }
+    }
+}
+
+// MARK: - Refined macOS Form Controls (Unified Sizing & Proportions)
+
+struct AppButtonStyle: ButtonStyle {
+    enum Variant {
+        case primary
+        case secondary
+        case destructive
+        case subtle
+    }
+
+    enum Size {
+        case regular  // 30pt height — primary & footer actions
+        case compact  // 28pt height — inline card & toolbar actions
+        case mini     // 24pt height — preset chips & dense inline tags
+
+        var height: CGFloat {
+            switch self {
+            case .regular: return 30
+            case .compact: return 28
+            case .mini: return 24
+            }
+        }
+
+        var horizontalPadding: CGFloat {
+            switch self {
+            case .regular: return 14
+            case .compact: return 11
+            case .mini: return 9
+            }
+        }
+
+        var minWidth: CGFloat {
+            switch self {
+            case .regular: return 68
+            case .compact: return 0
+            case .mini: return 0
+            }
+        }
+
+        var fontSize: CGFloat {
+            switch self {
+            case .regular: return 12.5
+            case .compact: return 12
+            case .mini: return 11
+            }
+        }
+
+        var cornerRadius: CGFloat {
+            switch self {
+            case .regular: return 7.5
+            case .compact: return 6.5
+            case .mini: return 6
+            }
+        }
+    }
+
+    let variant: Variant
+    var size: Size = .regular
+    var fullWidth: Bool = false
+    var accent: Color = .accentColor
+
+    init(_ variant: Variant = .secondary, size: Size = .regular, fullWidth: Bool = false, accent: Color = .accentColor) {
+        self.variant = variant
+        self.size = size
+        self.fullWidth = fullWidth
+        self.accent = accent
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        AppButtonBody(
+            configuration: configuration,
+            variant: variant,
+            size: size,
+            fullWidth: fullWidth,
+            accent: accent
+        )
+    }
+
+    private struct AppButtonBody: View {
+        let configuration: Configuration
+        let variant: Variant
+        let size: Size
+        let fullWidth: Bool
+        let accent: Color
+
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: size.fontSize, weight: variant == .primary ? .semibold : .medium))
+                .lineLimit(1)
+                .foregroundColor(foregroundColor)
+                .padding(.horizontal, size.horizontalPadding)
+                .frame(minWidth: fullWidth ? nil : size.minWidth, maxWidth: fullWidth ? .infinity : nil)
+                .frame(height: size.height)
+                .background(backgroundView)
+                .overlay(borderOverlay)
+                .shadow(color: shadowColor, radius: variant == .primary ? 2.5 : 1, x: 0, y: 0.75)
+                .opacity(isEnabled ? 1.0 : 0.45)
+                .scaleEffect(configuration.isPressed && isEnabled ? 0.985 : 1.0)
+                .contentShape(RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous))
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .onHover { hovering in
+                    isHovered = hovering
+                }
+        }
+
+        private var foregroundColor: Color {
+            switch variant {
+            case .primary:
+                return .white
+            case .secondary:
+                return .primary
+            case .destructive:
+                return .red
+            case .subtle:
+                return isHovered ? .primary : .secondary
+            }
+        }
+
+        @ViewBuilder
+        private var backgroundView: some View {
+            let shape = RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous)
+            switch variant {
+            case .primary:
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            accent.opacity(configuration.isPressed ? 0.85 : (isHovered ? 1.0 : 0.96)),
+                            accent.opacity(configuration.isPressed ? 0.78 : (isHovered ? 0.92 : 0.86))
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            case .secondary:
+                shape.fill(
+                    Color(nsColor: .controlBackgroundColor)
+                        .opacity(configuration.isPressed ? 0.7 : 1.0)
+                )
+                .overlay(
+                    shape.fill(
+                        configuration.isPressed
+                            ? Color.primary.opacity(0.08)
+                            : (isHovered && isEnabled ? Color.primary.opacity(0.045) : Color.clear)
+                    )
+                )
+            case .destructive:
+                shape.fill(
+                    Color.red.opacity(configuration.isPressed ? 0.20 : (isHovered && isEnabled ? 0.15 : 0.09))
+                )
+            case .subtle:
+                shape.fill(
+                    configuration.isPressed
+                        ? Color.primary.opacity(0.10)
+                        : (isHovered && isEnabled ? Color.primary.opacity(0.065) : Color.clear)
+                )
+            }
+        }
+
+        @ViewBuilder
+        private var borderOverlay: some View {
+            let shape = RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous)
+            switch variant {
+            case .primary:
+                shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+            case .secondary:
+                shape.strokeBorder(
+                    Color.primary.opacity(isHovered && isEnabled ? 0.22 : 0.14),
+                    lineWidth: 0.75
+                )
+            case .destructive:
+                shape.strokeBorder(Color.red.opacity(0.28), lineWidth: 0.75)
+            case .subtle:
+                EmptyView()
+            }
+        }
+
+        private var shadowColor: Color {
+            guard isEnabled else { return .clear }
+            switch variant {
+            case .primary: return accent.opacity(0.22)
+            case .secondary: return Color.black.opacity(0.05)
+            case .destructive, .subtle: return .clear
+            }
+        }
+    }
+}
+
+struct AppSwitchStyle: ToggleStyle {
+    var compact: Bool = false
+    var expand: Bool = true
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
+            configuration.label
+                .font(.system(size: compact ? 11 : 12.5))
+                .foregroundColor(isEnabled ? .primary : .secondary)
+            if expand {
+                Spacer(minLength: 8)
+            }
+            Button {
+                guard isEnabled else { return }
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                switchTrack(isOn: configuration.isOn)
+            }
+            .buttonStyle(.plain)
+            .disabled(!isEnabled)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func switchTrack(isOn: Bool) -> some View {
+        let trackW: CGFloat = compact ? 30 : 34
+        let trackH: CGFloat = compact ? 17 : 19
+        let thumbD: CGFloat = compact ? 13 : 15
+        return ZStack(alignment: isOn ? .trailing : .leading) {
+            Capsule(style: .continuous)
+                .fill(isOn ? Color.accentColor : Color.primary.opacity(0.15))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isOn ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.14),
+                            lineWidth: 0.75
+                        )
+                )
+                .frame(width: trackW, height: trackH)
+
+            Circle()
+                .fill(Color.white)
+                .shadow(color: Color.black.opacity(0.18), radius: 1.5, x: 0, y: 0.75)
+                .frame(width: thumbD, height: thumbD)
+                .padding(2)
+        }
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(isOn ? "开" : "关")
+    }
+}
+
+struct AppInputChromeModifier: ViewModifier {
+    let isFocused: Bool
+    var height: CGFloat = 30
+    var cornerRadius: CGFloat = 7
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 12.5))
+            .padding(.horizontal, 10)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color(nsColor: .textBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        isFocused ? Color.accentColor.opacity(0.80) : Color.primary.opacity(0.15),
+                        lineWidth: isFocused ? 1.4 : 0.75
+                    )
+            )
+            .shadow(
+                color: isFocused ? Color.accentColor.opacity(0.14) : Color.black.opacity(0.03),
+                radius: isFocused ? 2.5 : 0.8,
+                x: 0,
+                y: 0.5
+            )
+            .opacity(isEnabled ? 1.0 : 0.55)
+    }
+}
+
+extension View {
+    func appInputChrome(focused: Bool, height: CGFloat = 30, cornerRadius: CGFloat = 7) -> some View {
+        modifier(AppInputChromeModifier(isFocused: focused, height: height, cornerRadius: cornerRadius))
+    }
+}
+
+struct AppTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    var prefix: String? = nil
+    var suffix: String? = nil
+    var monospaced: Bool = false
+    var alignment: TextAlignment = .leading
+    var height: CGFloat = 30
+    var onSubmit: (() -> Void)? = nil
+
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let prefix {
+                Text(prefix)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.secondary)
+            }
+            TextField("", text: $text, prompt: Text(placeholder))
+                .labelsHidden()
+                .textFieldStyle(.plain)
+                .font(monospaced ? .system(size: 12, design: .monospaced) : .system(size: 12.5))
+                .monospacedDigit()
+                .multilineTextAlignment(alignment)
+                .focused($isFocused)
+                .onSubmit {
+                    onSubmit?()
+                }
+            if let suffix {
+                Text(suffix)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .appInputChrome(focused: isFocused, height: height)
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .onTapGesture {
+            if isEnabled { isFocused = true }
+        }
+    }
+}
+
+struct AppSecureField: View {
+    let placeholder: String
+    @Binding var text: String
+    var height: CGFloat = 30
+    var onSubmit: (() -> Void)? = nil
+
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        SecureField("", text: $text, prompt: Text(placeholder))
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            .onSubmit {
+                onSubmit?()
+            }
+            .appInputChrome(focused: isFocused, height: height)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .onTapGesture {
+                if isEnabled { isFocused = true }
+            }
+    }
+}
+
+struct AppMultilineTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    var monospaced: Bool = false
+    var minLines: Int = 2
+    var maxLines: Int = 4
+    var minHeight: CGFloat = 64
+
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            TextField("", text: $text, prompt: Text(placeholder), axis: .vertical)
+                .labelsHidden()
+                .textFieldStyle(.plain)
+                .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 12.5))
+                .lineLimit(minLines...maxLines)
+                .focused($isFocused)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(nsColor: .textBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    isFocused ? Color.accentColor.opacity(0.80) : Color.primary.opacity(0.15),
+                    lineWidth: isFocused ? 1.4 : 0.75
+                )
+        )
+        .shadow(
+            color: isFocused ? Color.accentColor.opacity(0.14) : Color.black.opacity(0.03),
+            radius: isFocused ? 2.5 : 0.8,
+            x: 0,
+            y: 0.5
+        )
+        .opacity(isEnabled ? 1.0 : 0.55)
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            if isEnabled { isFocused = true }
+        }
+    }
+}
+
+/// Sleek horizontal segmented control with optional SF Symbol icons or colored chain monograms.
+/// Ideal for 2–5 choices so users can scan & switch in a single click without opening a dropdown.
+struct AppSegmentedControl<T: Hashable>: View {
+    struct Option: Identifiable {
+        let value: T
+        let label: String
+        var icon: String? = nil
+        var monogram: String? = nil
+        var tint: Color? = nil
+        var id: T { value }
+    }
+
+    @Binding var selection: T
+    let options: [Option]
+    var height: CGFloat = 30
+    var compact: Bool = false
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hoveredValue: T?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options) { opt in
+                segmentButton(opt)
+            }
+        }
+        .padding(3)
+        .frame(height: height)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.065))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+        )
+        .opacity(isEnabled ? 1.0 : 0.48)
+    }
+
+    private func segmentButton(_ opt: Option) -> some View {
+        let isSelected = selection == opt.value
+        let isHovered = hoveredValue == opt.value
+        let activeTint = opt.tint ?? Color.accentColor
+        let innerHeight = max(20, height - 6)
+
+        return Button {
+            guard isEnabled else { return }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                selection = opt.value
+            }
+        } label: {
+            HStack(spacing: compact ? 4 : 5) {
+                if let icon = opt.icon {
+                    Image(systemName: icon)
+                        .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
+                        .foregroundColor(isSelected ? activeTint : (opt.tint?.opacity(0.70) ?? .secondary))
+                } else if let mono = opt.monogram {
+                    Text(mono)
+                        .font(.system(size: compact ? 10.5 : 11.5, weight: .bold, design: .rounded))
+                        .foregroundColor(isSelected ? activeTint : (opt.tint?.opacity(0.75) ?? .secondary))
+                }
+                Text(opt.label)
+                    .font(.system(size: compact ? 11.5 : 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundColor(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, compact ? 8.5 : 11)
+            .frame(height: innerHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color(nsColor: .controlBackgroundColor)
+                            : (isHovered && isEnabled ? Color.primary.opacity(0.045) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(isSelected ? Color.primary.opacity(0.11) : Color.clear, lineWidth: 0.6)
+            )
+            .shadow(
+                color: isSelected ? Color.black.opacity(0.09) : Color.clear,
+                radius: isSelected ? 2 : 0,
+                x: 0,
+                y: isSelected ? 0.8 : 0
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .onHover { hovering in
+            hoveredValue = hovering ? opt.value : (hoveredValue == opt.value ? nil : hoveredValue)
+        }
+    }
+}
+
+private final class MenuAnchorBox: ObservableObject {
+    weak var view: NSView?
+}
+
+private struct MenuAnchorRepresentable: NSViewRepresentable {
+    let box: MenuAnchorBox
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        box.view = nsView
+    }
+}
+
+private final class ClosureMenuTarget: NSObject {
+    let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func invoke() { action() }
+}
+
+/// Native `NSMenu`-backed dropdown picker with genuine `30pt` bordered SwiftUI chrome
+/// (bypasses macOS SwiftUI `Menu`'s stripping of custom borders & left-side chevron quirk).
+struct AppMenuPicker<T: Hashable>: View {
+    struct Option: Identifiable {
+        let value: T
+        let label: String
+        var id: T { value }
+    }
+
+    @Binding var selection: T
+    let options: [Option]
+    var icon: String? = nil
+    var width: CGFloat? = nil
+    var height: CGFloat = 30
+
+    @Environment(\.isEnabled) private var isEnabled
+    @StateObject private var anchorBox = MenuAnchorBox()
+    @State private var isHovered = false
+
+    private var selectedLabel: String {
+        options.first(where: { $0.value == selection })?.label ?? ""
+    }
+
+    var body: some View {
+        Button {
+            presentMenu()
+        } label: {
+            HStack(spacing: 6) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+                Text(selectedLabel)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(width: width, height: height)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isHovered && isEnabled ? Color.primary.opacity(0.045) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        Color.primary.opacity(isHovered && isEnabled ? 0.22 : 0.14),
+                        lineWidth: 0.75
+                    )
+            )
+            .shadow(color: Color.black.opacity(0.045), radius: 1, x: 0, y: 0.5)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .background(MenuAnchorRepresentable(box: anchorBox))
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+
+    private func presentMenu() {
+        guard isEnabled, let anchorView = anchorBox.view else { return }
+        let menu = NSMenu()
+        menu.minimumWidth = max(anchorView.bounds.width, 120)
+        var targets: [ClosureMenuTarget] = []
+        var selectedItem: NSMenuItem?
+
+        for opt in options {
+            let target = ClosureMenuTarget {
+                selection = opt.value
+            }
+            targets.append(target)
+            let item = NSMenuItem(title: opt.label, action: #selector(ClosureMenuTarget.invoke), keyEquivalent: "")
+            item.target = target
+            if opt.value == selection {
+                item.state = .on
+                selectedItem = item
+            }
+            menu.addItem(item)
+        }
+
+        let origin = NSPoint(x: 0, y: anchorView.isFlipped ? anchorView.bounds.height + 4 : -4)
+        withExtendedLifetime(targets) {
+            _ = menu.popUp(positioning: selectedItem, at: origin, in: anchorView)
+        }
+    }
+}
+
+/// Native `NSMenu`-backed action button with crisp `28pt` bordered chrome and trailing chevron.
+struct AppActionMenuButton: View {
+    struct Item: Identifiable {
+        let id: String
+        let title: String
+        let action: () -> Void
+    }
+
+    let title: String
+    var icon: String? = nil
+    let items: [Item]
+    var height: CGFloat = 28
+
+    @Environment(\.isEnabled) private var isEnabled
+    @StateObject private var anchorBox = MenuAnchorBox()
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            presentMenu()
+        } label: {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .fill(isHovered && isEnabled ? Color.primary.opacity(0.045) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .strokeBorder(
+                        Color.primary.opacity(isHovered && isEnabled ? 0.22 : 0.14),
+                        lineWidth: 0.75
+                    )
+            )
+            .shadow(color: Color.black.opacity(0.045), radius: 1, x: 0, y: 0.5)
+            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .background(MenuAnchorRepresentable(box: anchorBox))
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+
+    private func presentMenu() {
+        guard isEnabled, !items.isEmpty, let anchorView = anchorBox.view else { return }
+        let menu = NSMenu()
+        menu.minimumWidth = max(anchorView.bounds.width, 180)
+        var targets: [ClosureMenuTarget] = []
+        for itemData in items {
+            let target = ClosureMenuTarget(itemData.action)
+            targets.append(target)
+            let menuItem = NSMenuItem(title: itemData.title, action: #selector(ClosureMenuTarget.invoke), keyEquivalent: "")
+            menuItem.target = target
+            menu.addItem(menuItem)
+        }
+        let origin = NSPoint(x: 0, y: anchorView.isFlipped ? anchorView.bounds.height + 4 : -4)
+        withExtendedLifetime(targets) {
+            _ = menu.popUp(positioning: nil, at: origin, in: anchorView)
+        }
+    }
+}
+
+struct AppStepperField: View {
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    var step: Int = 1
+    var suffix: String
+    var valueWidth: CGFloat = 82
+    var height: CGFloat = 28
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hoverMinus = false
+    @State private var hoverPlus = false
+
+    private var canDecrement: Bool { value - step >= range.lowerBound }
+    private var canIncrement: Bool { value + step <= range.upperBound }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                value = max(range.lowerBound, value - step)
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(canDecrement ? .primary : .secondary.opacity(0.4))
+                    .frame(width: 28, height: height)
+                    .background(hoverMinus && canDecrement && isEnabled ? Color.primary.opacity(0.06) : Color.clear)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canDecrement)
+            .onHover { hoverMinus = $0 }
+
+            Divider()
+                .frame(height: height - 10)
+
+            Text("\(value)\(suffix)")
+                .font(.system(size: 12, weight: .medium))
+                .monospacedDigit()
+                .foregroundColor(.primary)
+                .frame(minWidth: valueWidth)
+                .padding(.horizontal, 8)
+
+            Divider()
+                .frame(height: height - 10)
+
+            Button {
+                value = min(range.upperBound, value + step)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(canIncrement ? .primary : .secondary.opacity(0.4))
+                    .frame(width: 28, height: height)
+                    .background(hoverPlus && canIncrement && isEnabled ? Color.primary.opacity(0.06) : Color.clear)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canIncrement)
+            .onHover { hoverPlus = $0 }
+        }
+        .frame(height: height)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .shadow(color: Color.black.opacity(0.04), radius: 1, x: 0, y: 0.5)
+        .opacity(isEnabled ? 1.0 : 0.45)
+    }
+}
+
+struct SettingsSectionCard<Content: View>: View {
+    let title: String?
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let title {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .padding(.leading, 4)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .surfaceCard(cornerRadius: 10, fillOpacity: 0.90)
+        }
+    }
+}
+
+struct SettingsRow<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var subtitleColor: Color = .secondary
+    @ViewBuilder let trailing: () -> Trailing
+
+    init(
+        _ title: String,
+        subtitle: String? = nil,
+        subtitleColor: Color = .secondary,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.subtitleColor = subtitleColor
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.primary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(subtitleColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 10)
+            trailing()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 46)
+    }
+}
+
+struct SettingsDivider: View {
+    var body: some View {
+        Divider()
+            .padding(.leading, 14)
     }
 }
 

@@ -37,6 +37,7 @@ enum SelfTest {
         testRound12ReReviewRegressions()
         testRound13ReReviewRegressions()
         testRound14ReReviewRegressions()
+        testConfigEncryptionAndICloudSync()
         print("")
         if failed.isEmpty {
             print("✅ 全部通过：\(passed) 项检查")
@@ -2865,5 +2866,797 @@ enum SelfTest {
                "R14-C1: ExtendedKey.parse rejects depth-0 xprv with non-zero child index (BIP-32 Vector 5)")
         expect(ExtendedKey.parse(badZeroDepthXpub) == nil,
                "R14-C1: ExtendedKey.parse rejects depth-0 xpub with non-zero child index (BIP-32 Vector 5)")
+    }
+
+    // MARK: - Optional Local Encryption (AEAD) & iCloud Drive Sync Tests
+
+    private static func testConfigEncryptionAndICloudSync() {
+        let prevBackend = KeychainHelper.backend
+        let prevEnv = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"]
+        let prevLocked = AppConfig.isLocked
+        let prevLockedEnv = AppConfig.lockedEnvelopeInfo
+        let prevLoadErr = AppConfig.lastLoadError
+        let prevKeychainErr = AppConfig.lastKeychainError
+        let prevSavedHash = AppConfig.lastSavedHash
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-enc-sync-\(UUID().uuidString)")
+        let localDir = tmpDir.appendingPathComponent("local", isDirectory: true)
+        let cloudDir = tmpDir.appendingPathComponent("icloud", isDirectory: true)
+        let cfgURL = localDir.appendingPathComponent("config.json")
+        try? FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: cloudDir, withIntermediateDirectories: true)
+
+        let mockKC = MockKeychainBackend()
+        KeychainHelper.backend = mockKC
+        setenv("CRYPTOSWEEP_CONFIG", cfgURL.path, 1)
+        ConfigVaultSession.shared.lock()
+        AppConfig.isLocked = false
+        AppConfig.lockedEnvelopeInfo = nil
+        AppConfig.lastLoadError = nil
+        AppConfig.lastKeychainError = nil
+
+        defer {
+            ConfigVaultSession.shared.lock()
+            KeychainHelper.backend = prevBackend
+            AppConfig.isLocked = prevLocked
+            AppConfig.lockedEnvelopeInfo = prevLockedEnv
+            AppConfig.lastLoadError = prevLoadErr
+            AppConfig.lastKeychainError = prevKeychainErr
+            AppConfig.lastSavedHash = prevSavedHash
+            if let prevEnv { setenv("CRYPTOSWEEP_CONFIG", prevEnv, 1) } else { unsetenv("CRYPTOSWEEP_CONFIG") }
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        // 1. AEAD encrypt/decrypt round-trip, SecureKeyBox in-place wipe, unique random nonces,
+        //    wrong password, AAD delimiter/header tamper & ciphertext tamper rejection.
+        let samplePlain = Data("{\"secret\":\"hello-cryptosweep\"}".utf8)
+        let testIter = EncryptedConfigEnvelope.minIterations
+        expect(EncryptedConfigEnvelope.defaultIterations == 600_000,
+               "ConfigCrypto: default PBKDF2 iterations is 600,000 (OWASP)")
+        do {
+            let enc1 = try ConfigCrypto.encryptWithNewPassword(
+                plaintext: samplePlain,
+                password: "StrongPassword#2026!",
+                iterations: testIter,
+                revision: 1,
+                deviceID: "dev-mac-a"
+            )
+            defer { enc1.keyBox.wipe() }
+            let enc2 = try ConfigCrypto.encrypt(
+                plaintext: samplePlain,
+                keyBox: enc1.keyBox,
+                salt: enc1.salt,
+                iterations: testIter,
+                revision: 2,
+                deviceID: "dev-mac-a"
+            )
+            expect(ConfigCrypto.isEncryptedEnvelope(enc1.encoded), "ConfigCrypto: detects encrypted envelope JSON")
+            expect(!ConfigCrypto.isEncryptedEnvelope(samplePlain), "ConfigCrypto: distinguishes plaintext JSON")
+            expect(enc1.envelope.nonce != enc2.envelope.nonce, "ConfigCrypto: fresh random 12-byte GCM nonce per write")
+
+            let dec1 = try ConfigCrypto.decrypt(envelopeData: enc1.encoded, password: "StrongPassword#2026!")
+            expect(dec1.plaintext == samplePlain && dec1.envelope.revision == 1 && !dec1.keyBox.isAllZeroBytes,
+                   "ConfigCrypto: PBKDF2-HMAC-SHA512 + AES-256-GCM decrypt round-trip matches exactly")
+            dec1.keyBox.wipe()
+            expect(dec1.keyBox.isWiped && dec1.keyBox.isAllZeroBytes && dec1.keyBox.symmetricKey() == nil,
+                   "SecureKeyBox: wipe() zeroes backing heap buffer in place and invalidates key use")
+
+            // Wrong password rejected.
+            var wrongRejected = false
+            do {
+                let d = try ConfigCrypto.decrypt(envelopeData: enc1.encoded, password: "WrongPassword#2026!")
+                d.keyBox.wipe()
+            } catch ConfigCryptoError.invalidPasswordOrTampered { wrongRejected = true }
+            catch {}
+            expect(wrongRejected, "ConfigCrypto: rejects wrong master password")
+
+            // Header delimiter injection ("|" or control chars in deviceID/updatedAt) rejected by validateHeader.
+            let pipeDeviceEnv = EncryptedConfigEnvelope(
+                cryptosweepEncrypted: enc1.envelope.cryptosweepEncrypted,
+                kdf: enc1.envelope.kdf,
+                iterations: enc1.envelope.iterations,
+                salt: enc1.envelope.salt,
+                cipher: enc1.envelope.cipher,
+                nonce: enc1.envelope.nonce,
+                tag: enc1.envelope.tag,
+                ciphertext: enc1.envelope.ciphertext,
+                revision: enc1.envelope.revision,
+                deviceID: "bad|device",
+                updatedAt: enc1.envelope.updatedAt
+            )
+            var pipeRejected = false
+            do { try ConfigCrypto.validateHeader(pipeDeviceEnv) }
+            catch ConfigCryptoError.invalidEnvelopeEncoding { pipeRejected = true }
+            catch {}
+            expect(pipeRejected && !ConfigCrypto.sanitizeDeviceID("bad|dev\n1").contains("|"),
+                   "ConfigCrypto: validateHeader rejects '|' AAD delimiter injection and sanitizeDeviceID strips unsafe chars")
+
+            // Tamper AAD header field (revision 1 -> 99) rejected!
+            let tamperedAAD = EncryptedConfigEnvelope(
+                cryptosweepEncrypted: enc1.envelope.cryptosweepEncrypted,
+                kdf: enc1.envelope.kdf,
+                iterations: enc1.envelope.iterations,
+                salt: enc1.envelope.salt,
+                cipher: enc1.envelope.cipher,
+                nonce: enc1.envelope.nonce,
+                tag: enc1.envelope.tag,
+                ciphertext: enc1.envelope.ciphertext,
+                revision: 99,
+                deviceID: enc1.envelope.deviceID,
+                updatedAt: enc1.envelope.updatedAt
+            )
+            var aadTamperRejected = false
+            do { _ = try ConfigCrypto.decrypt(envelope: tamperedAAD, keyBox: enc1.keyBox) }
+            catch ConfigCryptoError.invalidPasswordOrTampered { aadTamperRejected = true }
+            catch {}
+            expect(aadTamperRejected, "ConfigCrypto: rejects 1-field AAD metadata tamper (revision)")
+
+            // Tamper 1 byte of ciphertext rejected!
+            var ctBytes = [UInt8](Data(base64Encoded: enc1.envelope.ciphertext)!)
+            ctBytes[0] ^= 0x01
+            let tamperedCT = EncryptedConfigEnvelope(
+                cryptosweepEncrypted: enc1.envelope.cryptosweepEncrypted,
+                kdf: enc1.envelope.kdf,
+                iterations: enc1.envelope.iterations,
+                salt: enc1.envelope.salt,
+                cipher: enc1.envelope.cipher,
+                nonce: enc1.envelope.nonce,
+                tag: enc1.envelope.tag,
+                ciphertext: Data(ctBytes).base64EncodedString(),
+                revision: enc1.envelope.revision,
+                deviceID: enc1.envelope.deviceID,
+                updatedAt: enc1.envelope.updatedAt
+            )
+            var ctTamperRejected = false
+            do { _ = try ConfigCrypto.decrypt(envelope: tamperedCT, keyBox: enc1.keyBox) }
+            catch ConfigCryptoError.invalidPasswordOrTampered { ctTamperRejected = true }
+            catch {}
+            expect(ctTamperRejected, "ConfigCrypto: rejects 1-byte ciphertext tamper")
+        } catch {
+            expect(false, "ConfigCrypto round-trip threw unexpectedly: \(error)")
+        }
+
+        // 2. End-to-end AppConfig locked/unlocked persistence, zero .corrupt-*.bak on locked load,
+        //    hard-blocked save while locked or when storage.encryptionEnabled==true,
+        //    future v2 envelope fail-closed lock, WalletGenerator.verifyPersistedOnDisk on encrypted file,
+        //    and RememberedUnlockRecord via MockKeychainBackend (including salt-mismatch invalidation).
+        guard let gw = WalletGenerator.generate(baseChain: .tron) else {
+            expect(false, "WalletGenerator.generate failed in encryption test")
+            return
+        }
+        var vaultW = WalletConfig()
+        vaultW.id = "enc-w1"
+        vaultW.name = "EncryptedVault"
+        vaultW.chain = .tron
+        vaultW.mnemonic = gw.mnemonic
+        vaultW.privateKey = gw.privateKeyHex
+        vaultW.derivationPath = gw.derivationPath
+        vaultW.isVault = true
+
+        var sampleCfg = AppConfig()
+        sampleCfg.wallets = [vaultW]
+        sampleCfg.settings.autoSweepMaster = true
+        let plainBytes = try! JSONEncoder().encode(sampleCfg)
+
+        let sealedCfg = try! ConfigCrypto.encryptWithNewPassword(
+            plaintext: plainBytes,
+            password: "VaultMaster#2026",
+            iterations: testIter,
+            revision: 1,
+            deviceID: "mac-a"
+        )
+        defer { sealedCfg.keyBox.wipe() }
+        try! SecureFile.writeAtomic(sealedCfg.encoded, to: cfgURL)
+
+        // Future format v2 envelope must fail closed with isLocked=true and zero .corrupt-*.bak!
+        let v2Dir = tmpDir.appendingPathComponent("v2-test", isDirectory: true)
+        let v2URL = v2Dir.appendingPathComponent("config.json")
+        try? FileManager.default.createDirectory(at: v2Dir, withIntermediateDirectories: true)
+        try? Data("{\"cryptosweepEncrypted\":2,\"kdf\":\"argon2id\"}".utf8).write(to: v2URL)
+        setenv("CRYPTOSWEEP_CONFIG", v2URL.path, 1)
+        _ = AppConfig.loadOrCreate(createIfMissing: true)
+        let v2Files = (try? FileManager.default.contentsOfDirectory(atPath: v2Dir.path)) ?? []
+        expect(AppConfig.isLocked && AppConfig.lastLoadError != nil && v2Files == ["config.json"],
+               "Future v2 encrypted envelope fails closed with isLocked=true and zero .corrupt-*.bak")
+        AppConfig.isLocked = false
+        AppConfig.lastLoadError = nil
+        setenv("CRYPTOSWEEP_CONFIG", cfgURL.path, 1)
+
+        // Loading while locked must set isLocked=true, zero loadError, zero .corrupt-*.bak, and block save().
+        _ = AppConfig.loadOrCreate(createIfMissing: true)
+        let filesAfterLockedLoad = (try? FileManager.default.contentsOfDirectory(atPath: localDir.path)) ?? []
+        expect(AppConfig.isLocked && AppConfig.lastLoadError == nil && filesAfterLockedLoad == ["config.json"],
+               "Encrypted config loads into locked state with zero error and zero .corrupt-*.bak files")
+
+        var lockedSaveBlocked = false
+        do { _ = try AppConfig().save() }
+        catch ConfigCryptoError.vaultLocked { lockedSaveBlocked = true }
+        catch {}
+        expect(lockedSaveBlocked && (try? Data(contentsOf: cfgURL)) == sealedCfg.encoded,
+               "AppConfig.save() hard-blocks writes while locked and preserves encrypted file bytes")
+
+        // Defense-in-depth: even if AppConfig.isLocked were cleared while session is locked, save() must refuse plaintext overwrite!
+        AppConfig.isLocked = false
+        var defenseSaveBlocked = false
+        do { _ = try AppConfig().save() }
+        catch ConfigCryptoError.vaultLocked { defenseSaveBlocked = true }
+        catch {}
+        expect(defenseSaveBlocked && AppConfig.isLocked && (try? Data(contentsOf: cfgURL)) == sealedCfg.encoded,
+               "AppConfig.save() fails closed when on-disk config is encrypted and session is locked")
+
+        // Unlock via password -> verify session path isolation + symlink canonicalization + save() bumps revision + verifyPersistedOnDisk.
+        let unlocked = try? AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: cfgURL)
+        expect(unlocked != nil && !AppConfig.isLocked && unlocked?.config.wallets.first?.mnemonic == gw.mnemonic,
+               "AppConfig.unlockOnDisk decrypts and hydrates full wallet secrets")
+
+        let otherURL = tmpDir.appendingPathComponent("other/config.json")
+        expect(ConfigVaultSession.shared.isUnlocked(for: cfgURL) && !ConfigVaultSession.shared.isUnlocked(for: otherURL),
+               "ConfigVaultSession isolates unlocked state strictly to its bound configURL")
+        let stdKey = ConfigVaultSession.canonicalKey(for: AppConfig.standardHomeConfigURL)
+        let legacyKey = ConfigVaultSession.canonicalKey(for: AppConfig.legacyAppSupportDirectory.appendingPathComponent("config.json"))
+        expect(stdKey == legacyKey,
+               "ConfigVaultSession.canonicalKey unifies standard ~/.config and legacy App Support config paths")
+
+        // isSaltOrIterationsMismatch distinguishes same-salt tampering (false) vs remote password rotation (true).
+        let rotatedEnv = try! ConfigCrypto.encryptWithNewPassword(
+            plaintext: plainBytes,
+            password: "NewRotatedPassword#2026",
+            iterations: testIter,
+            revision: 3,
+            deviceID: "mac-b"
+        )
+        defer { rotatedEnv.keyBox.wipe() }
+        expect(!ConfigVaultSession.shared.isSaltOrIterationsMismatch(for: sealedCfg.envelope)
+               && ConfigVaultSession.shared.isSaltOrIterationsMismatch(for: rotatedEnv.envelope),
+               "ConfigVaultSession.isSaltOrIterationsMismatch distinguishes same-salt tamper vs password rotation")
+
+        let diskStep = WalletGenerator.verifyPersistedOnDisk(
+            walletID: vaultW.id,
+            expectedAddress: gw.address,
+            testnet: false,
+            configURL: cfgURL
+        )
+        expect(diskStep.passed, "WalletGenerator.verifyPersistedOnDisk succeeds on encrypted config.json")
+
+        var modifiedCfg = unlocked!.config
+        modifiedCfg.settings.fiatCurrency = .usd
+        _ = try? modifiedCfg.save()
+        let savedEncryptedBytes = (try? Data(contentsOf: cfgURL)) ?? Data()
+        let savedEnv = try? ConfigCrypto.inspectEnvelope(savedEncryptedBytes)
+        expect(savedEnv?.revision == 2
+               && AppConfig.verifyEncryptedReadback(expectedWallets: modifiedCfg.wallets, keyBox: sealedCfg.keyBox, salt: sealedCfg.salt, iterations: testIter, at: cfgURL),
+               "AppConfig.save() re-encrypts with incremented revision and passes verifyEncryptedReadback")
+
+        // Remembered unlock key in MockKeychainBackend works & rejects salt mismatch after password rotation.
+        expect(ConfigCrypto.storeRememberedUnlockKey(keyBox: sealedCfg.keyBox, salt: sealedCfg.salt, iterations: testIter, configURL: cfgURL),
+               "storeRememberedUnlockKey persists derived key record to Keychain")
+        ConfigVaultSession.shared.lock()
+        AppConfig.isLocked = true
+        let rec = ConfigCrypto.loadRememberedUnlockRecord(configURL: cfgURL)
+        let bioUnlocked = rec.flatMap { try? AppConfig.unlockWithRememberedRecord($0, at: cfgURL) }
+        expect(bioUnlocked != nil && bioUnlocked?.config.settings.fiatCurrency == .usd,
+               "unlockWithRememberedRecord decrypts cleanly via Keychain record")
+
+        if let rec {
+            let staleRec = ConfigCrypto.RememberedUnlockRecord(
+                salt: rotatedEnv.envelope.salt,
+                iterations: rec.iterations,
+                keyBase64: rec.keyBase64
+            )
+            var mismatchRejected = false
+            do { _ = try AppConfig.unlockWithRememberedRecord(staleRec, at: cfgURL) }
+            catch ConfigCryptoError.invalidPasswordOrTampered { mismatchRejected = true }
+            catch {}
+            expect(mismatchRejected, "unlockWithRememberedRecord fails closed when Keychain salt does not match envelope")
+        }
+
+        // 3. StorageConfig isolation + CloudSyncService plaintext gate, push, pull, conflict,
+        //    first-sync protection, corrupt/v2 remote fail-closed, force backup, and .icloud placeholder.
+        var storageA = StorageConfig()
+        storageA.deviceID = "mac-a"
+        storageA.encryptionEnabled = true
+        storageA.iCloudSyncEnabled = true
+        storageA.customICloudDirectoryPath = cloudDir.path
+        try? storageA.save(for: cfgURL)
+        let loadedStorage = StorageConfig.load(for: cfgURL)
+        expect(loadedStorage.deviceID == "mac-a" && loadedStorage.iCloudSyncEnabled && loadedStorage.encryptionEnabled,
+               "StorageConfig persists cleanly alongside custom CRYPTOSWEEP_CONFIG")
+
+        // Hard plaintext gate: CloudSyncService refuses plaintext bytes!
+        let plaintextPush = CloudSyncService.push(localEnvelopeData: plainBytes, storage: storageA)
+        let cloudFile = CloudSyncService.syncFileURL(for: storageA)!
+        if case .failed = plaintextPush {
+            expect(!FileManager.default.fileExists(atPath: cloudFile.path),
+                   "CloudSyncService.push refuses plaintext JSON and writes nothing to iCloud directory")
+        } else {
+            expect(false, "CloudSyncService.push must fail closed on plaintext data")
+        }
+
+        // saveConflictBackup must NEVER label plaintext bytes as .enc.json.
+        let plainBackupURL = CloudSyncService.saveConflictBackup(plainBytes, in: localDir, label: "local")
+        let encBackupURL = CloudSyncService.saveConflictBackup(savedEncryptedBytes, in: localDir, label: "local")
+        expect(plainBackupURL?.lastPathComponent.hasSuffix(".bak") == true
+               && plainBackupURL?.lastPathComponent.contains(".enc.json") == false
+               && encBackupURL?.lastPathComponent.hasSuffix(".enc.json") == true,
+               "saveConflictBackup labels plaintext backups .bak and encrypted backups .enc.json")
+
+        // Encrypted push succeeds, duplicate push is .unchanged.
+        let push1 = CloudSyncService.push(localEnvelopeData: savedEncryptedBytes, storage: storageA)
+        if case .pushed(let rev, let hash, _) = push1 {
+            storageA.lastSyncedRevision = rev
+            storageA.lastSyncedEnvelopeHash = hash
+            expect(rev == 2 && FileManager.default.fileExists(atPath: cloudFile.path),
+                   "CloudSyncService.push writes encrypted config.enc.json to iCloud directory")
+        } else {
+            expect(false, "CloudSyncService.push failed unexpectedly on valid encrypted envelope")
+        }
+        if case .unchanged = CloudSyncService.push(localEnvelopeData: savedEncryptedBytes, storage: storageA) {
+            expect(true, "CloudSyncService.push reports .unchanged when cloud already matches local hash")
+        } else {
+            expect(false, "Expected .unchanged on identical re-push")
+        }
+
+        // Mac B with NO local encrypted file pulls from iCloud -> .pulled(fromDifferentDevice: true).
+        var storageB = StorageConfig()
+        storageB.deviceID = "mac-b"
+        storageB.encryptionEnabled = true
+        storageB.iCloudSyncEnabled = true
+        storageB.customICloudDirectoryPath = cloudDir.path
+        if case .pulled(let env, _, _, let fromOther) = CloudSyncService.pull(localConfigData: nil, storage: storageB) {
+            expect(env.revision == 2 && fromOther,
+                   "CloudSyncService.pull detects config authored by another Mac (fromDifferentDevice == true)")
+        } else {
+            expect(false, "Expected .pulled when Mac B has no local encrypted file")
+        }
+
+        // First-time sync protection: Mac B ALREADY has its own local rev #1 vault and empty lastSyncedEnvelopeHash
+        // while iCloud has Mac A's rev #2 -> MUST return .conflict (never silently wipe Mac B's local wallets!).
+        if case .conflict(let info) = CloudSyncService.pull(localConfigData: sealedCfg.encoded, storage: storageB) {
+            expect(info.localRevision == 1 && info.remoteRevision == 2,
+                   "CloudSyncService.pull surfaces .conflict on first-time sync when local & remote both hold distinct vaults")
+        } else {
+            expect(false, "Expected .conflict on first-time sync with distinct local & remote vaults")
+        }
+
+        // Push conflict detection when another device wrote a lower/equal revision remote file (remoteHash != lastSyncedEnvelopeHash).
+        let macBRev2 = try! ConfigCrypto.encrypt(
+            plaintext: plainBytes,
+            keyBox: sealedCfg.keyBox,
+            salt: sealedCfg.salt,
+            iterations: testIter,
+            revision: 2,
+            deviceID: "mac-b"
+        )
+        try! SecureFile.writeAtomic(macBRev2.encoded, to: cloudFile)
+        let macARev3 = try! ConfigCrypto.encrypt(
+            plaintext: plainBytes,
+            keyBox: sealedCfg.keyBox,
+            salt: sealedCfg.salt,
+            iterations: testIter,
+            revision: 3,
+            deviceID: "mac-a"
+        )
+        if case .conflict(let info) = CloudSyncService.push(localEnvelopeData: macARev3.encoded, storage: storageA) {
+            expect(info.localRevision == 3 && info.remoteRevision == 2 && info.remoteDeviceID == "mac-b",
+                   "CloudSyncService.push detects same/lower-revision remote change via hash mismatch without silent overwrite")
+        } else {
+            expect(false, "Expected .conflict when remote changed since lastSyncedEnvelopeHash even with lower revision")
+        }
+
+        // Corrupt or future v2 remote file on iCloud must fail closed (NEVER silently overwritten by push!).
+        let v2RemoteBytes = Data("{\"cryptosweepEncrypted\":2,\"kdf\":\"argon2id\"}".utf8)
+        try! SecureFile.writeAtomic(v2RemoteBytes, to: cloudFile)
+        if case .failed = CloudSyncService.push(localEnvelopeData: macARev3.encoded, storage: storageA) {
+            expect((try? Data(contentsOf: cloudFile)) == v2RemoteBytes,
+                   "CloudSyncService.push fails closed on unrecognized v2/corrupt remote file without overwriting it")
+        } else {
+            expect(false, "Expected .failed when remote cloud file is v2/corrupt")
+        }
+
+        // Restore valid remote rev #3 from Mac B, then verify concurrent rev #3 conflict & forceOverwrite backup.
+        let macBRev3 = try! ConfigCrypto.encrypt(
+            plaintext: plainBytes,
+            keyBox: sealedCfg.keyBox,
+            salt: sealedCfg.salt,
+            iterations: testIter,
+            revision: 3,
+            deviceID: "mac-b"
+        )
+        try! SecureFile.writeAtomic(macBRev3.encoded, to: cloudFile)
+        if case .conflict(let info) = CloudSyncService.push(localEnvelopeData: macARev3.encoded, storage: storageA) {
+            expect(info.localRevision == 3 && info.remoteRevision == 3 && info.remoteDeviceID == "mac-b",
+                   "CloudSyncService.push detects concurrent divergence and refuses silent overwrite")
+        } else {
+            expect(false, "Expected .conflict on divergent rev #3 push")
+        }
+
+        // Force overwrite preserves displaced remote as config.conflict-remote-*.enc.json backup.
+        if case .pushed(let rev, _, _) = CloudSyncService.push(localEnvelopeData: macARev3.encoded, storage: storageA, forceOverwrite: true) {
+            let cloudFiles = (try? FileManager.default.contentsOfDirectory(atPath: cloudDir.path)) ?? []
+            expect(rev == 3 && cloudFiles.contains(where: { $0.hasPrefix("config.conflict-remote-") && $0.hasSuffix(".enc.json") }),
+                   "CloudSyncService forceOverwrite backs up displaced remote file before writing")
+        } else {
+            expect(false, "Expected .pushed on forceOverwrite")
+        }
+
+        // Evicted .icloud placeholder prevents push/pull from overwriting undownloaded cloud data!
+        try? FileManager.default.removeItem(at: cloudFile)
+        let placeholder = CloudSyncService.placeholderURL(for: cloudFile)
+        try? Data("placeholder".utf8).write(to: placeholder)
+        if case .downloadingPlaceholder = CloudSyncService.push(localEnvelopeData: macARev3.encoded, storage: storageA) {
+            expect(!FileManager.default.fileExists(atPath: cloudFile.path),
+                   "CloudSyncService refuses to overwrite evicted .icloud placeholder file")
+        } else {
+            expect(false, "Expected .downloadingPlaceholder when .config.enc.json.icloud exists")
+        }
+        if case .downloadingPlaceholder = CloudSyncService.pull(localConfigData: macARev3.encoded, storage: storageA) {
+            expect(true, "CloudSyncService.pull detects evicted .icloud placeholder")
+        } else {
+            expect(false, "Expected .downloadingPlaceholder on pull")
+        }
+
+        // deleteCloudCopy removes both cloudFile and evicted .icloud placeholder.
+        CloudSyncService.deleteCloudCopy(for: storageA)
+        expect(!FileManager.default.fileExists(atPath: placeholder.path),
+               "CloudSyncService.deleteCloudCopy removes evicted .icloud placeholder cleanly")
+
+        // 4. Round 2 hardening regressions:
+        //    - symlink ancestor canonicalFilePath identical before & after file creation
+        //    - revision upper bound (Int.max DoS protection) & safe nextRevision
+        //    - sanitizeDeviceID multibyte UTF-8 & combining "|" scalar safety
+        //    - SecureKeyBox(byteCount: 0) zero-length invariants
+        //    - loadRememberedUnlockRecordResult distinguishes Keychain .error from .notFound
+        //    - ConfigVaultSession.seal does not mutate revision before commit
+        //    - AppConfig.save() unlocked branch fails closed against v2 / salt-rotated on-disk config
+        //    - CloudSyncService same-deviceID divergence, expectedRemoteHash TOCTOU, pull branch matrix, unique backup names
+        //    - CLI.ensureUnlockedIfNeeded password-file priority, \r\n trimming, empty file fail-closed
+
+        // 4a. Symlink ancestor canonicalFilePath consistency before & after creation.
+        let realParent = tmpDir.appendingPathComponent("real-sym-parent", isDirectory: true)
+        let linkParent = tmpDir.appendingPathComponent("link-sym-parent", isDirectory: true)
+        try? FileManager.default.createDirectory(at: realParent, withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(at: linkParent, withDestinationURL: realParent)
+        let preCreateURL = linkParent.appendingPathComponent("nested/config.json")
+        let svcBefore = KeychainHelper.service(for: preCreateURL)
+        let keyBefore = ConfigVaultSession.canonicalKey(for: preCreateURL)
+        try? SecureFile.writeAtomic(Data("{}".utf8), to: preCreateURL)
+        let svcAfter = KeychainHelper.service(for: preCreateURL)
+        let keyAfter = ConfigVaultSession.canonicalKey(for: preCreateURL)
+        expect(svcBefore == svcAfter && keyBefore == keyAfter,
+               "R2-H4: canonicalFilePath keeps Keychain service & ConfigVaultSession key identical before/after file creation under symlinks")
+
+        // 4b. Unbounded revision DoS protection & safe nextRevision.
+        let hugeRevEnv = EncryptedConfigEnvelope(
+            cryptosweepEncrypted: sealedCfg.envelope.cryptosweepEncrypted,
+            kdf: sealedCfg.envelope.kdf,
+            iterations: sealedCfg.envelope.iterations,
+            salt: sealedCfg.envelope.salt,
+            cipher: sealedCfg.envelope.cipher,
+            nonce: sealedCfg.envelope.nonce,
+            tag: sealedCfg.envelope.tag,
+            ciphertext: sealedCfg.envelope.ciphertext,
+            revision: Int.max,
+            deviceID: sealedCfg.envelope.deviceID,
+            updatedAt: sealedCfg.envelope.updatedAt
+        )
+        var hugeRevRejected = false
+        do { try ConfigCrypto.validateHeader(hugeRevEnv) }
+        catch ConfigCryptoError.invalidEnvelopeEncoding { hugeRevRejected = true }
+        catch {}
+        expect(hugeRevRejected && EncryptedConfigEnvelope.nextRevision(after: Int.max) == EncryptedConfigEnvelope.maxRevision,
+               "R2-H2: validateHeader rejects Int.max revision and nextRevision never overflows")
+
+        // 4c. sanitizeDeviceID multibyte UTF-8 & combining "|" scalar safety.
+        let cjkID = String(repeating: "汉", count: 50) // 150 UTF-8 bytes
+        let combiningPipeID = "mac|\u{0301}pro"
+        let sanCjk = ConfigCrypto.sanitizeDeviceID(cjkID)
+        let sanPipe = ConfigCrypto.sanitizeDeviceID(combiningPipeID)
+        expect(ConfigCrypto.isValidHeaderField(sanCjk) && sanCjk.utf8.count <= 64
+               && ConfigCrypto.isValidHeaderField(sanPipe) && !sanPipe.unicodeScalars.contains("|"),
+               "R2-H5: sanitizeDeviceID enforces UTF-8 byte budget and scalar-level '|' stripping matching isValidHeaderField")
+        let encWithWeirdID = try? ConfigCrypto.encrypt(
+            plaintext: samplePlain,
+            keyBox: sealedCfg.keyBox,
+            salt: sealedCfg.salt,
+            iterations: testIter,
+            revision: 1,
+            deviceID: cjkID
+        )
+        expect(encWithWeirdID != nil, "R2-H5: ConfigCrypto.encrypt succeeds and passes validateHeader on multibyte deviceID")
+
+        // 4d. SecureKeyBox(byteCount: 0) exposes 0 bytes and empty base64.
+        let emptyBox = SecureKeyBox(byteCount: 0)
+        expect(emptyBox.byteCount == 0 && emptyBox.base64EncodedString() == "" && emptyBox.symmetricKey() == nil,
+               "R2-L1: SecureKeyBox(byteCount: 0) exposes 0 bytes cleanly")
+
+        // 4e. loadRememberedUnlockRecordResult distinguishes Keychain .error from .notFound.
+        mockKC.forcedLoadError = errSecInteractionNotAllowed
+        expect(ConfigCrypto.loadRememberedUnlockRecordResult(configURL: cfgURL) == .error(errSecInteractionNotAllowed),
+               "R2-M1: loadRememberedUnlockRecordResult preserves OSStatus .error instead of collapsing to .notFound")
+        mockKC.forcedLoadError = nil
+
+        // 4f. ConfigVaultSession.seal does not mutate revision until updateRevision is called;
+        //     AppConfig.save() unlocked branch fails closed on externally salt-rotated or v2 on-disk config.
+        let revBeforeSeal = ConfigVaultSession.shared.revision
+        let _ = try? ConfigVaultSession.shared.seal(plaintext: plainBytes, deviceID: "mac-a", nextRevisionOverride: revBeforeSeal + 50)
+        expect(ConfigVaultSession.shared.revision == revBeforeSeal,
+               "R2-M3: ConfigVaultSession.seal does not advance currentRevision before disk write succeeds")
+
+        let prevCfgBytesBeforeRotate = try! Data(contentsOf: cfgURL)
+        try! SecureFile.writeAtomic(rotatedEnv.encoded, to: cfgURL)
+        var rotatedSaveBlocked = false
+        do { _ = try modifiedCfg.save() }
+        catch ConfigCryptoError.vaultLocked { rotatedSaveBlocked = true }
+        catch {}
+        expect(rotatedSaveBlocked && AppConfig.isLocked && !ConfigVaultSession.shared.isUnlocked(for: cfgURL)
+               && (try? Data(contentsOf: cfgURL)) == rotatedEnv.encoded,
+               "R2-H1: AppConfig.save() unlocked branch fails closed on externally password-rotated config.json without overwriting it")
+        // Restore original config and re-unlock for subsequent tests.
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: cfgURL)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: cfgURL)
+
+        // 4g. WalletGenerator.verifyPersistedOnDisk independently tests BOTH wrong path binding AND
+        //     encrypted envelope with useKeychainForSecrets == true (same bound path).
+        var badEncCfg = modifiedCfg
+        badEncCfg.settings.useKeychainForSecrets = true
+        let badEncPlain = try! JSONEncoder().encode(badEncCfg)
+        let badEncSealed = try! ConfigCrypto.encrypt(
+            plaintext: badEncPlain,
+            keyBox: sealedCfg.keyBox,
+            salt: sealedCfg.salt,
+            iterations: testIter,
+            revision: 9,
+            deviceID: "mac-a"
+        )
+        let badEncURL = tmpDir.appendingPathComponent("bad-enc/config.json")
+        // Write valid (useKeychainForSecrets == false) encrypted config to an UNBOUND path so wrongPathStep
+        // strictly tests configURL session binding (cannot be masked by useKeychainForSecrets == true).
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: badEncURL)
+        let wrongPathStep = WalletGenerator.verifyPersistedOnDisk(walletID: vaultW.id, expectedAddress: gw.address, testnet: false, configURL: badEncURL)
+        expect(!wrongPathStep.passed && wrongPathStep.detail.contains("配置已锁定"),
+               "R2-M4: verifyPersistedOnDisk strictly rejects encrypted file bound to a different configURL")
+
+        try! SecureFile.writeAtomic(badEncSealed.encoded, to: cfgURL)
+        let badKeychainFlagStep = WalletGenerator.verifyPersistedOnDisk(walletID: vaultW.id, expectedAddress: gw.address, testnet: false, configURL: cfgURL)
+        expect(!badKeychainFlagStep.passed && badKeychainFlagStep.detail.contains("不允许拆分私钥至本地钥匙串"),
+               "R3-CLI1: verifyPersistedOnDisk independently rejects encrypted envelope with useKeychainForSecrets == true")
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: cfgURL)
+
+        // 4g-2. Round 3 security regressions:
+        //       - leaf file symlink, symlink/.., and dangling directory symlink canonicalFilePath invariance
+        //       - constant sentinel canonicalKey for standard/legacy paths
+        //       - AppConfig.save() unlocked branch fails closed on syntax-corrupt JSON AND higher-revision same-salt config
+        //       - ConfigVaultSession.seal refuses to saturate at maxRevision
+        let leafReal = tmpDir.appendingPathComponent("leaf-real.json")
+        let leafLink = tmpDir.appendingPathComponent("leaf-link.json")
+        try? Data("{\"a\":1}".utf8).write(to: leafReal)
+        try? FileManager.default.createSymbolicLink(at: leafLink, withDestinationURL: leafReal)
+        let leafSvcBefore = KeychainHelper.service(for: leafLink)
+        let leafKeyBefore = ConfigVaultSession.canonicalKey(for: leafLink)
+        try? SecureFile.writeAtomic(Data("{\"a\":2}".utf8), to: leafLink)
+        expect(KeychainHelper.service(for: leafLink) == leafSvcBefore
+               && ConfigVaultSession.canonicalKey(for: leafLink) == leafKeyBefore,
+               "R3-H1: leaf symlink config path stays invariant across SecureFile.writeAtomic rename()")
+
+        let dotDotReal = tmpDir.appendingPathComponent("dotdot-real/sub", isDirectory: true)
+        let dotDotLink = tmpDir.appendingPathComponent("dotdot-link", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dotDotReal, withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(at: dotDotLink, withDestinationURL: dotDotReal)
+        let dotDotCfg = URL(fileURLWithPath: dotDotLink.path + "/../config.json")
+        let ddBefore = AppConfig.canonicalFilePath(for: dotDotCfg)
+        try? SecureFile.writeAtomic(Data("{}".utf8), to: dotDotCfg)
+        let ddAfter = AppConfig.canonicalFilePath(for: dotDotCfg)
+        expect(ddBefore == ddAfter && ddBefore.hasSuffix("/dotdot-real/config.json"),
+               "R3-M3: canonicalFilePath resolves symlink/.. identically before and after file creation")
+
+        let danglingTarget = tmpDir.appendingPathComponent("dangling-target", isDirectory: true)
+        let danglingLink = tmpDir.appendingPathComponent("dangling-link", isDirectory: true)
+        try? FileManager.default.createSymbolicLink(at: danglingLink, withDestinationURL: danglingTarget)
+        let danglingCfg = danglingLink.appendingPathComponent("config.json")
+        let dangBefore = AppConfig.canonicalFilePath(for: danglingCfg)
+        try? FileManager.default.createDirectory(at: danglingTarget, withIntermediateDirectories: true)
+        try? SecureFile.writeAtomic(Data("{}".utf8), to: danglingCfg)
+        let dangAfter = AppConfig.canonicalFilePath(for: danglingCfg)
+        expect(dangBefore == dangAfter,
+               "R3-M3: canonicalFilePath resolves dangling directory symlink identically before and after target creation")
+
+        expect(ConfigVaultSession.canonicalKey(for: AppConfig.standardHomeConfigURL) == ":standard-production:",
+               "R3-H1: ConfigVaultSession.canonicalKey uses constant production sentinel")
+
+        // AppConfig.save() unlocked branch refuses to overwrite truncated/syntax-corrupt JSON AND higher-revision same-salt config!
+        let corruptJSON = Data("{\"cryptosweepEncrypted\": 1, \"kdf\":".utf8)
+        try! SecureFile.writeAtomic(corruptJSON, to: cfgURL)
+        var corruptSaveBlocked = false
+        do { _ = try modifiedCfg.save() }
+        catch ConfigCryptoError.vaultLocked { corruptSaveBlocked = true }
+        catch {}
+        expect(corruptSaveBlocked && AppConfig.isLocked && (try? Data(contentsOf: cfgURL)) == corruptJSON,
+               "R3-M2: AppConfig.save() unlocked branch fails closed on truncated/syntax-corrupt JSON without overwriting it")
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: cfgURL)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: cfgURL)
+
+        let higherRevEnv = try! ConfigCrypto.encrypt(
+            plaintext: plainBytes,
+            keyBox: sealedCfg.keyBox,
+            salt: sealedCfg.salt,
+            iterations: testIter,
+            revision: ConfigVaultSession.shared.revision + 5,
+            deviceID: "cli-mac"
+        )
+        try! SecureFile.writeAtomic(higherRevEnv.encoded, to: cfgURL)
+        var higherRevBlocked = false
+        do { _ = try modifiedCfg.save() }
+        catch { higherRevBlocked = true }
+        expect(higherRevBlocked && !AppConfig.isLocked && (try? Data(contentsOf: cfgURL)) == higherRevEnv.encoded,
+               "R3-M2: AppConfig.save() unlocked branch refuses to clobber higher-revision same-salt config (e.g. CLI write)")
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: cfgURL)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: cfgURL)
+
+        // ConfigVaultSession.seal refuses to saturate at maxRevision.
+        let prevSessRev = ConfigVaultSession.shared.revision
+        ConfigVaultSession.shared.updateRevision(EncryptedConfigEnvelope.maxRevision)
+        var satBlocked = false
+        do { _ = try ConfigVaultSession.shared.seal(plaintext: plainBytes, deviceID: "mac-a") }
+        catch ConfigCryptoError.encryptionFailed { satBlocked = true }
+        catch {}
+        expect(satBlocked, "R3-H2: ConfigVaultSession.seal refuses non-monotonic saturation at maxRevision")
+        // Re-unlock to reset revision cleanly back to prevSessRev.
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: cfgURL)
+        expect(ConfigVaultSession.shared.revision == prevSessRev, "R3-H2: re-unlock restores disk revision cleanly")
+
+        // 4g-3. Round 4 regressions:
+        //       - AppConfig.save() fails closed on non-ENOENT EACCES (chmod 000) in BOTH unlocked & plaintext branches
+        //       - loadOrCreate on truncated JSON with storage.encryptionEnabled == true boots locked (zero split-brain)
+        let eaccesDir = tmpDir.appendingPathComponent("eacces-test", isDirectory: true)
+        let eaccesURL = eaccesDir.appendingPathComponent("config.json")
+        try! FileManager.default.createDirectory(at: eaccesDir, withIntermediateDirectories: true)
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: eaccesURL)
+        setenv("CRYPTOSWEEP_CONFIG", eaccesURL.path, 1)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: eaccesURL)
+        _ = chmod(eaccesURL.path, 0o000)
+        var eaccesUnlockedBlocked = false
+        do { _ = try modifiedCfg.save() }
+        catch ConfigCryptoError.vaultLocked { eaccesUnlockedBlocked = true }
+        catch {}
+        _ = chmod(eaccesURL.path, 0o600)
+        expect(eaccesUnlockedBlocked && AppConfig.isLocked && (try? Data(contentsOf: eaccesURL)) == prevCfgBytesBeforeRotate,
+               "R4-M2: AppConfig.save() unlocked branch fails closed on EACCES (chmod 000) without rename()-clobbering file")
+
+        // Plaintext branch EACCES fail-closed!
+        AppConfig.isLocked = false
+        _ = chmod(eaccesURL.path, 0o000)
+        var eaccesPlainBlocked = false
+        do { _ = try AppConfig().save() }
+        catch ConfigCryptoError.vaultLocked { eaccesPlainBlocked = true }
+        catch {}
+        _ = chmod(eaccesURL.path, 0o600)
+        expect(eaccesPlainBlocked && AppConfig.isLocked && (try? Data(contentsOf: eaccesURL)) == prevCfgBytesBeforeRotate,
+               "R4-M2: AppConfig.save() plaintext branch fails closed on unreadable EACCES file without overwriting with plaintext")
+
+        // Cold startup on truncated JSON while storage.encryptionEnabled == true must boot into locked state!
+        let truncDir = tmpDir.appendingPathComponent("trunc-enc-boot", isDirectory: true)
+        let truncURL = truncDir.appendingPathComponent("config.json")
+        try! FileManager.default.createDirectory(at: truncDir, withIntermediateDirectories: true)
+        var truncStorage = StorageConfig()
+        truncStorage.encryptionEnabled = true
+        try! truncStorage.save(for: truncURL)
+        try! SecureFile.writeAtomic(Data("{\"cryptosweepEncrypted\": 1, \"kdf\":".utf8), to: truncURL)
+        setenv("CRYPTOSWEEP_CONFIG", truncURL.path, 1)
+        _ = AppConfig.loadOrCreate(createIfMissing: true)
+        let truncFiles = Set((try? FileManager.default.contentsOfDirectory(atPath: truncDir.path)) ?? [])
+        expect(AppConfig.isLocked && AppConfig.lastLoadError != nil && truncFiles == ["config.json", "storage.json"],
+               "R4-S4: loadOrCreate boots locked (zero split-brain, zero .corrupt-*.bak) on truncated JSON when storage.encryptionEnabled == true")
+
+        // Live AppModel.lockVault() test: ensures lockVault -> engine.stop -> syncFromEngine NEVER recurses
+        // and cleanly locks AppModel, AppConfig, and ConfigVaultSession while updating lockedEnvelope & lastSavedHash.
+        setenv("CRYPTOSWEEP_CONFIG", cfgURL.path, 1)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: cfgURL)
+        MainActor.assumeIsolated {
+            let liveModel = AppModel(enableConfigWatcher: false, createConfigIfMissing: false)
+            liveModel.recentLookupAddresses = ["T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"]
+            liveModel.lockVault(reason: "selftest-lock")
+            expect(liveModel.isLocked && AppConfig.isLocked && !ConfigVaultSession.shared.isUnlocked(for: cfgURL)
+                   && liveModel.recentLookupAddresses.isEmpty && liveModel.lockedEnvelope != nil
+                   && AppConfig.lastSavedHash == AppConfig.hashOf(prevCfgBytesBeforeRotate),
+                   "R4-C1/S3: AppModel.lockVault() locks cleanly without syncFromEngine() recursion and clears sensitive state")
+        }
+
+        // Restore cfgURL unlocked session for remaining tests.
+        setenv("CRYPTOSWEEP_CONFIG", cfgURL.path, 1)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: cfgURL)
+
+        // 4h. CloudSyncService same-deviceID divergence, expectedRemoteHash TOCTOU, pull branch matrix, unique backup names.
+        let b1 = CloudSyncService.saveConflictBackup(savedEncryptedBytes, in: localDir, label: "dup")
+        let b2 = CloudSyncService.saveConflictBackup(savedEncryptedBytes, in: localDir, label: "dup")
+        expect(b1 != nil && b2 != nil && b1 != b2,
+               "R2-S15: saveConflictBackup creates distinct files when called twice in the same second")
+
+        // .noRemoteFile when cloud file does not exist.
+        if case .noRemoteFile = CloudSyncService.pull(localConfigData: savedEncryptedBytes, storage: storageA) {
+            expect(true, "R2-Pull: reports .noRemoteFile when cloud config.enc.json is absent")
+        } else {
+            expect(false, "Expected .noRemoteFile")
+        }
+
+        // Write rev #2 to cloud, set baseline to rev #2 -> .upToDate.
+        try! SecureFile.writeAtomic(savedEncryptedBytes, to: cloudFile)
+        storageA.lastSyncedRevision = 2
+        storageA.lastSyncedEnvelopeHash = AppConfig.hashOf(savedEncryptedBytes)
+        if case .upToDate = CloudSyncService.pull(localConfigData: savedEncryptedBytes, storage: storageA) {
+            expect(true, "R2-Pull: reports .upToDate when local and cloud match")
+        } else {
+            expect(false, "Expected .upToDate")
+        }
+
+        // Same-deviceID divergence on push: another file authored by "mac-a" replaced cloud while local advanced to rev #4 -> MUST conflict!
+        let sameDevRev3 = try! ConfigCrypto.encrypt(plaintext: plainBytes, keyBox: sealedCfg.keyBox, salt: sealedCfg.salt, iterations: testIter, revision: 3, deviceID: "mac-a")
+        let sameDevRev4 = try! ConfigCrypto.encrypt(plaintext: plainBytes, keyBox: sealedCfg.keyBox, salt: sealedCfg.salt, iterations: testIter, revision: 4, deviceID: "mac-a")
+        try! SecureFile.writeAtomic(sameDevRev3.encoded, to: cloudFile)
+        if case .conflict = CloudSyncService.push(localEnvelopeData: sameDevRev4.encoded, storage: storageA) {
+            expect(true, "R2-S4: push detects diverged cloud file even when remote deviceID matches local deviceID")
+        } else {
+            expect(false, "Expected .conflict on same-deviceID diverged cloud file")
+        }
+
+        // forceOverwrite TOCTOU check: stale expectedRemoteHash must refuse blind overwrite and return .conflict!
+        if case .conflict = CloudSyncService.push(localEnvelopeData: sameDevRev4.encoded, storage: storageA, forceOverwrite: true, expectedRemoteHash: "0000000000000000") {
+            expect(true, "R2-S6: push(forceOverwrite: true) refuses blind overwrite when expectedRemoteHash no longer matches cloud")
+        } else {
+            expect(false, "Expected .conflict on stale expectedRemoteHash")
+        }
+
+        // Steady-state .pulled (only remote changed from rev #2 -> rev #3).
+        if case .pulled(let env, _, _, _) = CloudSyncService.pull(localConfigData: savedEncryptedBytes, storage: storageA) {
+            expect(env.revision == 3, "R2-Pull: steady-state remote advance triggers .pulled")
+        } else {
+            expect(false, "Expected .pulled when only remote advanced")
+        }
+
+        // Steady-state .localAhead (only local changed from rev #2 -> rev #3).
+        try! SecureFile.writeAtomic(savedEncryptedBytes, to: cloudFile)
+        if case .localAhead = CloudSyncService.pull(localConfigData: sameDevRev3.encoded, storage: storageA) {
+            expect(true, "R2-Pull: steady-state local advance triggers .localAhead")
+        } else {
+            expect(false, "Expected .localAhead when only local advanced")
+        }
+
+        // Local reverted backup (local rev #1 < synced rev #2, remote still rev #2) -> MUST .conflict (never silently wipe restored backup!).
+        if case .conflict = CloudSyncService.pull(localConfigData: sealedCfg.encoded, storage: storageA) {
+            expect(true, "R2-S3: pull surfaces .conflict when local was reverted to older backup rev #1")
+        } else {
+            expect(false, "Expected .conflict on local backup revert")
+        }
+
+        // Corrupt / plaintext / v2 local config on pull -> MUST .failed (never silently overwrite!).
+        if case .failed = CloudSyncService.pull(localConfigData: plainBytes, storage: storageA) {
+            expect(true, "R2-S3: pull fails closed when non-nil local config is plaintext/corrupt/v2")
+        } else {
+            expect(false, "Expected .failed on non-encrypted local config in pull")
+        }
+
+        // 4i. CLI.ensureUnlockedIfNeeded: CRYPTOSWEEP_PASSWORD_FILE takes priority over CRYPTOSWEEP_PASSWORD,
+        //     trims \r\n newlines, and empty file fails closed without falling back.
+        let prevPassEnv = ProcessInfo.processInfo.environment["CRYPTOSWEEP_PASSWORD"]
+        let prevPassFileEnv = ProcessInfo.processInfo.environment["CRYPTOSWEEP_PASSWORD_FILE"]
+        defer {
+            if let prevPassEnv { setenv("CRYPTOSWEEP_PASSWORD", prevPassEnv, 1) } else { unsetenv("CRYPTOSWEEP_PASSWORD") }
+            if let prevPassFileEnv { setenv("CRYPTOSWEEP_PASSWORD_FILE", prevPassFileEnv, 1) } else { unsetenv("CRYPTOSWEEP_PASSWORD_FILE") }
+        }
+        let passFile = tmpDir.appendingPathComponent("pass-crlf.txt")
+        try! Data("VaultMaster#2026\r\n".utf8).write(to: passFile)
+        ConfigVaultSession.shared.lock()
+        AppConfig.isLocked = true
+        setenv("CRYPTOSWEEP_PASSWORD_FILE", passFile.path, 1)
+        setenv("CRYPTOSWEEP_PASSWORD", "WrongFallbackPassword", 1)
+        expect(CLI.ensureUnlockedIfNeeded() && !AppConfig.isLocked,
+               "R2-CLI: ensureUnlockedIfNeeded prioritizes CRYPTOSWEEP_PASSWORD_FILE and strips CRLF")
+
+        let emptyPassFile = tmpDir.appendingPathComponent("pass-empty.txt")
+        try! Data("\r\n".utf8).write(to: emptyPassFile)
+        ConfigVaultSession.shared.lock()
+        AppConfig.isLocked = true
+        setenv("CRYPTOSWEEP_PASSWORD_FILE", emptyPassFile.path, 1)
+        setenv("CRYPTOSWEEP_PASSWORD", "VaultMaster#2026", 1)
+        expect(!CLI.ensureUnlockedIfNeeded() && AppConfig.isLocked,
+               "R2-CLI: empty CRYPTOSWEEP_PASSWORD_FILE fails closed without falling through to CRYPTOSWEEP_PASSWORD")
     }
 }

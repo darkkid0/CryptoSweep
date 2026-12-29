@@ -12,6 +12,8 @@ enum ActiveSheet: Identifiable {
     case settings
     case events
     case about
+    case cloudConflict
+    case restoreFromICloud
 
     var id: String {
         switch self {
@@ -22,6 +24,8 @@ enum ActiveSheet: Identifiable {
         case .settings: return "settings"
         case .events: return "events"
         case .about: return "about"
+        case .cloudConflict: return "cloudConflict"
+        case .restoreFromICloud: return "restoreFromICloud"
         }
     }
 }
@@ -62,73 +66,126 @@ struct PopoverRootView: View {
     private var fiat: FiatCurrency { model.fiatCurrency }
 
     private var showAutoWarningBanner: Bool {
-        model.config.settings.autoSweepMaster && model.readyAutoTransferRuntimes.isEmpty
+        model.effectiveAutoSweepActive && model.readyAutoTransferRuntimes.isEmpty
     }
 
     /// Reduces max scroll viewport height when stacked banners are shown so the bottom toolbar is never clipped.
     private var maxWalletScrollHeight: CGFloat {
         var deduction: CGFloat = 0
         if showAutoWarningBanner { deduction += 68 }
+        if model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster { deduction += 68 }
+        if model.pendingCloudConflict != nil { deduction += 68 }
         if model.refreshNotice != nil { deduction += 34 }
         if model.configLoadError != nil { deduction += 68 }
-        return max(200, 410 - deduction)
+        return max(180, 410 - deduction)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
-            portfolioHero
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
 
-            if model.config.settings.autoSweepMaster && model.readyAutoTransferRuntimes.isEmpty {
-                let targetWallet = model.firstConfigurableSpendableWallet
-                let msg: String = {
-                    if model.runtimes.isEmpty {
-                        return "已开启总开关，但尚未添加任何钱包。请先添加被监控钱包并绑定收款目标。"
-                    }
-                    if targetWallet != nil {
-                        return "已开启总开关，但尚无配置就绪的钱包（请先设置触发阈值并选择/新建收款冷钱包）。"
-                    }
-                    return "已开启总开关，但当前仅有仅查询钱包或收款冷钱包，暂无可供自动转出的钱包。"
-                }()
-                BannerCard(style: .warning, title: "自动转账尚未生效", message: msg, selectable: false) {
-                    Button(targetWallet != nil ? "去配置" : "添加钱包") {
-                        if let targetWallet {
-                            activeSheet = .editor(targetWallet.config)
-                        } else {
-                            activeSheet = .editor(nil)
-                        }
-                    }
-                    .controlSize(.small)
+            if model.isLocked {
+                LockedVaultPopoverView(model: model) {
+                    activeSheet = .restoreFromICloud
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-            }
-
-            if let notice = model.refreshNotice {
-                ToastPill(message: notice)
+                lockedFooter
+            } else {
+                portfolioHero
                     .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
 
-            if let loadErr = model.configLoadError {
-                BannerCard(style: .warning, title: "配置加载异常", message: loadErr) {
-                    Button("重载") { model.reloadConfigFromDisk() }
-                        .controlSize(.small)
+                if model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster {
+                    BannerCard(
+                        style: .warning,
+                        title: "多设备同步保护：已暂停本机自动转账",
+                        message: "当前配置从另一台 Mac 的 iCloud 同步而来。为防止多台 Mac 同时发起重复转账，已暂停本机自动转账总开关。",
+                        selectable: false
+                    ) {
+                        Button("允许本机运行") {
+                            model.approveLocalAutoSweepAfterSync()
+                        }
+                        .buttonStyle(AppButtonStyle(.secondary, size: .mini))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-            }
 
-            walletSection
-            footer
+                if model.pendingCloudConflict != nil {
+                    BannerCard(
+                        style: .warning,
+                        title: "iCloud 配置存在冲突",
+                        message: model.cloudSyncError ?? "检测到本机与另一台设备同时修改了加密配置，请选择要保留的版本。",
+                        selectable: false
+                    ) {
+                        Button("处理冲突…") {
+                            activeSheet = .cloudConflict
+                        }
+                        .buttonStyle(AppButtonStyle(.secondary, size: .mini))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+
+                if model.effectiveAutoSweepActive && model.readyAutoTransferRuntimes.isEmpty {
+                    let targetWallet = model.firstConfigurableSpendableWallet
+                    let msg: String = {
+                        if model.runtimes.isEmpty {
+                            return "已开启总开关，但尚未添加任何钱包。请先添加被监控钱包并绑定收款目标。"
+                        }
+                        if targetWallet != nil {
+                            return "已开启总开关，但尚无配置就绪的钱包（请先设置触发阈值并选择/新建收款冷钱包）。"
+                        }
+                        return "已开启总开关，但当前仅有仅查询钱包或收款冷钱包，暂无可供自动转出的钱包。"
+                    }()
+                    BannerCard(style: .warning, title: "自动转账尚未生效", message: msg, selectable: false) {
+                        Button(targetWallet != nil ? "去配置" : "添加钱包") {
+                            if let targetWallet {
+                                activeSheet = .editor(targetWallet.config)
+                            } else {
+                                activeSheet = .editor(nil)
+                            }
+                        }
+                        .buttonStyle(AppButtonStyle(.secondary, size: .mini))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+
+                if let notice = model.refreshNotice {
+                    ToastPill(message: notice)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if let loadErr = model.configLoadError {
+                    BannerCard(style: .warning, title: "配置加载异常", message: loadErr) {
+                        Button("重载") { model.reloadConfigFromDisk() }
+                            .buttonStyle(AppButtonStyle(.secondary, size: .mini))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+
+                walletSection
+                footer
+            }
         }
         .animation(.easeInOut(duration: 0.16), value: model.refreshNotice)
         .frame(width: 444)
+        .onChange(of: model.isLocked) { locked in
+            if locked {
+                pendingSheet = nil
+                switch activeSheet {
+                case .lookup, .about, .restoreFromICloud, .none:
+                    break
+                default:
+                    activeSheet = nil
+                }
+            }
+        }
         .onChange(of: model.runtimes.isEmpty) { isEmpty in
             if isEmpty { listContentHeight = 128 }
         }
@@ -189,6 +246,10 @@ struct PopoverRootView: View {
                 WalletEditorView(model: model, existing: wallet, initialNotice: notice)
             case .lookup:
                 AddressLookupView(model: model) { suggested in
+                    guard !model.isLocked else {
+                        activeSheet = nil
+                        return
+                    }
                     pendingSheet = .editor(suggested)
                     activeSheet = nil
                 }
@@ -198,18 +259,24 @@ struct PopoverRootView: View {
                 EventsView(model: model)
             case .about:
                 AboutView()
+            case .cloudConflict:
+                CloudConflictSheet(model: model)
+            case .restoreFromICloud:
+                RestoreFromICloudSheet(model: model)
             }
         }
     }
 
     private var shortcutButtons: some View {
         ZStack {
-            if activeSheet == nil {
+            if activeSheet == nil && !model.isLocked {
                 Button("") { model.refresh() }.keyboardShortcut("r", modifiers: .command)
                 Button("") { activeSheet = .lookup }.keyboardShortcut("f", modifiers: .command)
                 Button("") { activeSheet = .editor(nil) }.keyboardShortcut("n", modifiers: .command)
                 Button("") { activeSheet = .settings }.keyboardShortcut(",", modifiers: .command)
                 Button("") { activeSheet = .events }.keyboardShortcut("e", modifiers: .command)
+            } else if activeSheet == nil && model.isLocked {
+                Button("") { activeSheet = .lookup }.keyboardShortcut("f", modifiers: .command)
             }
         }
         .frame(width: 0, height: 0)
@@ -220,12 +287,19 @@ struct PopoverRootView: View {
 
     private var header: some View {
         HStack(spacing: 9) {
-            IconWell(systemName: "bitcoinsign.circle.fill", color: .orange, size: 26, iconScale: 0.62)
+            IconWell(
+                systemName: model.isLocked ? "lock.fill" : "bitcoinsign.circle.fill",
+                color: model.isLocked ? .accentColor : .orange,
+                size: 26,
+                iconScale: 0.62
+            )
 
             HStack(spacing: 6) {
                 Text("CryptoSweep")
                     .font(.system(size: 13.5, weight: .semibold))
-                if model.config.settings.testnet {
+                if model.isLocked {
+                    PillTag(text: "已锁定", color: .accentColor)
+                } else if model.config.settings.testnet {
                     PillTag(text: "测试网", color: .orange)
                 }
             }
@@ -233,18 +307,50 @@ struct PopoverRootView: View {
             Spacer()
 
             HStack(spacing: 2) {
+                if !model.isLocked && model.storageConfig.iCloudSyncEnabled {
+                    let cloudIcon: String = {
+                        if model.isSyncingCloud { return "arrow.clockwise.icloud" }
+                        if model.pendingCloudConflict != nil || model.cloudSyncError != nil { return "exclamationmark.icloud" }
+                        return "checkmark.icloud"
+                    }()
+                    let cloudHelp = model.pendingCloudConflict != nil
+                        ? "存在 iCloud 同步冲突，点击处理"
+                        : (model.cloudSyncError ?? model.cloudSyncStatusText ?? "立即与 iCloud Drive 同步")
+                    ToolbarIconButton(
+                        systemName: cloudIcon,
+                        help: cloudHelp,
+                        isDisabled: model.isSyncingCloud,
+                        action: {
+                            if model.pendingCloudConflict != nil {
+                                activeSheet = .cloudConflict
+                            } else {
+                                Task { await model.syncWithICloudNow() }
+                            }
+                        }
+                    )
+                }
+                if !model.isLocked && model.storageConfig.encryptionEnabled {
+                    ToolbarIconButton(
+                        systemName: "lock",
+                        help: "立即锁定配置文件",
+                        isDisabled: model.isTransferBusy,
+                        action: { model.lockVault() }
+                    )
+                }
                 ToolbarIconButton(
                     systemName: "magnifyingglass",
                     help: "查询任意地址余额 (⌘F)",
                     action: { activeSheet = .lookup }
                 )
-                ToolbarIconButton(
-                    systemName: "arrow.clockwise",
-                    help: "立即刷新余额 (⌘R，间隔 ≥ \(Int(Settings.manualRefreshCooldownSeconds)) 秒)",
-                    isDisabled: model.isRefreshing,
-                    isSpinning: model.isRefreshing,
-                    action: { model.refresh() }
-                )
+                if !model.isLocked {
+                    ToolbarIconButton(
+                        systemName: "arrow.clockwise",
+                        help: "立即刷新余额 (⌘R，间隔 ≥ \(Int(Settings.manualRefreshCooldownSeconds)) 秒)",
+                        isDisabled: model.isRefreshing,
+                        isSpinning: model.isRefreshing,
+                        action: { model.refresh() }
+                    )
+                }
                 ToolbarIconButton(
                     systemName: "info.circle",
                     help: "关于 CryptoSweep",
@@ -296,7 +402,7 @@ struct PopoverRootView: View {
     private var portfolioHero: some View {
         let allocation = portfolioAllocation
         let readyAutoCount = model.readyAutoTransferRuntimes.count
-        let isLiveAuto = model.config.settings.autoSweepMaster && !model.config.settings.sweepDryRun && readyAutoCount > 0
+        let isLiveAuto = model.effectiveAutoSweepActive && !model.config.settings.sweepDryRun && readyAutoCount > 0
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -333,12 +439,13 @@ struct PopoverRootView: View {
                         Text("自动转账")
                             .font(.system(size: 11.5, weight: .medium))
                     }
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                    .toggleStyle(AppSwitchStyle(compact: true, expand: false))
                     .help("开启后，达到阈值且配置就绪的钱包将按策略执行自动转账")
 
                     if model.config.settings.sweepDryRun {
                         PillTag(text: "DRY-RUN 模拟", color: .orange, icon: "testtube.2")
+                    } else if model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster {
+                        PillTag(text: "同步保护已暂停", color: .orange, icon: "icloud")
                     } else if model.config.settings.autoSweepMaster {
                         if readyAutoCount == 0 {
                             PillTag(text: "待配置钱包", color: .orange, icon: "exclamationmark.triangle.fill")
@@ -370,8 +477,12 @@ struct PopoverRootView: View {
 
     private var masterBinding: Binding<Bool> {
         Binding(
-            get: { model.config.settings.autoSweepMaster },
+            get: { model.effectiveAutoSweepActive },
             set: { newValue in
+                if newValue && model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster {
+                    model.approveLocalAutoSweepAfterSync()
+                    return
+                }
                 if newValue {
                     if model.runtimes.isEmpty {
                         let msg = "请先添加钱包并设置收款目标，再开启自动转账"
@@ -420,15 +531,14 @@ struct PopoverRootView: View {
                                 groupByChain.toggle()
                             }
                         } label: {
-                            HStack(spacing: 3) {
+                            HStack(spacing: 4) {
                                 Image(systemName: groupByChain ? "square.stack.3d.up.fill" : "square.stack.3d.up")
-                                    .font(.system(size: 9.5))
-                                Text(groupByChain ? "按链分组" : "拖拽排序")
                                     .font(.system(size: 10))
+                                Text(groupByChain ? "按链分组" : "拖拽排序")
                             }
-                            .foregroundColor(groupByChain ? .accentColor : .secondary.opacity(0.8))
+                            .foregroundColor(groupByChain ? .accentColor : nil)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AppButtonStyle(.subtle, size: .mini))
                         .help(groupByChain ? "点击切换回自定义拖拽排序" : "点击按基础链分组显示")
                     } else {
                         Text("点击卡片查看详情")
@@ -565,16 +675,14 @@ struct PopoverRootView: View {
                 } label: {
                     Label("添加钱包", systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .buttonStyle(AppButtonStyle(.primary, size: .regular))
 
                 Button {
                     activeSheet = .lookup
                 } label: {
                     Label("查询地址余额", systemImage: "magnifyingglass")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .buttonStyle(AppButtonStyle(.secondary, size: .regular))
             }
             .padding(.top, 2)
         }
@@ -611,6 +719,29 @@ struct PopoverRootView: View {
         dragOrderIDs = nil
         if let pending {
             _ = model.applyWalletOrder(pending)
+        }
+    }
+
+    private var lockedFooter: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 2) {
+                FooterActionButton(title: "查地址", systemName: "magnifyingglass") {
+                    activeSheet = .lookup
+                }
+                .help("无需解锁即可查询任意公开地址余额 (⌘F)")
+                FooterActionButton(title: "关于", systemName: "info.circle") {
+                    activeSheet = .about
+                }
+                Spacer(minLength: 4)
+                FooterActionButton(title: "退出", systemName: "power", isSubtle: true) {
+                    NSApplication.shared.terminate(nil)
+                }
+                .help("退出 CryptoSweep (⌘Q)")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(.ultraThinMaterial)
         }
     }
 
@@ -873,9 +1004,7 @@ struct WalletRowView: View {
                         .lineLimit(2)
                     Spacer(minLength: 4)
                     Button("编辑") { onEdit(nil) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.accentColor)
+                        .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -894,9 +1023,7 @@ struct WalletRowView: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Button("去配置") { onEdit(readiness.issues.first) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.accentColor)
+                        .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -934,8 +1061,7 @@ struct WalletRowView: View {
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
+                        .toggleStyle(AppSwitchStyle(compact: true, expand: false))
                         .help(readiness.isReady
                               ? "余额达到阈值时按策略自动转账（需打开顶部总开关）"
                               : "开启自动转账（当前待补全：\(readiness.issues.joined(separator: "；"))）")
@@ -943,14 +1069,11 @@ struct WalletRowView: View {
 
                     if rt.pendingAutoTransferApproval {
                         Button("确认转出") { onTransfer(true) }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.orange)
-                            .controlSize(.mini)
+                            .buttonStyle(AppButtonStyle(.primary, size: .mini, accent: .orange))
                             .help("已达阈值，点击核对信息并确认转出")
                     } else {
                         Button("转出") { onTransfer(false) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                             .help("诊断可转币种，选择已保存收款钱包或新建冷钱包后转出")
                     }
 

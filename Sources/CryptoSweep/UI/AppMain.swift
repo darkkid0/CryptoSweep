@@ -15,17 +15,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popover: NSPopover!
     private var model: AppModel!
     private var globalClickMonitor: Any?
+    private var localActivityMonitor: Any?
+    private var lastActivityMonitorStamp: TimeInterval = 0
     private var wakeObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
 
     deinit {
         removeGlobalClickMonitor()
+        removeLocalActivityMonitor()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory) // background agent, no Dock icon
+
+        if tickMode {
+            // Unlock encrypted config BEFORE constructing AppModel so headless --tick / --sweep
+            // loads decrypted wallets cleanly.
+            if !CLI.ensureUnlockedIfNeeded() {
+                exit(1)
+            }
+        }
 
         model = AppModel(enableConfigWatcher: !tickMode, createConfigIfMissing: !tickMode)
         model.onSync = { [weak self] in
@@ -38,6 +53,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         if tickMode {
             // Headless single-tick / --sweep mode: run one pass, print, flush logs, exit with accurate status.
+            if AppConfig.isLocked {
+                print("⚠️ 配置文件已加密且未解锁。")
+                fflush(stdout)
+                exit(1)
+            }
             Task {
                 if let loadErr = model.configLoadError {
                     print("⚠️ \(loadErr)")
@@ -56,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     }
                 } else {
                     await model.engine.refreshNow()
+                    if model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster {
+                        print("ℹ️ 提示：由于此配置来自其他 Mac 的 iCloud 同步，本机自动转账保护开关处于暂停状态（需在图形界面确认后恢复自动转账）。")
+                    }
                     if model.runtimes.contains(where: { $0.config.enabled && ($0.resolved.error != nil || $0.lastError != nil) }) {
                         exitCode = 1
                     }
@@ -80,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 }
                 print("总计 ≈ " + Format.fiat(model.totalCNY, currency: fiat))
                 fflush(stdout)
+                await model.flushPendingCloudPush()
                 model.eventLog.flush()
                 exit(exitCode)
             }
@@ -108,13 +132,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         model.start()
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            // Execute synchronously on main queue BEFORE returning to NSWorkspace so the 256-bit
+            // session key is wiped from RAM before macOS suspends/hibernates.
+            MainActor.assumeIsolated {
+                self?.model.handleSystemWillSleep()
+            }
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.model.engine.refreshAfterWake()
+                self?.model.handleSystemDidWake()
             }
         }
         updateStatusTitle()
@@ -151,19 +186,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem?.button else { return }
         if popover.isShown {
             if hasOpenSheetOrModal() {
-                // Keep active sheet / backup save panel / live transfer intact and surface the topmost modal window.
+                // Keep active sheet / backup save panel / alert / live transfer intact and surface the topmost modal window.
+                // Note: NSApp.orderedWindows omits NSPanel subclasses (NSSavePanel/NSOpenPanel/_NSAlertPanel),
+                // so inspect NSApp.modalWindow, NSApp.windows, and the popover's attachedSheet chain directly.
                 NSApp.activate(ignoringOtherApps: true)
-                if let savePanel = NSApp.windows.first(where: { $0 is NSSavePanel && $0.isVisible }) {
+                if let modalWin = NSApp.modalWindow, modalWin.isVisible {
+                    modalWin.makeKeyAndOrderFront(nil)
+                } else if let savePanel = NSApp.windows.first(where: { $0 is NSSavePanel && $0.isVisible }) {
                     savePanel.makeKeyAndOrderFront(nil)
-                } else if let sheet = NSApp.windows.first(where: { ($0.isSheet || $0.sheetParent != nil) && $0.isVisible }) {
-                    sheet.makeKeyAndOrderFront(nil)
-                } else {
-                    popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
+                } else if var top = popover.contentViewController?.view.window {
+                    while let next = top.attachedSheet, next.isVisible {
+                        top = next
+                    }
+                    top.makeKeyAndOrderFront(nil)
+                } else if let visibleSheet = NSApp.windows.first(where: { ($0.isSheet || $0.sheetParent != nil) && $0.isVisible }) {
+                    visibleSheet.makeKeyAndOrderFront(nil)
                 }
                 return
             }
             popover.performClose(sender)
         } else {
+            // Check idle auto-lock synchronously BEFORE showing the popover so an expired unlocked
+            // portfolio never flashes on screen for even a single frame.
+            if let model {
+                MainActor.assumeIsolated {
+                    _ = model.enforceIdleAutoLockIfExpired()
+                }
+            }
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
@@ -173,6 +222,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @MainActor
     private func updateStatusTitle() {
         guard let button = statusItem?.button else { return }
+        if model.isLocked {
+            let image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "CryptoSweep（已锁定）")
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = nil
+            button.setAccessibilityLabel("CryptoSweep（已锁定）")
+            if !button.title.isEmpty { button.title = "" }
+            if button.imagePosition != .imageOnly { button.imagePosition = .imageOnly }
+            return
+        }
         let symbolName: String
         let statusHint: String
         if model.hasAnyError {
@@ -231,10 +290,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_ notification: Notification) {
         installGlobalClickMonitor()
+        installLocalActivityMonitor()
+        Task { @MainActor in
+            self.model?.recordUserActivity()
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
         removeGlobalClickMonitor()
+        removeLocalActivityMonitor()
+    }
+
+    private func installLocalActivityMonitor() {
+        removeLocalActivityMonitor()
+        localActivityMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]
+        ) { [weak self] event in
+            if let self {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - self.lastActivityMonitorStamp >= 5.0 {
+                    self.lastActivityMonitorStamp = now
+                    Task { @MainActor in
+                        self.model?.recordUserActivity()
+                    }
+                }
+            }
+            return event
+        }
+    }
+
+    private func removeLocalActivityMonitor() {
+        if let monitor = localActivityMonitor {
+            NSEvent.removeMonitor(monitor)
+            localActivityMonitor = nil
+        }
     }
 
     private func installGlobalClickMonitor() {
@@ -255,10 +344,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func hasOpenSheetOrModal() -> Bool {
         if let model {
-            let exporting = MainActor.assumeIsolated {
-                model.isExportPanelOpen
+            let busyModal = MainActor.assumeIsolated {
+                model.isExportPanelOpen || model.isAuthenticatingBiometrics
             }
-            if exporting { return true }
+            if busyModal { return true }
         }
         if NSApp.modalWindow != nil { return true }
         if let popWindow = popover?.contentViewController?.view.window {

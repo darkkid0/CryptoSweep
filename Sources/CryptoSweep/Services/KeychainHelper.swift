@@ -100,11 +100,11 @@ enum KeychainHelper {
     /// path and the legacy `~/Library/Application Support/CryptoSweep/config.json` path on
     /// `baseService` for backward compatibility (strictly pure, zero filesystem side effects).
     static func service(for configURL: URL = AppConfig.configURL) -> String {
-        let standardProdPath = AppConfig.standardHomeConfigURL.standardizedFileURL.path
-        let legacyProdPath = AppConfig.legacyAppSupportDirectory
-            .appendingPathComponent("config.json")
-            .standardizedFileURL.path
-        let targetPath = configURL.standardizedFileURL.path
+        let standardProdPath = AppConfig.canonicalFilePath(for: AppConfig.standardHomeConfigURL)
+        let legacyProdPath = AppConfig.canonicalFilePath(
+            for: AppConfig.legacyAppSupportDirectory.appendingPathComponent("config.json")
+        )
+        let targetPath = AppConfig.canonicalFilePath(for: configURL)
         if targetPath == standardProdPath || targetPath == legacyProdPath {
             return baseService
         }

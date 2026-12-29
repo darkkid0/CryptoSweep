@@ -221,194 +221,238 @@ struct WalletEditorView: View {
                 subtitle: "粘贴私钥、助记词或公开地址，自动推断钱包类型与链"
             )
 
-            Form {
-                if let initialNotice, !initialNotice.isEmpty {
-                    Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let initialNotice, !initialNotice.isEmpty {
                         BannerCard(style: .warning, title: "完善自动转账配置", message: initialNotice, selectable: false)
                     }
-                }
 
-                Section("基本信息") {
-                    TextField("名称（可选）", text: $wallet.name, prompt: Text("留空则自动用地址前几位"))
-                }
-
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        TextField(
-                            "私钥 / 助记词 / xprv / 地址",
-                            text: $rawInput,
-                            prompt: Text("粘贴 WIF、64 位 hex 私钥、助记词、xprv 或公开地址…"),
-                            axis: .vertical
-                        )
-                        .labelsHidden()
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .lineLimit(2...4)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(isCreatingVault)
-                        .onChange(of: rawInput) { newValue in
-                            guard newValue != scheduledRawInput else { return }
-                            pasteNotice = nil
-                            scheduleDetect(immediate: false)
+                    SettingsSectionCard("基本信息") {
+                        SettingsRow("钱包名称", subtitle: "可选，留空则自动使用地址前几位") {
+                            AppTextField(placeholder: "如 主钱包 / 收款冷钱包", text: $wallet.name)
+                                .frame(width: 260)
                         }
-
-                        HStack(spacing: 8) {
-                            Button {
-                                pasteFromClipboard()
-                            } label: {
-                                Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
-                            }
-                            .controlSize(.small)
-                            .disabled(isCreatingVault)
-
-                            if !rawInput.isEmpty {
-                                Button("清空") {
-                                    scheduledRawInput = ""
-                                    rawInput = ""
-                                    scheduledDerivationPath = ""
-                                    customDerivationPath = ""
-                                    scheduledPassphrase = ""
-                                    wallet.mnemonic = ""
-                                    wallet.mnemonicPassphrase = ""
-                                    wallet.xprv = ""
-                                    wallet.privateKey = ""
-                                    wallet.addressOverride = ""
-                                    wallet.derivationPath = ""
-                                    lastValidNormalizedInput = ""
-                                    lastValidInputMode = nil
-                                    lastValidSourceKind = nil
-                                    createdVaultReport = nil
-                                    pasteNotice = nil
-                                    scheduleDetect(immediate: true)
-                                }
-                                .controlSize(.small)
-                                .disabled(isCreatingVault)
-                            }
-
-                            if detection.candidates.count > 1 {
-                                Button {
-                                    startProbeBalances(forceAutoSelect: true)
-                                } label: {
-                                    if isProbingBalances {
-                                        HStack(spacing: 5) {
-                                            ProgressView().controlSize(.mini)
-                                            Text("识别中…")
-                                        }
-                                    } else {
-                                        Label("联网查余额识别", systemImage: "magnifyingglass")
-                                    }
-                                }
-                                .controlSize(.small)
-                                .disabled(isProbingBalances || isCreatingVault)
-                                .help("仅向节点发送推导出的公开地址，不上传私钥或助记词")
-                            }
-
-                            Spacer()
-                        }
-
-                        if let pasteNotice {
-                            BannerCard(style: .warning, message: pasteNotice, selectable: false)
-                        }
-
-                        detectionBanner
                     }
-                    .padding(.vertical, 2)
 
-                    if detection.isMnemonic {
-                        TextField("助记词口令（可选）", text: $wallet.mnemonicPassphrase)
-                            .onChange(of: wallet.mnemonicPassphrase) { newValue in
-                                guard newValue != scheduledPassphrase else { return }
+                    SettingsSectionCard("导入钱包（无需先选链，仅保存在本地）") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            AppMultilineTextField(
+                                placeholder: "粘贴 WIF、64 位 hex 私钥、助记词、xprv 或公开地址…",
+                                text: $rawInput,
+                                monospaced: true,
+                                minLines: 2,
+                                maxLines: 4,
+                                minHeight: 64
+                            )
+                            .disabled(isCreatingVault)
+                            .onChange(of: rawInput) { newValue in
+                                guard newValue != scheduledRawInput else { return }
+                                pasteNotice = nil
                                 scheduleDetect(immediate: false)
                             }
-                    }
-                    if detection.supportsDerivationPath {
-                        TextField(
-                            "派生路径（可选）",
-                            text: $customDerivationPath,
-                            prompt: Text(detection.isMnemonic ? "留空按钱包类型自动选择默认路径" : "留空使用 xprv 本身，或填如 0/0")
-                        )
-                        .font(.system(size: 12, design: .monospaced))
-                        .onChange(of: customDerivationPath) { newValue in
-                            guard newValue != scheduledDerivationPath else { return }
-                            scheduleDetect(immediate: false)
-                        }
-                    }
-                } header: {
-                    Text("导入钱包（无需先选链，仅保存在本地）")
-                }
 
-                if !detection.candidates.isEmpty {
-                    Section("钱包类型与链（已自动推断）") {
-                        VStack(spacing: 6) {
-                            ForEach(detection.candidates) { candidate in
-                                CandidateOptionRow(
-                                    candidate: candidate,
-                                    isSelected: selectedCandidateID == candidate.id
-                                ) {
-                                    userManuallyPickedCandidate = true
-                                    selectedCandidateID = candidate.id
-                                    applyCandidate(candidate, preserveExistingToken: false)
+                            HStack(spacing: 8) {
+                                Button {
+                                    pasteFromClipboard()
+                                } label: {
+                                    Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                                }
+                                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                                .disabled(isCreatingVault)
+
+                                if !rawInput.isEmpty {
+                                    Button {
+                                        scheduledRawInput = ""
+                                        rawInput = ""
+                                        scheduledDerivationPath = ""
+                                        customDerivationPath = ""
+                                        scheduledPassphrase = ""
+                                        wallet.mnemonic = ""
+                                        wallet.mnemonicPassphrase = ""
+                                        wallet.xprv = ""
+                                        wallet.privateKey = ""
+                                        wallet.addressOverride = ""
+                                        wallet.derivationPath = ""
+                                        lastValidNormalizedInput = ""
+                                        lastValidInputMode = nil
+                                        lastValidSourceKind = nil
+                                        createdVaultReport = nil
+                                        pasteNotice = nil
+                                        scheduleDetect(immediate: true)
+                                    } label: {
+                                        Label("清空", systemImage: "xmark.circle")
+                                    }
+                                    .buttonStyle(AppButtonStyle(.subtle, size: .compact))
+                                    .disabled(isCreatingVault)
+                                }
+
+                                Spacer()
+
+                                if detection.candidates.count > 1 {
+                                    Button {
+                                        startProbeBalances(forceAutoSelect: true)
+                                    } label: {
+                                        if isProbingBalances {
+                                            HStack(spacing: 5) {
+                                                ProgressView().controlSize(.mini)
+                                                Text("识别中…")
+                                            }
+                                        } else {
+                                            Label("联网查余额识别", systemImage: "magnifyingglass")
+                                        }
+                                    }
+                                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                                    .disabled(isProbingBalances || isCreatingVault)
+                                    .help("仅向节点发送推导出的公开地址，不上传私钥或助记词")
+                                }
+                            }
+
+                            if let pasteNotice {
+                                BannerCard(style: .warning, message: pasteNotice, selectable: false)
+                            }
+
+                            detectionBanner
+                        }
+                        .padding(14)
+
+                        if detection.isMnemonic {
+                            SettingsDivider()
+                            SettingsRow("助记词口令（可选）", subtitle: "BIP39 Passphrase，如未设置请留空") {
+                                AppTextField(placeholder: "可选口令", text: $wallet.mnemonicPassphrase)
+                                    .frame(width: 260)
+                                    .disabled(isCreatingVault)
+                                    .onChange(of: wallet.mnemonicPassphrase) { newValue in
+                                        guard newValue != scheduledPassphrase else { return }
+                                        scheduleDetect(immediate: false)
+                                    }
+                            }
+                        }
+
+                        if detection.supportsDerivationPath {
+                            SettingsDivider()
+                            SettingsRow(
+                                "派生路径（可选）",
+                                subtitle: detection.isMnemonic ? "留空按钱包类型自动选择默认路径" : "留空使用 xprv 本身，或填如 0/0"
+                            ) {
+                                AppTextField(
+                                    placeholder: detection.isMnemonic ? "如 m/84'/0'/0'/0/0" : "如 0/0",
+                                    text: $customDerivationPath,
+                                    monospaced: true
+                                )
+                                .frame(width: 260)
+                                .disabled(isCreatingVault)
+                                .onChange(of: customDerivationPath) { newValue in
+                                    guard newValue != scheduledDerivationPath else { return }
+                                    scheduleDetect(immediate: false)
                                 }
                             }
                         }
-                        .disabled(isCreatingVault)
-                        .padding(.vertical, 2)
                     }
-                }
 
-                if wallet.chain == .erc20 || wallet.chain == .trc20 {
-                    Section("代币信息") {
-                        Picker("预设", selection: tokenPresetBinding) {
-                            if wallet.chain == .trc20 {
-                                Text("USDT (TRC20)").tag("usdt")
-                            } else {
-                                Text("USDT (ERC20)").tag("usdt")
-                                Text("USDC (ERC20)").tag("usdc")
-                            }
-                            Text("自定义").tag("custom")
-                        }
-                        TextField("符号", text: tokenSymbolBinding)
-                        TextField("合约地址", text: tokenContractBinding,
-                                  prompt: Text(wallet.chain == .trc20 ? "TR7… 或 41… hex" : "0x…"))
-                            .font(.system(size: 12, design: .monospaced))
-                        TextField("小数位", text: $tokenDecimalsInput, prompt: Text("0–18"))
-                            .monospacedDigit()
-                            .onChange(of: tokenDecimalsInput) { newValue in
-                                if let d = Int(newValue.trimmingCharacters(in: .whitespacesAndNewlines)), (0...18).contains(d) {
-                                    var token = wallet.token ?? TokenConfig()
-                                    token.decimals = d
-                                    wallet.token = token
-                                    tokenPreset = Self.tokenPresetFor(token, chain: wallet.chain, decimalsInput: newValue)
-                                } else {
-                                    tokenPreset = "custom"
+                    if !detection.candidates.isEmpty {
+                        SettingsSectionCard("钱包类型与链（已自动推断）") {
+                            VStack(spacing: 8) {
+                                ForEach(detection.candidates) { candidate in
+                                    CandidateOptionRow(
+                                        candidate: candidate,
+                                        isSelected: selectedCandidateID == candidate.id
+                                    ) {
+                                        userManuallyPickedCandidate = true
+                                        selectedCandidateID = candidate.id
+                                        applyCandidate(candidate, preserveExistingToken: false)
+                                    }
                                 }
                             }
-                        TextField("价格 ID（CoinGecko，可选）", text: tokenPriceIdBinding)
+                            .disabled(isCreatingVault)
+                            .padding(12)
+                        }
                     }
-                }
 
-                Section("监测与自动转账") {
-                    Toggle("启用监测", isOn: $wallet.enabled)
-                    Toggle("设为收款冷钱包（禁止自动转出，防止循环互转）", isOn: $wallet.isVault)
-                        .disabled(isCreatingVault)
-                        .onChange(of: wallet.isVault) { isVault in
-                            if isVault {
-                                wallet.sweepEnabled = false
-                                createdVaultReport = nil
+                    if wallet.chain == .erc20 || wallet.chain == .trc20 {
+                        SettingsSectionCard("代币信息") {
+                            SettingsRow("预设代币", subtitle: "一键填入常用稳定币合约与精度") {
+                                AppSegmentedControl(
+                                    selection: tokenPresetBinding,
+                                    options: tokenPresetOptions,
+                                    height: 30
+                                )
+                            }
+                            SettingsDivider()
+                            SettingsRow("代币符号", subtitle: "显示在主面板与转账详情中的代币简称") {
+                                AppTextField(placeholder: "如 USDT / USDC", text: tokenSymbolBinding)
+                                    .frame(width: 176)
+                            }
+                            SettingsDivider()
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("合约地址")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                AppTextField(
+                                    placeholder: wallet.chain == .trc20 ? "TR7… 或 41… hex" : "0x…",
+                                    text: tokenContractBinding,
+                                    monospaced: true
+                                )
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            SettingsDivider()
+                            SettingsRow("小数位", subtitle: "代币精度，通常为 6 或 18（范围 0–18）") {
+                                AppTextField(placeholder: "0–18", text: $tokenDecimalsInput, alignment: .trailing)
+                                    .frame(width: 100)
+                                    .onChange(of: tokenDecimalsInput) { newValue in
+                                        if let d = Int(newValue.trimmingCharacters(in: .whitespacesAndNewlines)), (0...18).contains(d) {
+                                            var token = wallet.token ?? TokenConfig()
+                                            token.decimals = d
+                                            wallet.token = token
+                                            tokenPreset = Self.tokenPresetFor(token, chain: wallet.chain, decimalsInput: newValue)
+                                        } else {
+                                            tokenPreset = "custom"
+                                        }
+                                    }
+                            }
+                            SettingsDivider()
+                            SettingsRow("价格 ID（可选）", subtitle: "CoinGecko ID，用于法币估值") {
+                                AppTextField(placeholder: "如 tether / usd-coin", text: tokenPriceIdBinding)
+                                    .frame(width: 220)
                             }
                         }
+                    }
 
-                    if !wallet.isVault {
-                        let baseChain = WalletGenerator.baseChain(for: wallet.chain)
-                        let previewAddress = currentResolvedAddress()
-                        let savedTargets = model.savedDestinations(for: baseChain, excludingSource: previewAddress)
+                    SettingsSectionCard("监测与自动转账") {
+                        Toggle("启用监测", isOn: $wallet.enabled)
+                            .toggleStyle(AppSwitchStyle())
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
 
-                        LabeledContent("触发阈值（币本位）") {
-                            TextField("", text: $thresholdInput, prompt: Text("0 = 仅监控不触发"))
+                        SettingsDivider()
+
+                        SettingsRow("设为收款冷钱包", subtitle: "禁止自动转出，作为其他钱包的安全收款目标，防止循环互转") {
+                            Toggle("", isOn: $wallet.isVault)
                                 .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .multilineTextAlignment(.trailing)
-                                .monospacedDigit()
-                                .frame(width: 160)
+                                .toggleStyle(AppSwitchStyle(expand: false))
+                                .disabled(isCreatingVault)
+                                .onChange(of: wallet.isVault) { isVault in
+                                    if isVault {
+                                        wallet.sweepEnabled = false
+                                        createdVaultReport = nil
+                                    }
+                                }
+                        }
+
+                        if !wallet.isVault {
+                            let baseChain = WalletGenerator.baseChain(for: wallet.chain)
+                            let previewAddress = currentResolvedAddress()
+                            let savedTargets = model.savedDestinations(for: baseChain, excludingSource: previewAddress)
+
+                            SettingsDivider()
+
+                            SettingsRow("触发阈值（币本位）", subtitle: "余额达到该数值时触发自动转账，0 或留空表示仅监控") {
+                                AppTextField(
+                                    placeholder: "0",
+                                    text: $thresholdInput,
+                                    suffix: activeAmountSymbol,
+                                    alignment: .trailing
+                                )
+                                .frame(width: 176)
                                 .onChange(of: thresholdInput) { newValue in
                                     let t = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                                     if t.isEmpty {
@@ -417,165 +461,208 @@ struct WalletEditorView: View {
                                         wallet.threshold = v
                                     }
                                 }
-                        }
+                            }
 
-                        VStack(alignment: .leading, spacing: 7) {
-                            HStack(spacing: 8) {
-                                Text("收款目标钱包")
-                                    .font(.system(size: 12.5))
-                                Spacer()
-                                if !savedTargets.isEmpty {
-                                    Menu("选择已保存钱包 (\(savedTargets.count))") {
-                                        ForEach(savedTargets) { dest in
-                                            Button("\(dest.label) [\(dest.sourceBadge)] · \(Format.shortAddress(dest.address))") {
-                                                wallet.targetAddress = dest.address
-                                                wallet.autoTransferPausedReason = nil
+                            SettingsDivider()
+
+                            VStack(alignment: .leading, spacing: 9) {
+                                HStack(spacing: 8) {
+                                    Text("收款目标钱包")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                    Spacer(minLength: 6)
+                                    if !savedTargets.isEmpty {
+                                        AppActionMenuButton(
+                                            title: "选择已保存 (\(savedTargets.count))",
+                                            icon: "book.closed",
+                                            items: savedTargets.map { dest in
+                                                .init(
+                                                    id: dest.id,
+                                                    title: "\(dest.label) [\(dest.sourceBadge)] · \(Format.shortAddress(dest.address))"
+                                                ) {
+                                                    wallet.targetAddress = dest.address
+                                                    wallet.autoTransferPausedReason = nil
+                                                }
                                             }
+                                        )
+                                    }
+                                    Button {
+                                        createAndBindVaultWallet(baseChain: baseChain)
+                                    } label: {
+                                        if isCreatingVault {
+                                            HStack(spacing: 4) {
+                                                ProgressView().controlSize(.mini)
+                                                Text("创建验证中…")
+                                            }
+                                        } else {
+                                            Label("新建并验证冷钱包", systemImage: "checkmark.shield.fill")
                                         }
                                     }
-                                    .controlSize(.small)
+                                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                                    .disabled(isCreatingVault || isProbingBalances || !detection.isRecognized)
+                                    .help(
+                                        isProbingBalances
+                                            ? "正在联网识别所属链，请稍候…"
+                                            : (detection.isRecognized ? "立即生成并验证同链收款冷钱包" : "请先在上方粘贴并识别当前钱包所属链")
+                                    )
                                 }
-                                Button {
-                                    createAndBindVaultWallet(baseChain: baseChain)
-                                } label: {
-                                    if isCreatingVault {
-                                        HStack(spacing: 4) {
-                                            ProgressView().controlSize(.mini)
-                                            Text("创建验证中…")
-                                        }
-                                    } else {
-                                        Label("新建并验证冷钱包", systemImage: "checkmark.shield.fill")
-                                    }
-                                }
-                                .controlSize(.small)
-                                .disabled(isCreatingVault || isProbingBalances || !detection.isRecognized)
-                                .help(
-                                    isProbingBalances
-                                        ? "正在联网识别所属链，请稍候…"
-                                        : (detection.isRecognized ? "立即生成并验证同链收款冷钱包" : "请先在上方粘贴并识别当前钱包所属链")
+
+                                AppTextField(
+                                    placeholder: targetPrompt(for: wallet.chain),
+                                    text: $wallet.targetAddress,
+                                    monospaced: true
                                 )
-                            }
-
-                            TextField(
-                                "",
-                                text: $wallet.targetAddress,
-                                prompt: Text(targetPrompt(for: wallet.chain))
-                            )
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(maxWidth: .infinity)
-                            .onChange(of: wallet.targetAddress) { _ in
-                                wallet.autoTransferPausedReason = nil
-                            }
-
-                            if let report = createdVaultReport {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: report.isLocallyVerified ? "checkmark.shield.fill" : "xmark.shield.fill")
-                                            .foregroundColor(report.isLocallyVerified ? .green : .red)
-                                        Text(report.isLocallyVerified
-                                             ? "已创建并验证「\(report.wallet.name)」，已自动绑定为收款目标"
-                                             : "新建冷钱包验证失败，未绑定")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundColor(report.isLocallyVerified ? .green : .red)
-                                        Spacer()
-                                        if report.isLocallyVerified {
-                                            Button("导出备份…") {
-                                                model.exportWalletBackup(report.wallet)
-                                            }
-                                            .controlSize(.mini)
-                                        }
-                                    }
-                                    ForEach(report.steps) { s in
-                                        Text("\(s.passed ? "✓" : (s.isAdvisory ? "ℹ️" : "✗")) \(s.title)：\(s.detail)")
-                                            .font(.system(size: 10))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    if let warn = report.warning {
-                                        Text("⚠️ \(warn)")
-                                            .font(.system(size: 10))
-                                            .foregroundColor(.orange)
-                                    }
-                                }
-                                .padding(8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill((report.isLocallyVerified ? Color.green : Color.red).opacity(0.07))
-                                )
-                            }
-                        }
-                        .padding(.vertical, 2)
-
-                        Picker("转出模式", selection: $wallet.sweepMode) {
-                            Text("全部转出").tag(SweepMode.all)
-                            Text("保留阈值，转出超出部分").tag(SweepMode.excess)
-                        }
-
-                        if wallet.chain == .eth || wallet.chain == .tron {
-                            Toggle("达阈值时顺带转出同地址已识别代币（先代币后原生币）", isOn: $wallet.includeExtraTokensOnAutoTransfer)
-                            LabeledContent("原生币保底 Gas 留存") {
-                                HStack(spacing: 6) {
-                                    TextField("", text: $nativeGasReserveInput, prompt: Text("0 = 不额外留存"))
-                                        .labelsHidden()
-                                        .textFieldStyle(.roundedBorder)
-                                        .multilineTextAlignment(.trailing)
-                                        .monospacedDigit()
-                                        .frame(width: 120)
-                                        .onChange(of: nativeGasReserveInput) { newValue in
-                                            let t = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                                            if t.isEmpty {
-                                                wallet.nativeGasReserve = 0
-                                            } else if let v = Double(t), v.isFinite, v >= 0 {
-                                                wallet.nativeGasReserve = v
-                                            }
-                                        }
-                                    let evmNativeSym = model.effectiveEvmChainId.map { EVMNetworkPreset.metadata(for: $0).nativeSymbol } ?? "ETH"
-                                    Text(wallet.chain == .tron ? "TRX" : evmNativeSym)
-                                        .font(.system(size: 12))
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                        }
-
-                        Toggle("启用本钱包自动转账", isOn: $wallet.sweepEnabled)
-                            .onChange(of: wallet.sweepEnabled) { enabled in
-                                if enabled {
+                                .onChange(of: wallet.targetAddress) { _ in
                                     wallet.autoTransferPausedReason = nil
                                 }
+
+                                if let report = createdVaultReport {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: report.isLocallyVerified ? "checkmark.shield.fill" : "xmark.shield.fill")
+                                                .foregroundColor(report.isLocallyVerified ? .green : .red)
+                                            Text(report.isLocallyVerified
+                                                 ? "已创建并验证「\(report.wallet.name)」，已自动绑定为收款目标"
+                                                 : "新建冷钱包验证失败，未绑定")
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundColor(report.isLocallyVerified ? .green : .red)
+                                            Spacer()
+                                            if report.isLocallyVerified {
+                                                Button("导出备份…") {
+                                                    model.exportWalletBackup(report.wallet)
+                                                }
+                                                .buttonStyle(AppButtonStyle(.secondary, size: .mini))
+                                            }
+                                        }
+                                        ForEach(report.steps) { s in
+                                            Text("\(s.passed ? "✓" : (s.isAdvisory ? "ℹ️" : "✗")) \(s.title)：\(s.detail)")
+                                                .font(.system(size: 10.5))
+                                                .foregroundColor(.secondary)
+                                        }
+                                        if let warn = report.warning {
+                                            Text("⚠️ \(warn)")
+                                                .font(.system(size: 10.5))
+                                                .foregroundColor(.orange)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill((report.isLocallyVerified ? Color.green : Color.red).opacity(0.08))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder((report.isLocallyVerified ? Color.green : Color.red).opacity(0.22), lineWidth: 0.75)
+                                    )
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+
+                            SettingsDivider()
+
+                            SettingsRow(
+                                "转出模式",
+                                subtitle: wallet.sweepMode == .all ? "达到阈值后转出全部可用余额" : "达到阈值后仅转出超出阈值的部分"
+                            ) {
+                                AppSegmentedControl(
+                                    selection: $wallet.sweepMode,
+                                    options: [
+                                        .init(value: SweepMode.all, label: "全部转出", icon: "arrow.up.right.circle.fill", tint: .accentColor),
+                                        .init(value: SweepMode.excess, label: "保留阈值", icon: "chart.bar.fill", tint: .orange),
+                                    ],
+                                    height: 30
+                                )
                             }
 
-                        editorReadinessBanner
-                    }
+                            if wallet.chain == .eth || wallet.chain == .tron {
+                                let evmNativeSym = model.effectiveEvmChainId.map { EVMNetworkPreset.metadata(for: $0).nativeSymbol } ?? "ETH"
+                                let nativeSym = wallet.chain == .tron ? "TRX" : evmNativeSym
 
-                    TextField("价格 ID 覆盖（可选）", text: $wallet.priceId, prompt: Text("如 bitcoin / ethereum / tether"))
-                }
+                                SettingsDivider()
 
-                let exportableWallet = currentBackupWalletSnapshot()
-                if !exportableWallet.isQueryOnly {
-                    Section("凭证备份") {
-                        if wallet.generated {
-                            Text("此钱包由系统自动生成（\(wallet.generatedAt)），助记词/私钥已保存。")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary)
-                        }
-                        HStack {
-                            Button {
-                                model.exportWalletBackup(exportableWallet)
-                            } label: {
-                                Label("导出备份文件…", systemImage: "square.and.arrow.up")
+                                SettingsRow("顺带转出同地址已识别代币", subtitle: "达阈值时优先转出代币，再转出原生币，避免提前耗尽燃料") {
+                                    Toggle("", isOn: $wallet.includeExtraTokensOnAutoTransfer)
+                                        .labelsHidden()
+                                        .toggleStyle(AppSwitchStyle(expand: false))
+                                }
+
+                                SettingsDivider()
+
+                                SettingsRow("原生币保底 Gas 留存", subtitle: "0 或留空表示不额外留存，可保留少量 \(nativeSym) 供后续交易") {
+                                    AppTextField(
+                                        placeholder: "0",
+                                        text: $nativeGasReserveInput,
+                                        suffix: nativeSym,
+                                        alignment: .trailing
+                                    )
+                                    .frame(width: 156)
+                                    .onChange(of: nativeGasReserveInput) { newValue in
+                                        let t = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if t.isEmpty {
+                                            wallet.nativeGasReserve = 0
+                                        } else if let v = Double(t), v.isFinite, v >= 0 {
+                                            wallet.nativeGasReserve = v
+                                        }
+                                    }
+                                }
                             }
-                            Spacer()
+
+                            SettingsDivider()
+
+                            SettingsRow("启用本钱包自动转账", subtitle: "开启后需同时打开主面板自动转账总开关才会执行") {
+                                Toggle("", isOn: $wallet.sweepEnabled)
+                                    .labelsHidden()
+                                    .toggleStyle(AppSwitchStyle(expand: false))
+                                    .onChange(of: wallet.sweepEnabled) { enabled in
+                                        if enabled {
+                                            wallet.autoTransferPausedReason = nil
+                                        }
+                                    }
+                            }
+
+                            editorReadinessBanner
                         }
-                        BannerCard(
-                            style: .warning,
-                            message: "助记词/私钥保存在本机配置文件（权限 0600），请另行离线备份，切勿泄露。",
-                            selectable: false
-                        )
+
+                        SettingsDivider()
+
+                        SettingsRow("价格 ID 覆盖（可选）", subtitle: "自定义 CoinGecko ID，留空按链自动匹配") {
+                            AppTextField(placeholder: "如 bitcoin / ethereum / tether", text: $wallet.priceId)
+                                .frame(width: 240)
+                        }
+                    }
+
+                    let exportableWallet = currentBackupWalletSnapshot()
+                    if !exportableWallet.isQueryOnly {
+                        SettingsSectionCard("凭证备份") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if wallet.generated {
+                                    Text("此钱包由系统自动生成（\(wallet.generatedAt)），助记词/私钥已保存。")
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(.secondary)
+                                }
+                                HStack {
+                                    Button {
+                                        model.exportWalletBackup(exportableWallet)
+                                    } label: {
+                                        Label("导出备份文件…", systemImage: "square.and.arrow.up")
+                                    }
+                                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                                    Spacer()
+                                }
+                                BannerCard(
+                                    style: .warning,
+                                    message: "助记词/私钥保存在本机配置文件（权限 0600），请另行离线备份，切勿泄露。",
+                                    selectable: false
+                                )
+                            }
+                            .padding(14)
+                        }
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .formStyle(.grouped)
+            .background(Color(nsColor: .windowBackgroundColor))
 
             SheetFooter {
                 if let error = validationError {
@@ -594,23 +681,50 @@ struct WalletEditorView: View {
                     probeTask?.cancel()
                     dismiss()
                 }
+                .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 .keyboardShortcut(.cancelAction)
                 .disabled(isCreatingVault)
 
                 Button(isNewWallet ? "添加" : "保存") {
                     saveWallet()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(AppButtonStyle(.primary, size: .regular))
                 .keyboardShortcut(.defaultAction)
                 .disabled(isCreatingVault)
             }
         }
-        .frame(width: 560)
-        .frame(minHeight: 540, maxHeight: 720)
+        .frame(width: 600)
+        .frame(minHeight: 560, maxHeight: 740)
         .interactiveDismissDisabled(isCreatingVault)
         .onDisappear {
             detectTask?.cancel()
             probeTask?.cancel()
+        }
+    }
+
+    private var activeAmountSymbol: String {
+        switch wallet.chain {
+        case .btc: return "BTC"
+        case .eth: return model.effectiveEvmChainId.map { EVMNetworkPreset.metadata(for: $0).nativeSymbol } ?? "ETH"
+        case .tron: return "TRX"
+        case .erc20, .trc20:
+            let sym = (wallet.token?.symbol ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return sym.isEmpty ? "TOKEN" : sym
+        }
+    }
+
+    private var tokenPresetOptions: [AppSegmentedControl<String>.Option] {
+        if wallet.chain == .trc20 {
+            return [
+                .init(value: "usdt", label: "USDT (TRC20)", monogram: "₮", tint: Color(red: 0.15, green: 0.63, blue: 0.48)),
+                .init(value: "custom", label: "自定义", icon: "slider.horizontal.3", tint: .secondary),
+            ]
+        } else {
+            return [
+                .init(value: "usdt", label: "USDT", monogram: "₮", tint: Color(red: 0.15, green: 0.63, blue: 0.48)),
+                .init(value: "usdc", label: "USDC", monogram: "$", tint: Color(red: 0.16, green: 0.46, blue: 0.82)),
+                .init(value: "custom", label: "自定义", icon: "slider.horizontal.3", tint: .secondary),
+            ]
         }
     }
 
@@ -1239,37 +1353,41 @@ struct WalletEditorView: View {
         )
         let extraValidationErr = WalletResolver.validate(previewWallet, testnet: model.config.settings.testnet)
         if wallet.sweepEnabled || previewWallet.threshold > 0 || !wallet.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if !detection.isRecognized {
-                BannerCard(
-                    style: .warning,
-                    title: "自动转账尚缺前置条件",
-                    message: "请先在上方粘贴有效的私钥/助记词",
-                    selectable: false
-                )
-            } else if readiness.isReady && extraValidationErr == nil {
-                BannerCard(
-                    style: readiness.warnings.isEmpty ? .success : .warning,
-                    title: "自动转账前置校验已就绪",
-                    message: readiness.warnings.isEmpty
-                        ? "已绑定有效收款目标与阈值，将在达到阈值且通过链上燃料预检后执行（策略：\(model.config.settings.autoTransferMode == .confirmNotify ? "通知确认" : "全自动广播")）。"
-                        : readiness.warnings.joined(separator: "\n"),
-                    selectable: false
-                )
-            } else {
-                let allIssues: [String] = {
-                    var list = readiness.issues
-                    if let extraValidationErr, !list.contains(extraValidationErr) {
-                        list.append(extraValidationErr)
-                    }
-                    return list
-                }()
-                BannerCard(
-                    style: .warning,
-                    title: "自动转账尚缺前置条件",
-                    message: allIssues.joined(separator: "\n"),
-                    selectable: false
-                )
+            Group {
+                if !detection.isRecognized {
+                    BannerCard(
+                        style: .warning,
+                        title: "自动转账尚缺前置条件",
+                        message: "请先在上方粘贴有效的私钥/助记词",
+                        selectable: false
+                    )
+                } else if readiness.isReady && extraValidationErr == nil {
+                    BannerCard(
+                        style: readiness.warnings.isEmpty ? .success : .warning,
+                        title: "自动转账前置校验已就绪",
+                        message: readiness.warnings.isEmpty
+                            ? "已绑定有效收款目标与阈值，将在达到阈值且通过链上燃料预检后执行（策略：\(model.config.settings.autoTransferMode == .confirmNotify ? "通知确认" : "全自动广播")）。"
+                            : readiness.warnings.joined(separator: "\n"),
+                        selectable: false
+                    )
+                } else {
+                    let allIssues: [String] = {
+                        var list = readiness.issues
+                        if let extraValidationErr, !list.contains(extraValidationErr) {
+                            list.append(extraValidationErr)
+                        }
+                        return list
+                    }()
+                    BannerCard(
+                        style: .warning,
+                        title: "自动转账尚缺前置条件",
+                        message: allIssues.joined(separator: "\n"),
+                        selectable: false
+                    )
+                }
             }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
         }
     }
 
@@ -1335,10 +1453,10 @@ private struct CandidateOptionRow: View {
                     .font(.system(size: 15))
                     .foregroundColor(isSelected ? .accentColor : .secondary.opacity(0.5))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                     .fill(
                         isSelected
                             ? Color.accentColor.opacity(0.10)
@@ -1346,13 +1464,13 @@ private struct CandidateOptionRow: View {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                     .strokeBorder(
                         isSelected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
                         lineWidth: isSelected ? 1.0 : 0.75
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in

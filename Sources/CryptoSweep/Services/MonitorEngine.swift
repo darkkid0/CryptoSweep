@@ -497,8 +497,21 @@ final class MonitorEngine {
         }
     }
 
+    /// Machine-local guard set when pulling an iCloud-synced config authored by another Mac
+    /// whose `autoSweepMaster` is enabled — prevents dual-Mac concurrent sweeps without mutating
+    /// the shared config file or bouncing writes back to iCloud.
+    var suppressAutoSweepLocally = false {
+        didSet {
+            if suppressAutoSweepLocally {
+                prunePendingApprovals()
+            }
+        }
+    }
+
     private func canKeepPendingApproval(for rt: WalletRuntime) -> Bool {
-        guard AppConfig.lastKeychainError == nil,
+        guard !AppConfig.isLocked,
+              !suppressAutoSweepLocally,
+              AppConfig.lastKeychainError == nil,
               rt.config.enabled,
               rt.config.sweepEnabled,
               !rt.config.isQueryOnly,
@@ -619,6 +632,25 @@ final class MonitorEngine {
         }
     }
 
+    /// Stops periodic monitoring, cancels idle sleep & wake refresh, clears sensitive in-memory runtime keys,
+    /// and prevents further ticks until `start()` is called again (e.g. after vault unlock).
+    func stop() {
+        loopTask?.cancel()
+        loopTask = nil
+        sleepTask?.cancel()
+        sleepTask = nil
+        wakeRefreshTask?.cancel()
+        wakeRefreshTask = nil
+        pendingRefreshTask?.cancel()
+        pendingRefreshTask = nil
+        pendingTick = false
+        sleepInterruptedForReschedule = false
+        priceFetchToken += 1
+        refreshConfig(AppConfig(), triggerRefresh: false)
+        runtimesByID.removeAll()
+        onStateChange?()
+    }
+
     private func loop(runImmediately: Bool) async {
         if runImmediately && !Task.isCancelled {
             await tick()
@@ -656,6 +688,8 @@ final class MonitorEngine {
     }
 
     private var sleepInterruptedForReschedule = false
+    private var wakeRefreshTask: Task<Void, Never>?
+    private var pendingRefreshTask: Task<Void, Never>?
 
     /// Interrupts ONLY an active idle sleep timer (never cancels an in-flight `tick()` and never
     /// arms a dangling flag when not currently sleeping), so the loop picks up updated intervals cleanly.
@@ -667,6 +701,7 @@ final class MonitorEngine {
 
     /// Trigger a delayed refresh after macOS wakes from sleep so stale balances/errors recover automatically.
     func refreshAfterWake() {
+        guard !AppConfig.isLocked, loopTask != nil else { return }
         let now = Date()
         if let last = lastWakeRefreshAt, now.timeIntervalSince(last) < wakeRefreshCooldownSeconds {
             return
@@ -675,9 +710,10 @@ final class MonitorEngine {
         errorRecoveryAttempts = 0
         recentTronOverviews.removeAll()
         blockscoutCooldownUntil = nil
-        Task { [weak self] in
+        wakeRefreshTask?.cancel()
+        wakeRefreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, !AppConfig.isLocked, self.loopTask != nil else { return }
             await self.tick()
             if !self.hasTransientWalletError {
                 self.errorRecoveryAttempts = 0
@@ -688,8 +724,9 @@ final class MonitorEngine {
 
     /// Apply a new config (external file change or UI edit). Resets per-wallet
     /// cached balance/history when identity fields (chain/address/token) change,
-    /// and only triggers an immediate balance tick when network/wallet data actually changed.
-    func refreshConfig(_ newConfig: AppConfig) {
+    /// and only triggers an immediate balance tick when network/wallet data actually changed
+    /// AND the monitoring loop is actively running (preventing double-ticks on unlock or stop).
+    func refreshConfig(_ newConfig: AppConfig, triggerRefresh: Bool = true) {
         let oldConfig = self.config
         let sanitized = newConfig.sanitized()
         let oldWalletMap = Dictionary(oldConfig.wallets.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -799,10 +836,19 @@ final class MonitorEngine {
             rescheduleSleepOnly()
         }
         onStateChange?()
+        guard triggerRefresh, loopTask != nil, !AppConfig.isLocked else { return }
         if endpointProvidersChanged || priceProviderChanged || testnetChanged || needsWalletRefresh {
-            Task { await tick() }
+            pendingRefreshTask?.cancel()
+            pendingRefreshTask = Task { [weak self] in
+                guard let self, !Task.isCancelled, !AppConfig.isLocked else { return }
+                await self.tick()
+            }
         } else if fiatChanged {
-            Task { await refreshPricesOnly() }
+            pendingRefreshTask?.cancel()
+            pendingRefreshTask = Task { [weak self] in
+                guard let self, !Task.isCancelled, !AppConfig.isLocked else { return }
+                await self.refreshPricesOnly()
+            }
         }
     }
 
@@ -1279,11 +1325,13 @@ final class MonitorEngine {
             case .eth:
                 guard let addr = initial.resolved.ethAddress else { throw engineError("缺少 ETH 地址") }
                 let wei = try await ethApi.balance(address: addr)
+                guard !AppConfig.isLocked, !Task.isCancelled else { return }
                 if detectedEvmChainId == nil && config.providers.ethChainId == nil,
                    let cid = try? await ethApi.chainId(),
                    config.providers.ethRpc == startProviders.ethRpc && config.providers.ethChainId == startProviders.ethChainId {
                     detectedEvmChainId = cid
                 }
+                guard !AppConfig.isLocked, !Task.isCancelled else { return }
                 newRaw = wei
                 newDisplay = wei.toDouble(decimals: 18)
                 let (extras, unknown, failed) = await fetchEthExtraHoldings(owner: addr, excludingContract: nil, cache: &ethTokenCache)
@@ -1297,10 +1345,12 @@ final class MonitorEngine {
                     throw engineError("缺少 ERC20 地址/合约")
                 }
                 let raw = try await ethApi.erc20Balance(contract: contract, owner: addr)
+                guard !AppConfig.isLocked, !Task.isCancelled else { return }
                 newRaw = raw
                 newDisplay = raw.toDouble(decimals: token.decimals)
                 var extras: [TokenHolding] = []
                 if let nativeWei = try? await ethApi.balance(address: addr) {
+                    guard !AppConfig.isLocked, !Task.isCancelled else { return }
                     erc20NativeBalanceResult = nativeWei
                     if !nativeWei.isZero {
                         let sameProvider = config.providers.ethRpc == startProviders.ethRpc && config.providers.ethChainId == startProviders.ethChainId
@@ -1331,6 +1381,7 @@ final class MonitorEngine {
                         extras.append(nativeHolding)
                     }
                 }
+                guard !AppConfig.isLocked, !Task.isCancelled else { return }
                 let (ercExtras, unknown, failed) = await fetchEthExtraHoldings(owner: addr, excludingContract: token.contract, cache: &ethTokenCache)
                 extras += ercExtras
                 discoveredExtras = extras
@@ -1394,6 +1445,7 @@ final class MonitorEngine {
                         overview = nil
                     }
                 }
+                guard !AppConfig.isLocked, !Task.isCancelled else { return }
                 if let overview, overview.isActivated {
                     let found = overview.trc20Balances.first {
                         TokenCatalog.canonicalContract($0.contract, baseChain: .tron) == targetContractKey
@@ -1780,7 +1832,7 @@ final class MonitorEngine {
         runtimesByID[walletID] = rt
 
         // Auto-transfer gating.
-        guard settings.autoSweepMaster, rt.config.sweepEnabled else {
+        guard !AppConfig.isLocked, !suppressAutoSweepLocally, settings.autoSweepMaster, rt.config.sweepEnabled else {
             if rt.pendingAutoTransferApproval {
                 rt.pendingAutoTransferApproval = false
                 runtimesByID[walletID] = rt
@@ -2205,6 +2257,22 @@ final class MonitorEngine {
         name: String? = nil,
         forSourceWalletID: String? = nil
     ) async -> WalletGenerator.VerificationReport {
+        if AppConfig.isLocked {
+            return WalletGenerator.VerificationReport(
+                wallet: WalletConfig(),
+                address: "",
+                steps: [
+                    WalletGenerator.VerificationStep(
+                        id: "guard",
+                        title: "配置安全检查",
+                        passed: false,
+                        isAdvisory: false,
+                        detail: ConfigCryptoError.vaultLocked.localizedDescription
+                    )
+                ],
+                warning: nil
+            )
+        }
         if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
             return WalletGenerator.VerificationReport(
                 wallet: WalletConfig(),
@@ -2659,6 +2727,9 @@ final class MonitorEngine {
         let initialTestnet = config.settings.testnet
         sweepingIDs.insert(walletID)
         sweepingAddressKeys.insert(addrLock)
+        // LIFO defer order: remove busy locks FIRST, then notify AppModel via onStateChange?()
+        // so `isTransferBusy` is already `false` when syncFromEngine() checks pending relock/resync!
+        defer { onStateChange?() }
         defer {
             sweepingIDs.remove(walletID)
             sweepingAddressKeys.remove(addrLock)
@@ -3018,7 +3089,9 @@ final class MonitorEngine {
             guard AppConfig.lastKeychainError == nil else {
                 throw TransferAbortedByConfigChange(message: "钥匙串读取异常，已中止自动转账")
             }
-            guard config.settings.autoSweepMaster
+            guard !AppConfig.isLocked,
+                  !suppressAutoSweepLocally,
+                  config.settings.autoSweepMaster
                     && latest.config.sweepEnabled
                     && config.settings.autoTransferMode == .autoBroadcast else {
                 throw TransferAbortedByConfigChange(message: "自动转账开关或执行策略在执行期间已变更，已中止剩余交易")
@@ -3070,6 +3143,9 @@ final class MonitorEngine {
 
         sweepingIDs.insert(walletID)
         sweepingAddressKeys.insert(addrLock)
+        // LIFO defer order: remove busy locks FIRST, then notify AppModel via onStateChange?()
+        // so `isTransferBusy` is already `false` when syncFromEngine() checks pending relock/resync!
+        defer { onStateChange?() }
         defer {
             sweepingIDs.remove(walletID)
             sweepingAddressKeys.remove(addrLock)

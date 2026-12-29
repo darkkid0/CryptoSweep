@@ -7,7 +7,7 @@ enum AppInfo {
     static var shortVersion: String {
         let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return v.isEmpty ? "1.1.0" : v
+        return v.isEmpty ? "1.2.0" : v
     }
 
     static var buildNumber: String {
@@ -85,6 +85,7 @@ struct AboutView: View {
                 }
                 .padding(16)
             }
+            .background(Color(nsColor: .windowBackgroundColor))
 
             SheetFooter {
                 Text(AppInfo.copyright)
@@ -93,7 +94,7 @@ struct AboutView: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Button("完成") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppButtonStyle(.primary, size: .regular))
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -157,7 +158,7 @@ struct AboutView: View {
             VStack(alignment: .leading, spacing: 5) {
                 featureRow(label: "支持网络", value: "Bitcoin (BTC) · Ethereum / 主流 EVM L2 · TRON (TRX / TRC20)")
                 featureRow(label: "转出安全", value: "四步向导、实时燃料预检、先代币后原生币、冷钱包三重闭环验证")
-                featureRow(label: "本地隐私", value: "纯 Swift 密码学离线签名，私钥仅存本机（支持可选 macOS 钥匙串）")
+                featureRow(label: "本地隐私", value: "纯 Swift 密码学离线签名，支持可选 AES-256-GCM 本地加密、Touch ID 解锁与 iCloud Drive 密文同步")
             }
         }
         .padding(12)
@@ -232,21 +233,21 @@ struct AboutView: View {
             } label: {
                 Label("GitHub 仓库", systemImage: "arrow.up.right.square")
             }
-            .controlSize(.small)
+            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
             Button {
                 NSWorkspace.shared.open(AppInfo.releasesURL)
             } label: {
                 Label("发布版本", systemImage: "tag")
             }
-            .controlSize(.small)
+            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
             Button {
                 NSWorkspace.shared.open(AppInfo.licenseURL)
             } label: {
                 Label("MITNC-1.0", systemImage: "doc.text")
             }
-            .controlSize(.small)
+            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
             Spacer()
 
@@ -255,7 +256,7 @@ struct AboutView: View {
             } label: {
                 Label(copiedVersion ? "已复制" : "复制版本", systemImage: copiedVersion ? "checkmark" : "doc.on.doc")
             }
-            .controlSize(.small)
+            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
         }
         .padding(10)
         .frame(maxWidth: .infinity)

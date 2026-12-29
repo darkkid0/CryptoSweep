@@ -114,6 +114,7 @@ struct TransferWizardView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
 
                 wizardFooter(rt: rt, entries: entries, destinations: destinations)
             } else {
@@ -122,9 +123,11 @@ struct TransferWizardView: View {
                     .font(.system(size: 13))
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
                 SheetFooter {
                     Spacer()
                     Button("关闭") { dismiss() }
+                        .buttonStyle(AppButtonStyle(.primary, size: .regular))
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -332,7 +335,7 @@ struct TransferWizardView: View {
                         Label("刷新余额", systemImage: "arrow.clockwise")
                     }
                 }
-                .controlSize(.small)
+                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                 .disabled(isRequerying)
             } else if step == .confirm {
                 Button {
@@ -351,7 +354,7 @@ struct TransferWizardView: View {
                         Label("刷新费用", systemImage: "arrow.clockwise")
                     }
                 }
-                .controlSize(.small)
+                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                 .disabled(isEstimatingFees)
             }
         }
@@ -464,9 +467,7 @@ struct TransferWizardView: View {
                                         }
                                     }
                                 }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(.accentColor)
+                                .buttonStyle(AppButtonStyle(.subtle, size: .mini))
                             }
                         }
 
@@ -497,17 +498,14 @@ struct TransferWizardView: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
-                            HStack(spacing: 6) {
-                                TextField("0", text: $nativeGasReserveInput)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 12, design: .rounded))
-                                    .monospacedDigit()
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 96)
-                                Text(nativeAsset.symbol)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundColor(.secondary)
-                            }
+                            AppTextField(
+                                placeholder: "0",
+                                text: $nativeGasReserveInput,
+                                suffix: nativeAsset.symbol,
+                                alignment: .trailing,
+                                height: 28
+                            )
+                            .frame(width: 136)
                         }
                         Text("留空或填 0 表示全部转出；填写如 \(baseChain == .tron ? "20" : "0.005") 可保留少量 \(nativeAsset.symbol) 用于后续交易燃料。")
                             .font(.system(size: 10.5))
@@ -701,22 +699,23 @@ struct TransferWizardView: View {
             if isSelected {
                 Divider().opacity(0.6)
                 HStack(spacing: 8) {
-                    Picker("", selection: sendAllBinding) {
-                        Text("全部转出").tag(true)
-                        Text("指定金额").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 156)
+                    AppSegmentedControl(
+                        selection: sendAllBinding,
+                        options: [
+                            .init(value: true, label: "全部转出", icon: "arrow.up.right.circle.fill", tint: .accentColor),
+                            .init(value: false, label: "指定金额", icon: "slider.horizontal.3", tint: .orange),
+                        ],
+                        height: 28,
+                        compact: true
+                    )
 
                     if !sendAllBinding.wrappedValue {
-                        TextField("输入 \(asset.symbol) 数量", text: amountBinding)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .rounded))
-                            .monospacedDigit()
-                        Text(asset.symbol)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(.secondary)
+                        AppTextField(
+                            placeholder: "输入 \(asset.symbol) 数量",
+                            text: amountBinding,
+                            suffix: asset.symbol,
+                            height: 28
+                        )
                     } else {
                         Spacer()
                         if asset.baseChain == .btc && asset.isNative, let btcRes = btcExcessReserveSats, !btcRes.isZero {
@@ -798,16 +797,14 @@ struct TransferWizardView: View {
                                 } label: {
                                     Label("立即创建并验证新冷钱包", systemImage: "plus.circle.fill")
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.regular)
+                                .buttonStyle(AppButtonStyle(.primary, size: .regular))
 
                                 Button {
                                     useManualAddress = true
                                 } label: {
                                     Text("改为手动输入外部地址")
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.regular)
+                                .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                             }
                         }
                         .padding(14)
@@ -832,10 +829,8 @@ struct TransferWizardView: View {
                                     beginCreateVaultFlow()
                                 } label: {
                                     Label("新建并验证冷钱包", systemImage: "plus.circle")
-                                        .font(.system(size: 11, weight: .medium))
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                             }
 
                             ForEach(destinations) { dest in
@@ -913,12 +908,14 @@ struct TransferWizardView: View {
                                 testnet: model.config.settings.testnet
                             )
                             HStack(spacing: 8) {
-                                TextField(recipientPlaceholder(for: baseChain), text: $manualAddressInput)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .onChange(of: manualAddressInput) { _ in
-                                        savedContactNotice = nil
-                                    }
+                                AppTextField(
+                                    placeholder: recipientPlaceholder(for: baseChain),
+                                    text: $manualAddressInput,
+                                    monospaced: true
+                                )
+                                .onChange(of: manualAddressInput) { _ in
+                                    savedContactNotice = nil
+                                }
                                 Button {
                                     if let str = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
                                        !str.isEmpty {
@@ -928,7 +925,7 @@ struct TransferWizardView: View {
                                 } label: {
                                     Label("粘贴", systemImage: "doc.on.clipboard")
                                 }
-                                .controlSize(.small)
+                                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                             }
 
                             HStack(spacing: 6) {
@@ -957,10 +954,8 @@ struct TransferWizardView: View {
                                             savedContactNotice = "已存入常用地址簿"
                                         } label: {
                                             Label("存为常用", systemImage: "bookmark")
-                                                .font(.system(size: 10.5))
                                         }
-                                        .buttonStyle(.plain)
-                                        .foregroundColor(.accentColor)
+                                        .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                                     }
                                 } else {
                                     Image(systemName: "xmark.circle.fill").foregroundColor(.red).font(.system(size: 10.5))
@@ -989,8 +984,10 @@ struct TransferWizardView: View {
                     let target = currentTargetAddress(rt: rt, destinations: destinations)
                     if !rt.config.isVault && !target.isEmpty && !addressesMatch(target, rt.config.targetAddress, baseChain: baseChain) {
                         Toggle("同时将该收款钱包设为「\(rt.displayName)」的默认自动转账目标（确认转入时生效）", isOn: $saveAsDefaultTarget)
-                            .font(.system(size: 11.5))
-                            .padding(.horizontal, 2)
+                            .toggleStyle(AppSwitchStyle())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .surfaceCard(cornerRadius: 9, fillOpacity: 0.72)
                     }
                 }
             }
@@ -1009,17 +1006,17 @@ struct TransferWizardView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
                 if !isCreatingVault {
-                    Button("返回选择列表") {
+                    Button {
                         if let report = vaultReport, report.isLocallyVerified {
                             selectedDestinationID = "wallet-\(report.wallet.id)"
                             useManualAddress = false
                         }
                         showCreateVaultPanel = false
                         vaultReport = nil
+                    } label: {
+                        Label("返回选择列表", systemImage: "chevron.left")
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundColor(.accentColor)
+                    .buttonStyle(AppButtonStyle(.subtle, size: .mini))
                 }
             }
 
@@ -1106,7 +1103,10 @@ struct TransferWizardView: View {
                 if report.isLocallyVerified {
                     if !rt.config.isVault {
                         Toggle("同时设为「\(rt.displayName)」的默认自动转账收款目标（确认转入时生效）", isOn: $saveAsDefaultTarget)
-                            .font(.system(size: 11.5))
+                            .toggleStyle(AppSwitchStyle())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .surfaceCard(cornerRadius: 8, fillOpacity: 0.75)
                     }
 
                     HStack(spacing: 8) {
@@ -1115,7 +1115,7 @@ struct TransferWizardView: View {
                         } label: {
                             Label("导出备份文件…", systemImage: "square.and.arrow.up")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(AppButtonStyle(.secondary, size: .regular))
 
                         Spacer()
 
@@ -1132,7 +1132,7 @@ struct TransferWizardView: View {
                         } label: {
                             Label("确认可用，进入转入确认 →", systemImage: "checkmark.shield.fill")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AppButtonStyle(.primary, size: .regular))
                     }
                 } else {
                     HStack {
@@ -1140,7 +1140,7 @@ struct TransferWizardView: View {
                         Button("重试生成与验证") {
                             runCreateAndVerifyVault(rt: rt)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AppButtonStyle(.primary, size: .regular))
                         .disabled(isCreatingVault)
                     }
                 }
@@ -1159,8 +1159,7 @@ struct TransferWizardView: View {
                 .foregroundColor(.secondary)
                 .padding(.leading, 4)
 
-                TextField("冷钱包名称（可选）", text: $newVaultNameInput, prompt: Text("留空则自动按链与时间命名"))
-                    .textFieldStyle(.roundedBorder)
+                AppTextField(placeholder: "冷钱包名称（可选，留空自动按链与时间命名）", text: $newVaultNameInput)
 
                 HStack {
                     Spacer()
@@ -1176,7 +1175,7 @@ struct TransferWizardView: View {
                             Label("创建并开始验证", systemImage: "checkmark.shield.fill")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppButtonStyle(.primary, size: .regular))
                     .disabled(isCreatingVault)
                 }
             }
@@ -1518,6 +1517,7 @@ struct TransferWizardView: View {
                 }
                 Spacer()
                 Button("取消") { dismiss() }
+                    .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                 Button("下一步：选择收款钱包") {
                     queryTask?.cancel()
@@ -1529,7 +1529,7 @@ struct TransferWizardView: View {
                     }
                     step = .selectTarget
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(AppButtonStyle(.primary, size: .regular))
                 .disabled(!check.ok)
 
             case .selectTarget:
@@ -1543,11 +1543,13 @@ struct TransferWizardView: View {
                     }
                     step = .selectAssets
                 }
+                .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 .disabled(isCreatingVault)
 
                 Spacer()
 
                 Button("取消") { dismiss() }
+                    .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isCreatingVault)
 
@@ -1564,7 +1566,7 @@ struct TransferWizardView: View {
                         step = .confirm
                         refreshAllFeeEstimates(rt: rt, entries: entries, destinations: destinations)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppButtonStyle(.primary, size: .regular))
                     .disabled(!targetOK)
                 }
 
@@ -1588,6 +1590,7 @@ struct TransferWizardView: View {
                     isEstimatingFees = false
                     step = .selectTarget
                 }
+                .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 .disabled(executionStarted)
                 if !planComplete {
                     Text(step1Check.error ?? "所选币种余额已变化或不可转，请返回第 1 步重新选择")
@@ -1602,6 +1605,7 @@ struct TransferWizardView: View {
                     isEstimatingFees = false
                     dismiss()
                 }
+                .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 .keyboardShortcut(.cancelAction)
                 .disabled(executionStarted)
 
@@ -1610,8 +1614,7 @@ struct TransferWizardView: View {
                 } label: {
                     Text(model.config.settings.sweepDryRun ? "确认执行模拟转入" : "确认立即转入")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(model.config.settings.sweepDryRun ? .orange : .accentColor)
+                .buttonStyle(AppButtonStyle(.primary, size: .regular, accent: model.config.settings.sweepDryRun ? .orange : .accentColor))
                 .disabled(!canConfirm)
 
             case .execute:
@@ -1619,7 +1622,7 @@ struct TransferWizardView: View {
                 Button(executionFinished ? "完成" : "发送中…") {
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(AppButtonStyle(.primary, size: .regular))
                 .disabled(!executionFinished)
                 .keyboardShortcut(.defaultAction)
             }

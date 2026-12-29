@@ -50,6 +50,7 @@ struct WalletDetailView: View {
                 SheetFooter {
                     Spacer()
                     Button("关闭") { dismiss() }
+                        .buttonStyle(AppButtonStyle(.primary, size: .regular))
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -117,7 +118,7 @@ struct WalletDetailView: View {
                     Label("重新查询", systemImage: "arrow.clockwise")
                 }
             }
-            .controlSize(.small)
+            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
             .disabled(isRequerying)
             .help("向链上接口重新拉取该地址全部币种余额与实时报价")
         }
@@ -356,8 +357,7 @@ struct WalletDetailView: View {
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.secondary)
                                     Button("转出") {}
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
+                                        .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                                         .disabled(true)
                                         .help("未识别合约或缺少小数位，暂不支持转出")
                                 }
@@ -403,6 +403,7 @@ struct WalletDetailView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
         }
+        .background(Color(nsColor: .windowBackgroundColor))
 
         SheetFooter {
             Button {
@@ -411,6 +412,7 @@ struct WalletDetailView: View {
             } label: {
                 Label("编辑钱包", systemImage: "pencil")
             }
+            .buttonStyle(AppButtonStyle(.secondary, size: .regular))
 
             if let reason = footerDisableReason {
                 HStack(spacing: 5) {
@@ -433,7 +435,7 @@ struct WalletDetailView: View {
             } label: {
                 Label("转出资产…", systemImage: "paperplane.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(AppButtonStyle(.primary, size: .regular))
             .disabled(transferableHoldings.isEmpty)
             .help(footerDisableReason ?? "进入 4 步转出向导：选择币种 → 选择或创建收款钱包 → 确认转入")
 
@@ -441,6 +443,7 @@ struct WalletDetailView: View {
                 queryTask?.cancel()
                 dismiss()
             }
+            .buttonStyle(AppButtonStyle(.secondary, size: .regular))
             .keyboardShortcut(.cancelAction)
         }
     }
@@ -555,8 +558,7 @@ struct WalletDetailView: View {
                     } label: {
                         Label("转出", systemImage: "paperplane")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                     .help("将 \(item.symbol) 转出到收款钱包")
                 case .unavailable(let reason):
                     Image(systemName: "info.circle")
@@ -570,8 +572,7 @@ struct WalletDetailView: View {
                     Button {} label: {
                         Label("转出", systemImage: "paperplane")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                     .disabled(true)
                     .help(reason)
                 }

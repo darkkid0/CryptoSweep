@@ -188,16 +188,43 @@ enum WalletGenerator {
     ) -> VerificationStep {
         do {
             let data = try Data(contentsOf: configURL)
-            let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
-            let (hydrated, keychainErr) = decoded.hydratedFromKeychainWithError(configURL: configURL)
-            if let keychainErr {
+            let (decoded, envelope) = try AppConfig.decodeConfigData(data, configURL: configURL)
+            let expectsEncrypted = StorageConfig.load(for: configURL).encryptionEnabled
+                || ConfigVaultSession.shared.isUnlocked(for: configURL)
+            if expectsEncrypted && envelope == nil {
                 return VerificationStep(
                     id: "disk",
                     title: "本地持久化回读校验",
                     passed: false,
                     isAdvisory: false,
-                    detail: "回读钥匙串失败：\(keychainErr)"
+                    detail: "安全校验失败：当前处于加密模式但磁盘文件不是加密信封"
                 )
+            }
+            if envelope != nil && decoded.settings.useKeychainForSecrets {
+                return VerificationStep(
+                    id: "disk",
+                    title: "本地持久化回读校验",
+                    passed: false,
+                    isAdvisory: false,
+                    detail: "安全校验失败：加密配置信封不允许拆分私钥至本地钥匙串"
+                )
+            }
+            let hydrated: AppConfig
+            if envelope != nil {
+                // Encrypted envelopes must contain full wallet secrets self-contained (never backfill from Keychain).
+                hydrated = decoded
+            } else {
+                let (h, keychainErr) = decoded.hydratedFromKeychainWithError(configURL: configURL)
+                if let keychainErr {
+                    return VerificationStep(
+                        id: "disk",
+                        title: "本地持久化回读校验",
+                        passed: false,
+                        isAdvisory: false,
+                        detail: "回读钥匙串失败：\(keychainErr)"
+                    )
+                }
+                hydrated = h
             }
             guard let persisted = hydrated.wallet(id: walletID) else {
                 return VerificationStep(

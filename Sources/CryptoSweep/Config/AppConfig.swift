@@ -502,11 +502,69 @@ struct AppConfig: Codable, Equatable {
         return false
     }
 
+    /// Canonicalizes `url` by resolving symlinks on all directory components left-to-right
+    /// (including dangling symlinks and `symlink/..` segments) while keeping the final leaf filename
+    /// invariant before/after creation AND across `SecureFile.writeAtomic` (`rename()` on leaf symlinks).
+    /// Strictly read-only (zero filesystem side effects).
+    static func canonicalFilePath(for url: URL) -> String {
+        let rawPath = url.path
+        let fm = FileManager.default
+        let initialPath = rawPath.hasPrefix("/") ? rawPath : (fm.currentDirectoryPath + "/" + rawPath)
+        let rawParts = initialPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !rawParts.isEmpty else { return "/" }
+
+        let hasLeaf = rawParts.last != "." && rawParts.last != ".."
+        let dirParts = hasLeaf ? Array(rawParts.dropLast()) : rawParts
+        let leafName = hasLeaf ? rawParts.last! : nil
+
+        let resolvedDir = resolveDirectoryComponents(dirParts)
+        if let leafName {
+            return resolvedDir == "/" ? "/\(leafName)" : "\(resolvedDir)/\(leafName)"
+        }
+        return resolvedDir
+    }
+
+    private static func resolveDirectoryComponents(_ inputParts: [String]) -> String {
+        let fm = FileManager.default
+        var queue = inputParts
+        var resolved: [String] = []
+        var symlinkExpansions = 0
+        let maxSymlinks = 32
+
+        while !queue.isEmpty {
+            let part = queue.removeFirst()
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                if !resolved.isEmpty { resolved.removeLast() }
+                continue
+            }
+            let candidate = "/" + (resolved + [part]).joined(separator: "/")
+            if symlinkExpansions < maxSymlinks,
+               let dest = try? fm.destinationOfSymbolicLink(atPath: candidate) {
+                symlinkExpansions += 1
+                let destParts = dest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+                if dest.hasPrefix("/") {
+                    resolved.removeAll()
+                }
+                queue.insert(contentsOf: destParts, at: 0)
+            } else {
+                resolved.append(part)
+            }
+        }
+        return resolved.isEmpty ? "/" : "/" + resolved.joined(separator: "/")
+    }
+
+    /// Unified legacy fallback predicate: true ONLY when `CRYPTOSWEEP_CONFIG` is unset AND `url`
+    /// resolves canonically to the standard `~/.config/cryptosweep/config.json` path.
+    static func allowsLegacyFallback(for url: URL = configURL) -> Bool {
+        guard !hasConfigOverride else { return false }
+        return canonicalFilePath(for: url) == canonicalFilePath(for: standardHomeConfigURL)
+    }
+
     /// True ONLY when neither `CRYPTOSWEEP_CONFIG` nor a custom `XDG_CONFIG_HOME` overrides
     /// the standard `~/.config/cryptosweep/config.json` path.
     static var isStandardConfigLocation: Bool {
-        guard !hasConfigOverride else { return false }
-        return configURL.standardizedFileURL.path == standardHomeConfigURL.standardizedFileURL.path
+        allowsLegacyFallback(for: configURL)
     }
 
     static var configURL: URL {
@@ -541,6 +599,168 @@ struct AppConfig: Codable, Equatable {
     /// Non-nil when macOS Keychain failed to hydrate secrets (distinct from item-not-found).
     /// While set, `save()` hard-blocks writes so missing hydrated fields can never wipe Keychain entries.
     static var lastKeychainError: String?
+    /// True when the config file on disk is an AEAD encrypted envelope and the vault session is not unlocked.
+    /// While true, `save()` hard-blocks writes and no `.corrupt-*.bak` backup is ever emitted.
+    static var isLocked: Bool = false
+    /// Metadata of the encrypted envelope currently locked on disk (safe non-secret header only).
+    static var lockedEnvelopeInfo: EncryptedConfigEnvelope?
+
+    /// Returns the actual readable file URL for `url`, falling back to the legacy
+    /// `~/Library/Application Support/CryptoSweep/config.json` path ONLY when `allowsLegacyFallback(for: url)`
+    /// is true and `url` does not exist yet.
+    static func effectiveReadURL(for url: URL = configURL) -> URL {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) { return url }
+        if allowsLegacyFallback(for: url) {
+            let legacy = legacyAppSupportDirectory.appendingPathComponent("config.json")
+            if fm.fileExists(atPath: legacy.path) {
+                return legacy
+            }
+        }
+        return url
+    }
+
+    /// Returns true if the config file currently on disk is an encrypted envelope.
+    static func isConfigEncryptedOnDisk(at url: URL = configURL) -> Bool {
+        let readURL = effectiveReadURL(for: url)
+        guard let data = try? Data(contentsOf: readURL) else { return false }
+        return ConfigCrypto.isEncryptedEnvelope(data)
+    }
+
+    /// Unified decoder handling both plaintext JSON configs and AEAD encrypted envelopes
+    /// (decrypting via the active `ConfigVaultSession.shared` bound to `configURL` when encrypted).
+    static func decodeConfigData(_ data: Data, configURL: URL = configURL) throws -> (config: AppConfig, envelope: EncryptedConfigEnvelope?) {
+        if ConfigCrypto.isEncryptedEnvelope(data) {
+            guard ConfigVaultSession.shared.isUnlocked(for: configURL) else {
+                throw ConfigCryptoError.vaultLocked
+            }
+            let envelope = try ConfigCrypto.inspectEnvelope(data)
+            var plaintext = try ConfigVaultSession.shared.decrypt(envelope: envelope)
+            defer { wipeDataBuffer(&plaintext) }
+            let decoded = try decoder.decode(AppConfig.self, from: plaintext)
+            return (decoded, envelope)
+        }
+        let decoded = try decoder.decode(AppConfig.self, from: data)
+        return (decoded, nil)
+    }
+
+    /// Pure, thread-safe off-actor decryption of an encrypted config file on disk.
+    /// Does NOT touch `AppConfig` static globals or `ConfigVaultSession.shared` (safe to run on `Task.detached`).
+    /// Caller MUST call `keyBox.wipe()` when done.
+    static func decryptConfigOnDisk(
+        password: String,
+        at url: URL = configURL
+    ) throws -> (config: AppConfig, envelope: EncryptedConfigEnvelope, keyBox: SecureKeyBox, salt: Data, rawData: Data, readURL: URL) {
+        let readURL = effectiveReadURL(for: url)
+        let data = try Data(contentsOf: readURL)
+        guard ConfigCrypto.isEncryptedEnvelope(data) else {
+            throw ConfigCryptoError.invalidEnvelopeEncoding
+        }
+        var (plaintext, envelope, keyBox, salt) = try ConfigCrypto.decrypt(envelopeData: data, password: password)
+        defer { wipeDataBuffer(&plaintext) }
+        do {
+            let localDecoder = JSONDecoder()
+            let decoded = try localDecoder.decode(AppConfig.self, from: plaintext)
+            return (decoded.sanitized(), envelope, keyBox, salt, data, readURL)
+        } catch {
+            keyBox.wipe()
+            throw error
+        }
+    }
+
+    /// Unlocks an encrypted config file on disk using `password`, activates `ConfigVaultSession.shared`,
+    /// and returns the decoded sanitized `AppConfig` + envelope metadata.
+    /// Must only be called from the main thread / CLI main actor (mutates `AppConfig` statics).
+    static func unlockOnDisk(password: String, at url: URL = configURL) throws -> (config: AppConfig, envelope: EncryptedConfigEnvelope) {
+        let (decoded, envelope, keyBox, salt, data, _) = try decryptConfigOnDisk(password: password, at: url)
+        defer { keyBox.wipe() }
+        ConfigVaultSession.shared.activate(
+            keyBox: keyBox,
+            salt: salt,
+            iterations: envelope.iterations,
+            revision: envelope.revision,
+            configURL: url
+        )
+        isLocked = false
+        lockedEnvelopeInfo = nil
+        lastLoadError = nil
+        lastKeychainError = nil
+        lastSavedHash = hashOf(data)
+        return (decoded, envelope)
+    }
+
+    /// Unlocks an encrypted config file on disk using a Keychain-remembered derived key record
+    /// (only after the caller has authenticated the owner via Touch ID / system authentication).
+    static func unlockWithRememberedRecord(
+        _ record: ConfigCrypto.RememberedUnlockRecord,
+        at url: URL = configURL
+    ) throws -> (config: AppConfig, envelope: EncryptedConfigEnvelope) {
+        let readURL = effectiveReadURL(for: url)
+        let data = try Data(contentsOf: readURL)
+        let envelope = try ConfigCrypto.inspectEnvelope(data)
+        guard record.salt == envelope.salt,
+              record.iterations == envelope.iterations,
+              var keyData = Data(base64Encoded: record.keyBase64) else {
+            throw ConfigCryptoError.invalidPasswordOrTampered
+        }
+        defer { wipeDataBuffer(&keyData) }
+        guard keyData.count == EncryptedConfigEnvelope.keyLength,
+              let saltData = Data(base64Encoded: envelope.salt) else {
+            throw ConfigCryptoError.invalidPasswordOrTampered
+        }
+        let keyBox = SecureKeyBox(data: keyData)
+        defer { keyBox.wipe() }
+        var plaintext = try ConfigCrypto.decrypt(envelope: envelope, keyBox: keyBox)
+        defer { wipeDataBuffer(&plaintext) }
+        let decoded = try decoder.decode(AppConfig.self, from: plaintext)
+        ConfigVaultSession.shared.activate(
+            keyBox: keyBox,
+            salt: saltData,
+            iterations: envelope.iterations,
+            revision: envelope.revision,
+            configURL: url
+        )
+        isLocked = false
+        lockedEnvelopeInfo = nil
+        lastLoadError = nil
+        lastKeychainError = nil
+        lastSavedHash = hashOf(data)
+        return (decoded.sanitized(), envelope)
+    }
+
+    /// Reads `url` back from disk, decrypts with `(keyBox, salt, iterations)`, and verifies every
+    /// wallet's secret fields survived encrypted persistence intact before finalizing migration.
+    static func verifyEncryptedReadback(
+        expectedWallets: [WalletConfig],
+        keyBox: SecureKeyBox,
+        salt: Data,
+        iterations: Int,
+        at url: URL = configURL
+    ) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let envelope = try? ConfigCrypto.inspectEnvelope(data),
+              envelope.salt == salt.base64EncodedString(),
+              envelope.iterations == iterations,
+              var plaintext = try? ConfigCrypto.decrypt(envelope: envelope, keyBox: keyBox) else {
+            return false
+        }
+        defer { wipeDataBuffer(&plaintext) }
+        guard let decoded = try? decoder.decode(AppConfig.self, from: plaintext),
+              !decoded.settings.useKeychainForSecrets else {
+            return false
+        }
+        let diskByID = Dictionary(decoded.wallets.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        for expected in expectedWallets {
+            guard let onDisk = diskByID[expected.id] else { return false }
+            if onDisk.mnemonic != expected.mnemonic ||
+               onDisk.mnemonicPassphrase != expected.mnemonicPassphrase ||
+               onDisk.xprv != expected.xprv ||
+               onDisk.privateKey != expected.privateKey {
+                return false
+            }
+        }
+        return true
+    }
 
     private static let backupStampFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -569,9 +789,16 @@ struct AppConfig: Codable, Equatable {
         guard isStandardConfigLocation else { return }
         let fm = FileManager.default
         let legacyConfig = legacyAppSupportDirectory.appendingPathComponent("config.json")
-        if fm.fileExists(atPath: legacyConfig.path), !fm.fileExists(atPath: targetConfigURL.path),
+        let legacyConfigExists = fm.fileExists(atPath: legacyConfig.path)
+        if legacyConfigExists, !fm.fileExists(atPath: targetConfigURL.path),
            let data = try? Data(contentsOf: legacyConfig) {
             try? SecureFile.writeAtomic(data, to: targetConfigURL)
+        }
+        let legacyStorage = legacyAppSupportDirectory.appendingPathComponent("storage.json")
+        let targetStorage = StorageConfig.fileURL(for: targetConfigURL)
+        if legacyConfigExists, fm.fileExists(atPath: legacyStorage.path), !fm.fileExists(atPath: targetStorage.path),
+           let storageData = try? Data(contentsOf: legacyStorage) {
+            try? SecureFile.writeAtomic(storageData, to: targetStorage)
         }
         let legacyEvents = legacyAppSupportDirectory.appendingPathComponent("events.log")
         let targetEvents = eventsLogURL
@@ -624,14 +851,61 @@ struct AppConfig: Codable, Equatable {
         if !fm.fileExists(atPath: readURL.path) {
             lastLoadError = nil
             lastKeychainError = nil
+            isLocked = false
+            lockedEnvelopeInfo = nil
+            // If storage.json still claims encryptionEnabled=true even though config.json was deleted,
+            // reconcile it in writable startup mode so fresh empty config never triggers self-lockout
+            // or displays a false "已加密" status.
+            if createIfMissing && StorageConfig.existsOnDisk(for: url) {
+                var staleStorage = StorageConfig.load(for: url)
+                if staleStorage.encryptionEnabled {
+                    staleStorage.encryptionEnabled = false
+                    try? staleStorage.save(for: url)
+                }
+            }
             let config = AppConfig()
             if createIfMissing {
                 _ = try? config.save()
             }
             return config
         }
+        var sawEncryptedMarker = false
         do {
             let data = try Data(contentsOf: readURL)
+            if ConfigCrypto.isEncryptedEnvelope(data) {
+                sawEncryptedMarker = true
+                let envelope = try ConfigCrypto.inspectEnvelope(data)
+                if ConfigVaultSession.shared.isUnlocked(for: readURL) {
+                    do {
+                        var plaintext = try ConfigVaultSession.shared.decrypt(envelope: envelope)
+                        defer { wipeDataBuffer(&plaintext) }
+                        let config = try decoder.decode(AppConfig.self, from: plaintext)
+                        ConfigVaultSession.shared.updateRevision(envelope.revision)
+                        isLocked = false
+                        lockedEnvelopeInfo = nil
+                        lastLoadError = nil
+                        lastKeychainError = nil
+                        lastSavedHash = hashOf(data)
+                        return config.sanitized()
+                    } catch ConfigCryptoError.invalidPasswordOrTampered, ConfigCryptoError.vaultLocked {
+                        // Session key no longer matches on-disk envelope (e.g. rotated password on another Mac).
+                        ConfigVaultSession.shared.lock()
+                        isLocked = true
+                        lockedEnvelopeInfo = envelope
+                        lastLoadError = nil
+                        lastKeychainError = nil
+                        return AppConfig()
+                    }
+                } else {
+                    isLocked = true
+                    lockedEnvelopeInfo = envelope
+                    lastLoadError = nil
+                    lastKeychainError = nil
+                    return AppConfig()
+                }
+            }
+            isLocked = false
+            lockedEnvelopeInfo = nil
             let config = try decoder.decode(AppConfig.self, from: data)
             lastLoadError = nil
             lastKeychainError = nil
@@ -647,11 +921,18 @@ struct AppConfig: Codable, Equatable {
             }
             return hydrated.sanitized()
         } catch {
-            // Only create a .corrupt-*.bak backup in writable/GUI startup mode; read-only CLI commands
-            // never overwrite config.json and should not leave extra secret backups on disk.
-            let backup = createIfMissing ? backupCorruptFile(at: readURL) : nil
+            // Treat as encrypted fail-closed whenever the file carries the encrypted marker OR
+            // paired storage.json declares encryptionEnabled == true (handles truncated/syntax-corrupt
+            // encrypted config.json so cold startup lands cleanly in LockedVaultPopoverView!).
+            let encryptedMode = sawEncryptedMarker || StorageConfig.load(for: readURL).encryptionEnabled
+            let backup = (createIfMissing && !encryptedMode) ? backupCorruptFile(at: readURL) : nil
             let backupNote = backup.map { "，已备份至 \($0.lastPathComponent)" } ?? ""
             let msg = "配置文件解析失败，已保留原文件未覆盖\(backupNote): \(error.localizedDescription)"
+            if encryptedMode {
+                ConfigVaultSession.shared.lock()
+            }
+            isLocked = encryptedMode
+            lockedEnvelopeInfo = nil
             lastLoadError = msg
             lastKeychainError = nil
             FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
@@ -704,8 +985,20 @@ struct AppConfig: Codable, Equatable {
         return true
     }
 
+    private static func isFileNotFoundError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileReadNoSuchFileError { return true }
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOENT) { return true }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError,
+           underlying.domain == NSPOSIXErrorDomain && underlying.code == Int(ENOENT) { return true }
+        return false
+    }
+
     @discardableResult
     func save() throws -> AppConfig {
+        if AppConfig.isLocked {
+            throw ConfigCryptoError.vaultLocked
+        }
         if let keychainErr = AppConfig.lastKeychainError {
             throw NSError(
                 domain: "AppConfig",
@@ -721,6 +1014,104 @@ struct AppConfig: Codable, Equatable {
             let resolved = WalletResolver.resolve(toWrite.wallets[i], testnet: toWrite.settings.testnet)
             if resolved.error == nil, !resolved.address.isEmpty {
                 toWrite.wallets[i].cachedAddress = resolved.address
+            }
+        }
+        if ConfigVaultSession.shared.isUnlocked(for: url) {
+            // Fail-closed on-disk envelope check BEFORE overwriting:
+            // Refuse to overwrite ANY non-empty corrupt/truncated/non-JSON/v2 file, unreadable file
+            // (non-ENOENT e.g. EACCES/EIO where POSIX rename() would otherwise clobber it!),
+            // salt-rotated file, or higher-revision same-salt file written externally.
+            let readURL = AppConfig.effectiveReadURL(for: url)
+            let existingData: Data?
+            do {
+                existingData = try Data(contentsOf: readURL)
+            } catch {
+                if Self.isFileNotFoundError(error) {
+                    existingData = nil
+                } else {
+                    ConfigVaultSession.shared.lock()
+                    AppConfig.isLocked = true
+                    AppConfig.lockedEnvelopeInfo = nil
+                    throw ConfigCryptoError.vaultLocked
+                }
+            }
+            if let existingData, !existingData.isEmpty {
+                let existingEnv: EncryptedConfigEnvelope
+                do {
+                    existingEnv = try ConfigCrypto.inspectEnvelope(existingData)
+                } catch {
+                    ConfigVaultSession.shared.lock()
+                    AppConfig.isLocked = true
+                    AppConfig.lockedEnvelopeInfo = nil
+                    throw ConfigCryptoError.vaultLocked
+                }
+                if ConfigVaultSession.shared.isSaltOrIterationsMismatch(for: existingEnv) {
+                    ConfigVaultSession.shared.lock()
+                    AppConfig.isLocked = true
+                    AppConfig.lockedEnvelopeInfo = existingEnv
+                    throw ConfigCryptoError.vaultLocked
+                }
+                if existingEnv.revision > ConfigVaultSession.shared.revision {
+                    throw NSError(
+                        domain: "AppConfig",
+                        code: -4,
+                        userInfo: [NSLocalizedDescriptionKey: "检测到磁盘上的加密配置已被外部更新（rev #\(existingEnv.revision)），已中止覆盖以防丢失钱包，请稍候或在设置中点击「从磁盘重载」"]
+                    )
+                }
+            }
+            // When full-file encryption is active, all secrets live inside the AEAD envelope
+            // (never split into per-wallet local Keychain items so iCloud sync stays self-contained).
+            toWrite.settings.useKeychainForSecrets = false
+            var plaintext = try AppConfig.encoder.encode(toWrite)
+            defer { wipeDataBuffer(&plaintext) }
+            let storage = StorageConfig.load(for: url)
+            let (envelope, envelopeData) = try ConfigVaultSession.shared.seal(
+                plaintext: plaintext,
+                deviceID: storage.deviceID
+            )
+            try SecureFile.writeAtomic(envelopeData, to: url)
+            ConfigVaultSession.shared.updateRevision(envelope.revision)
+            AppConfig.lastSavedHash = Self.hashOf(envelopeData)
+            AppConfig.lastLoadError = nil
+            AppConfig.isLocked = false
+            AppConfig.lockedEnvelopeInfo = nil
+            return toWrite
+        }
+        // Fail-closed defense-in-depth: NEVER silently write plaintext over an on-disk encrypted
+        // envelope, an unreadable existing config/storage file (EACCES/EIO), or while storage.json
+        // declares encryptionEnabled == true!
+        let storageReadURL = StorageConfig.effectiveReadURL(for: url)
+        do {
+            let rawStorage = try Data(contentsOf: storageReadURL)
+            guard let decodedStorage = try? JSONDecoder().decode(StorageConfig.self, from: rawStorage) else {
+                AppConfig.isLocked = true
+                throw ConfigCryptoError.vaultLocked
+            }
+            if decodedStorage.encryptionEnabled {
+                AppConfig.isLocked = true
+                throw ConfigCryptoError.vaultLocked
+            }
+        } catch let err as ConfigCryptoError {
+            throw err
+        } catch {
+            if !Self.isFileNotFoundError(error) {
+                AppConfig.isLocked = true
+                throw ConfigCryptoError.vaultLocked
+            }
+        }
+        let plainReadURL = AppConfig.effectiveReadURL(for: url)
+        do {
+            let existing = try Data(contentsOf: plainReadURL)
+            if ConfigCrypto.isEncryptedEnvelope(existing) {
+                AppConfig.isLocked = true
+                throw ConfigCryptoError.vaultLocked
+            }
+        } catch let err as ConfigCryptoError {
+            throw err
+        } catch {
+            if !Self.isFileNotFoundError(error) {
+                AppConfig.isLocked = true
+                throw ConfigCryptoError.vaultLocked
             }
         }
         let hydratedWithCached = toWrite

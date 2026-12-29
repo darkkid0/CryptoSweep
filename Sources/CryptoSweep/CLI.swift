@@ -1,8 +1,76 @@
 import Foundation
+import Darwin
 
 /// Headless CLI subcommands: `derive` (address resolution), `check` (one-shot read-only
 /// balance + fiat query), `lookup`, and `generate`. Useful for scripting and smoke tests.
 enum CLI {
+    /// Unlocks an encrypted config file on disk for CLI commands using (in priority order):
+    /// 1) `CRYPTOSWEEP_PASSWORD_FILE` (recommended for scripts/cron)
+    /// 2) `CRYPTOSWEEP_PASSWORD`
+    /// 3) Interactive no-echo TTY prompt (when stdin is a terminal)
+    /// Returns `true` when config is plaintext or unlocked cleanly; returns `false` on error.
+    @discardableResult
+    static func ensureUnlockedIfNeeded(at url: URL = AppConfig.configURL) -> Bool {
+        let readURL = AppConfig.effectiveReadURL(for: url)
+        guard let rawData = try? Data(contentsOf: readURL),
+              ConfigCrypto.isEncryptedEnvelope(rawData) else { return true }
+        if ConfigVaultSession.shared.isUnlocked(for: url) { return true }
+
+        // Validate envelope format/version BEFORE prompting so corrupt/v2 files report their real error immediately.
+        do {
+            _ = try ConfigCrypto.inspectEnvelope(rawData)
+        } catch {
+            print("✗ 加密配置文件无法读取: \(error.localizedDescription)")
+            return false
+        }
+
+        var password: String?
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["CRYPTOSWEEP_PASSWORD_FILE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+                print("错误: 无法读取密码文件 \(path)")
+                return false
+            }
+            password = raw.trimmingCharacters(in: .newlines)
+        } else if let envPass = env["CRYPTOSWEEP_PASSWORD"], !envPass.isEmpty {
+            password = envPass
+        } else if isatty(STDIN_FILENO) != 0 {
+            password = readPasswordFromTTY(prompt: "请输入 CryptoSweep 配置文件主密码: ")
+        } else {
+            print("⚠️ 配置文件已加密（AES-256-GCM）。请在交互终端运行以输入主密码，或设置 CRYPTOSWEEP_PASSWORD_FILE 环境变量。")
+            return false
+        }
+
+        guard let pwd = password, !pwd.isEmpty else {
+            print("错误: 主密码不能为空")
+            return false
+        }
+        do {
+            _ = try AppConfig.unlockOnDisk(password: pwd, at: url)
+            return true
+        } catch {
+            print("✗ 解锁加密配置文件失败: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Reads a password from `/dev/tty` with echo off using libc `readpassphrase`, which cleanly
+    /// handles `SIGINT` (Ctrl-C) and restores terminal `ECHO` automatically, then zeroes the buffer.
+    private static func readPasswordFromTTY(prompt: String) -> String? {
+        var buf = [CChar](repeating: 0, count: 1024)
+        defer {
+            buf.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress {
+                    _ = memset_s(base, ptr.count, 0, ptr.count)
+                }
+            }
+        }
+        guard readpassphrase(prompt, &buf, buf.count, RPP_ECHO_OFF | RPP_REQUIRE_TTY) != nil else {
+            return nil
+        }
+        return String(cString: buf)
+    }
+
     /// `cryptosweep generate [--chain btc|eth|tron] [--testnet] [--save] [--show-secrets]`
     static func generate(args: [String]) -> Int32 {
         var chainInput = "btc"
@@ -52,8 +120,13 @@ enum CLI {
         var existingConfig: AppConfig?
         var prevRawData: Data?
         if save {
+            guard ensureUnlockedIfNeeded() else { return 1 }
             prevRawData = try? Data(contentsOf: AppConfig.configURL)
             let loaded = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
+            if AppConfig.isLocked {
+                print("⚠️ 配置文件已加密且未解锁，已中止写入。")
+                return 1
+            }
             if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
                 print("⚠️ \(loadErr)，已中止写入以避免覆盖原文件。")
                 return 1
@@ -108,6 +181,10 @@ enum CLI {
                 return 1
             }
 
+            // Capture StorageConfig BEFORE config.save() creates ~/.config/cryptosweep/config.json
+            // so legacy App Support storage.json is paired & migrated cleanly alongside config.json.
+            let preSaveStorage = StorageConfig.load(for: AppConfig.configURL)
+            let preSaveStorageExisted = StorageConfig.existsOnDisk(for: AppConfig.configURL)
             config.upsert(wc)
             do {
                 try config.save()
@@ -134,6 +211,20 @@ enum CLI {
                 return 1
             }
 
+            // Migrate legacy storage.json alongside ~/.config/cryptosweep/config.json IMMEDIATELY after
+            // disk verification succeeds and BEFORE the second config.save(), so the second save seals
+            // with the preserved original deviceID (never a phantom random UUID) and migration survives
+            // even if updating verifiedLocally fails.
+            if ConfigVaultSession.shared.isUnlocked(for: AppConfig.configURL) {
+                let primaryStoragePath = StorageConfig.fileURL(for: AppConfig.configURL).path
+                if (preSaveStorage.encryptionEnabled || preSaveStorageExisted)
+                    && !FileManager.default.fileExists(atPath: primaryStoragePath) {
+                    var migrated = preSaveStorage
+                    migrated.encryptionEnabled = true
+                    try? migrated.save(for: AppConfig.configURL)
+                }
+            }
+
             wc.verifiedLocally = true
             config.upsert(wc)
             do {
@@ -142,12 +233,41 @@ enum CLI {
             } catch {
                 print("警告: 钱包已验证保存，但更新验证标记失败: \(error.localizedDescription)")
             }
+
+            // If encrypted + iCloud Drive sync is enabled, push the verified persisted encrypted config synchronously.
+            if ConfigVaultSession.shared.isUnlocked(for: AppConfig.configURL) {
+                var storage = StorageConfig.load(for: AppConfig.configURL)
+                if storage.encryptionEnabled && storage.iCloudSyncEnabled,
+                   let encData = try? Data(contentsOf: AppConfig.configURL) {
+                    switch CloudSyncService.push(localEnvelopeData: encData, storage: storage, forceOverwrite: false) {
+                    case .pushed(let rev, let hash, let syncedAt):
+                        storage.lastSyncedRevision = rev
+                        storage.lastSyncedEnvelopeHash = hash
+                        storage.lastSyncedAt = syncedAt
+                        try? storage.save(for: AppConfig.configURL)
+                        print("✓ 已同步加密配置至 iCloud Drive（rev #\(rev)）")
+                    case .unchanged:
+                        break
+                    case .downloadingPlaceholder:
+                        print("⚠️ iCloud 云端文件正在下载占位，本次未推送；请稍后在应用中点击「立即同步」。")
+                    case .conflict(let info):
+                        print("⚠️ 检测到 iCloud 同步冲突（本地 rev #\(info.localRevision) vs 云端 rev #\(info.remoteRevision)），已保留本地保存，请在应用中处理冲突。")
+                    case .unavailable(let msg), .failed(let msg):
+                        print("⚠️ 已保存至本地，但 iCloud Drive 同步未完成：\(msg)")
+                    }
+                }
+            }
         }
         return 0
     }
 
     static func derive() -> Int32 {
+        guard ensureUnlockedIfNeeded() else { return 1 }
         let config = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
+        if AppConfig.isLocked {
+            print("⚠️ 配置文件已加密且未解锁。")
+            return 1
+        }
         if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
             print("⚠️ \(loadErr)")
             return 1
@@ -174,7 +294,12 @@ enum CLI {
     }
 
     static func check() async -> Int32 {
+        guard ensureUnlockedIfNeeded() else { return 1 }
         let config = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
+        if AppConfig.isLocked {
+            print("⚠️ 配置文件已加密且未解锁。")
+            return 1
+        }
         if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
             print("⚠️ \(loadErr)")
             return 1
@@ -227,7 +352,13 @@ enum CLI {
 
     /// `cryptosweep lookup <address>` — direct balance + fiat lookup for any public address.
     static func lookup(address: String) async -> Int32 {
-        let config = AppConfig.loadOrCreate(createIfMissing: false, hydrateKeychain: false).sanitized()
+        let config: AppConfig
+        if AppConfig.isConfigEncryptedOnDisk() && !ConfigVaultSession.shared.isUnlocked {
+            // Public address lookup does not require private keys — fall back cleanly to defaults.
+            config = AppConfig().sanitized()
+        } else {
+            config = AppConfig.loadOrCreate(createIfMissing: false, hydrateKeychain: false).sanitized()
+        }
         let fiat = config.settings.fiatCurrency
         do {
             let result = try await AddressLookupService.lookup(
