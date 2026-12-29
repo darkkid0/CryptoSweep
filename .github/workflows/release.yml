@@ -124,11 +124,34 @@ jobs:
           name: CryptoSweep-${{ env.RELEASE_TAG }}-macos-arm64
           path: dist/*
 
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python3 - <<'PY'
+          import os, re
+          tag = os.environ["RELEASE_TAG"]
+          out = "dist/release_notes.md"
+          section = ""
+          if os.path.exists("CHANGELOG.md"):
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(
+                  rf"^##\s+\[{re.escape(tag)}\][^\n]*\n(.*?)(?=^##\s+\[|\Z)",
+                  text,
+                  flags=re.M | re.S,
+              )
+              if m:
+                  section = re.sub(r"\n+---\s*$", "", m.group(1).strip()).strip()
+          with open(out, "w", encoding="utf-8") as f:
+              if section:
+                  f.write(section + "\n")
+          print(f"Extracted {len(section)} chars of release notes for {tag}")
+          PY
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: CryptoSweep ${{ env.RELEASE_TAG }}
+          body_path: dist/release_notes.md
           generate_release_notes: true
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           make_latest: ${{ env.MAKE_LATEST }}

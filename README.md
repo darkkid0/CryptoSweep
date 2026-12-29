@@ -5,8 +5,9 @@
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#核心功能)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.2.0-blue.svg)](CHANGELOG.md)
 
-轻量级、**零第三方依赖**的纯 Swift macOS 菜单栏加密钱包监控、资产查询与安全自动转账工具。原生适配 macOS 13+（Apple Silicon `arm64`），支持 **BTC / ETH（及 Arbitrum / Base / Optimism / Polygon / BNB Chain 等 EVM）/ TRON (TRC20)** 多链资产实时估值、向导式安全转出与达阈值自动转账。
+轻量级、**零第三方依赖**的纯 Swift macOS 菜单栏加密钱包监控、资产查询与安全自动转账工具。原生适配 macOS 13+（Apple Silicon `arm64`），支持 **BTC / ETH（及 Arbitrum / Base / Optimism / Polygon / BNB Chain 等 EVM）/ TRON (TRC20)** 多链资产实时估值、向导式安全转出、达阈值自动转账，以及可选的 **AES-256-GCM 本地整文件加密与 iCloud Drive 密文同步**。查看完整变更记录请见 [更新日志 (CHANGELOG.md)](CHANGELOG.md)。
 
 ---
 
@@ -44,9 +45,9 @@
   - 支持 **全自动广播 / 通知人工确认** 两种策略（通知模式下达阈值仅推送通知并在卡片高亮橙色「确认转出」按钮）、支持顺带转出同地址已识别代币（先代币后原生币）、支持原生币保底 Gas 留存，以及 **连续失败自动熔断暂停**。
 - **直接查询任意地址余额**
   - 一键查询任意 BTC / ETH / TRON 公开地址全部持仓、单价与当前法币总估值，支持「加入监测」与浏览器直达；自动拦截误粘贴的助记词、私钥和 `xprv`。
-- **多法币、多 EVM 网络、可选钥匙串 & 高可用网络**
-  - 设置页支持切换 **CNY / USD**、一键填入 **Ethereum / Arbitrum / Base / Optimism / Polygon / BNB Chain** 预设 RPC 与 Chain ID、管理常用地址簿。
-  - 默认保持明文 `~/.config/cryptosweep/config.json`（便于测试与排查），同时提供**可选**的 macOS 钥匙串存储开关。
+- **多法币、多 EVM 网络、可选加密同步 & 原生 macOS 统一界面**
+  - 设置中心采用左侧 6 栏导航 + 右侧卡片详情布局，支持切换 **CNY / USD**、一键填入 **Ethereum / Arbitrum / Base / Optimism / Polygon / BNB Chain** 预设 RPC 与 Chain ID、管理常用地址簿；全应用 10 个视图采用统一 macOS 控件体系（横向图标分段器、焦点边框输入框、原生菜单选择器与自定义开关）。
+  - 默认保持明文 `~/.config/cryptosweep/config.json`（便于测试与排查），同时提供**可选**的 **AES-256-GCM 整文件加密**（Touch ID 解锁 + 空闲自动锁定）、**iCloud Drive 密文双向同步**（含多机冲突保护与防双机并发自动转账守卫）及单钱包 macOS 钥匙串存储开关。
   - 全局按域名限速器 `HostRateLimiter`、只读请求瞬时 DNS/网络与 `429 / 5xx` 退避重试（带 `[host]` 错误前缀，**广播交易绝不自动重试**）、启动失败 `30s` 快速自愈与 macOS 休眠唤醒自动刷新。
 
 ---
@@ -93,7 +94,7 @@ open CryptoSweep.app
 | 命令 | 说明 |
 | --- | --- |
 | `cryptosweep` | 启动菜单栏 GUI 应用 |
-| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**678 项**） |
+| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**748 项**） |
 | `cryptosweep lookup <地址>` | 直接查询任意 BTC / ETH / TRON 公开地址持仓与当前法币估值（含 Multicall3） |
 | `cryptosweep check` | 只读复用监测引擎查询所有钱包多币种余额与去重总估值 |
 | `cryptosweep derive` | 校验配置并打印各钱包推导地址 |
@@ -108,11 +109,12 @@ open CryptoSweep.app
 配置文件默认位于 XDG 规范目录（支持 `XDG_CONFIG_HOME` 与 `CRYPTOSWEEP_CONFIG` 环境变量覆盖）：
 
 ```text
-~/.config/cryptosweep/config.json
-~/.config/cryptosweep/events.log
+~/.config/cryptosweep/config.json   # 钱包与设置（默认明文，可选 AES-256-GCM 整文件加密）
+~/.config/cryptosweep/storage.json  # 非敏感本地引导元数据（设备 ID、加密/iCloud 同步/锁定设置，按需创建）
+~/.config/cryptosweep/events.log    # 本地运行与转账事件日志（不参与 iCloud 同步）
 ```
 
-> 若新路径下尚无配置且检测到旧版 `~/Library/Application Support/CryptoSweep/config.json`，启动时会自动以 `0600` 权限安全迁移复制（不会删除旧文件）。
+> 若新路径下尚无配置且检测到旧版 `~/Library/Application Support/CryptoSweep/` 下的 `config.json` / `storage.json` / `events.log`，启动时会自动以 `0600` 权限安全迁移复制（不会删除旧文件）。
 
 | 配置项 | 默认值 | 最小/范围限制 | 说明 |
 | --- | --- | --- | --- |
@@ -130,8 +132,10 @@ open CryptoSweep.app
 
 ## 安全说明
 
-- **默认本地明文存储**：助记词与私钥默认以明文 JSON 保存在 `~/.config/cryptosweep/config.json`（目录 `0700`、文件 `O_CREAT | O_EXCL` + `0600` 原子写入）；**若使用 Git 管理 `~/.config` dotfiles，请务必将 `cryptosweep/` 加入 `.gitignore`。**如需更高安全性，可在设置中开启可选的 macOS 钥匙串存储（写入失败时自动中止保存，绝不丢失密钥）。
-- **损坏配置保护**：配置解析失败时不覆盖原文件，而是生成 `.corrupt-<时间戳>.bak` 备份。
+- **默认本地明文存储（可选整文件加密 + iCloud Drive 同步）**：助记词与私钥默认以明文 JSON 保存在 `~/.config/cryptosweep/config.json`（目录 `0700`、文件 `O_CREAT | O_EXCL` + `0600` 原子写入）；**若使用 Git 管理 `~/.config` dotfiles，请务必将 `cryptosweep/` 加入 `.gitignore`。**
+- **可选 AES-256-GCM 整文件加密**：在设置中一键开启后，采用 `CommonCrypto` `PBKDF2-HMAC-SHA512`（600,000 轮 + 32 字节随机盐）与 `CryptoKit` `AES-256-GCM`（每次保存刷新 12 字节随机 Nonce + AAD 绑定元数据）加密整个 `config.json`；支持 **Touch ID / 系统认证记忆解锁**（注：ad-hoc 签名版将派生密钥存于本机登录钥匙串并由 `LAContext` 应用层门控，追求最高隔离可不勾选记忆解锁，每次手输主密码）、**空闲自动锁定**与一键锁定；CLI 支持终端无回显输密或 `CRYPTOSWEEP_PASSWORD_FILE` 环境变量解锁。
+- **可选 iCloud Drive 加密同步**：开启本地加密后可将密文信封（`config.enc.json`）同步至 `iCloud Drive/CryptoSweep/`（支持自定义目录），拒绝同步任何明文；通过 `NSFileCoordinator` 处理 `.icloud` 占位下载与多机修订号冲突（自动备份冲突副本），新 Mac 拉取其他设备配置时默认暂停本机自动转账总开关以防双机并发重复转出。
+- **损坏配置保护**：配置解析失败时不覆盖原文件，而是生成 `.corrupt-<时间戳>.bak` 备份；锁定态加密文件绝不会误判为损坏。
 - **公开查询安全**：地址余额查询与多链识别仅向节点发送公开地址，不上传私钥或助记词。
 - **不可逆风险**：区块链转账一旦广播不可撤回；首次测试建议先开启 `dry-run` 或切换为「通知人工确认」策略。
 
@@ -143,8 +147,8 @@ open CryptoSweep.app
 - [`.github/workflows/release.yml`](.github/workflows/release.yml)：推送 `v*` 标签或手动触发时，自动写入版本号、打包 `.dmg` / `.zip` / `SHA256SUMS.txt` 并发布 GitHub Release。
 
 ```bash
-git tag -a v1.1.0 -m "CryptoSweep v1.1.0"
-git push origin v1.1.0
+git tag -a v1.2.0 -m "CryptoSweep v1.2.0"
+git push origin v1.2.0
 ```
 
 ---
@@ -157,6 +161,7 @@ git push origin v1.1.0
 ├── docs/screenshots/popover.jpg    # README 脱敏截图
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── CHANGELOG.md                    # 版本更新日志
 ├── build.sh                        # 一键构建、图标拷贝、打包与 ad-hoc 签名
 ├── config.example.json             # 示例配置
 └── Sources/CryptoSweep/
@@ -169,6 +174,8 @@ git push origin v1.1.0
     │   ├── WalletResolver.swift    # 密钥推导与地址/参数校验
     │   ├── ExplorerURL.swift       # EVM 网络预设与区块浏览器链接构建
     │   ├── KeychainHelper.swift    # 可选 macOS 钥匙串存储
+    │   ├── ConfigCrypto.swift      # 可选 PBKDF2-SHA512 + AES-256-GCM 整文件加密、Touch ID 解锁与存储元数据
+    │   ├── CloudSyncService.swift  # iCloud Drive 加密配置同步、占位下载与多机冲突保护
     │   ├── Network.swift           # 全局域名限速、瞬时 DNS/网络重试与 [host] 上下文
     │   ├── ChainApi.swift          # BTC Esplora & ETH JSON-RPC / Multicall3 / Blockscout
     │   ├── TronApi.swift           # TRONGrid 概览、合约查询与能量/带宽资源
@@ -178,18 +185,19 @@ git push origin v1.1.0
     │   ├── WalletDetector.swift
     │   └── EventLog.swift          # 日志读写、清空与导出
     ├── UI/
-    │   ├── DesignSystem.swift      # 共享组件、SurfaceCard、AllocationBar、MetricBar 与毛玻璃栏
+    │   ├── DesignSystem.swift      # 共享组件、统一表单控件体系、SurfaceCard、AllocationBar 与 MetricBar
     │   ├── PopoverView.swift       # 主面板、占比条、快捷键、拖拽排序与自动转账防呆提示
     │   ├── TransferWizardView.swift# 统一 4 步转出向导（诊断/选钱包或新建验证/确认/执行）
     │   ├── WalletDetailView.swift  # 详情页、TRON 能量进度条、完整地址与持仓占比
-    │   ├── WalletEditorView.swift  # 智能识别、收款冷钱包新建验证与实时就绪检查
+    │   ├── WalletEditorView.swift  # 卡片式添加/编辑钱包、智能识别、冷钱包新建验证与实时就绪检查
     │   ├── AddressLookupView.swift # 地址余额直查
-    │   ├── SettingsView.swift      # 法币、自动转账策略、熔断次数、EVM 预设与安全存储
+    │   ├── SettingsView.swift      # 左右栏原生设置中心（通用/自动转账/节点/地址簿/加密同步/关于）
+    │   ├── VaultSheets.swift       # 锁定解锁面板、启用/改密/关闭加密、iCloud 恢复与冲突解决弹窗
     │   ├── EventsView.swift        # 日志筛选、导出与清空
     │   ├── AboutView.swift         # 关于窗口、版本诊断信息与 MITNC-1.0 协议展示
     │   ├── AppMain.swift           # 菜单栏状态反馈、休眠唤醒刷新与失焦自动收起
     │   └── AppModel.swift          # 视图模型、配置监听与安全删库联动
     ├── CLI.swift                   # CLI 子命令实现
-    ├── SelfTest.swift              # 678 项离线自检
+    ├── SelfTest.swift              # 748 项离线自检
     └── main.swift                  # 应用入口
 ```
