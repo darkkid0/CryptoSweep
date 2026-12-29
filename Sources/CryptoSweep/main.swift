@@ -23,28 +23,32 @@ if args.isEmpty {
     runApp(tickMode: false, sweepWalletID: nil)
 }
 
+private func printCLIError(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
 switch args[0] {
 case "selftest":
     guard args.count == 1 else {
-        print("用法: cryptosweep selftest")
+        printCLIError("用法: cryptosweep selftest")
         exit(2)
     }
     exit(SelfTest.run() ? 0 : 1)
 case "derive":
     guard args.count == 1 else {
-        print("用法: cryptosweep derive")
+        printCLIError("用法: cryptosweep derive")
         exit(2)
     }
     exit(CLI.derive())
 case "check":
     guard args.count == 1 else {
-        print("用法: cryptosweep check")
+        printCLIError("用法: cryptosweep check")
         exit(2)
     }
     exit(await CLI.check())
 case "lookup":
     guard args.count == 2, !args[1].hasPrefix("-") else {
-        print("用法: cryptosweep lookup <BTC/ETH/TRON 地址>")
+        printCLIError("用法: cryptosweep lookup <BTC/ETH/TRON 地址>")
         exit(2)
     }
     exit(await CLI.lookup(address: args[1]))
@@ -63,34 +67,34 @@ case "--tick", "--sweep":
             tickRequested = true
         case "--sweep":
             guard sweepWalletID == nil else {
-                print("错误: 不支持同时指定多个 --sweep 参数")
+                printCLIError("错误: 不支持同时指定多个 --sweep 参数")
                 exit(2)
             }
             guard i + 1 < args.count else {
-                print("错误: --sweep 缺少钱包 ID\n用法: cryptosweep --sweep <wallet-id>")
+                printCLIError("错误: --sweep 缺少钱包 ID\n用法: cryptosweep --sweep <wallet-id>")
                 exit(2)
             }
             let id = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)
             guard !id.isEmpty, !id.hasPrefix("-") else {
-                print("错误: --sweep 需要有效的钱包 ID，收到「\(args[i + 1])」\n用法: cryptosweep --sweep <wallet-id>")
+                printCLIError("错误: --sweep 需要有效的钱包 ID，收到「\(args[i + 1])」\n用法: cryptosweep --sweep <wallet-id>")
                 exit(2)
             }
             sweepWalletID = id
             i += 1
         default:
-            print("未知参数: \(args[i])")
-            print(usageText)
+            printCLIError("未知参数: \(args[i])")
+            printCLIError(usageText)
             exit(2)
         }
         i += 1
     }
     if tickRequested && sweepWalletID != nil {
-        print("错误: --tick 与 --sweep 不可同时使用（--sweep 仅触发单个指定钱包，不会运行全量自动转账）")
+        printCLIError("错误: --tick 与 --sweep 不可同时使用（--sweep 仅触发单个指定钱包，不会运行全量自动转账）")
         exit(2)
     }
     runApp(tickMode: tickRequested || sweepWalletID != nil, sweepWalletID: sweepWalletID)
 default:
-    print("未知命令: \(args[0])")
-    print(usageText)
+    printCLIError("未知命令: \(args[0])")
+    printCLIError(usageText)
     exit(2)
 }

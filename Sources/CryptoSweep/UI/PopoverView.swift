@@ -40,7 +40,7 @@ struct PopoverRootView: View {
     @State private var groupByChain = false
     @State private var draggingWalletID: String?
     @State private var dragOrderIDs: [String]?
-    @State private var activeDropZones = 0
+    @State private var activeDropZoneIDs: Set<String> = []
 
     private var displayedRuntimes: [WalletRuntime] {
         guard let dragOrderIDs else { return model.runtimes }
@@ -176,6 +176,9 @@ struct PopoverRootView: View {
         .animation(.easeInOut(duration: 0.16), value: model.refreshNotice)
         .frame(width: 444)
         .onChange(of: model.isLocked) { locked in
+            draggingWalletID = nil
+            dragOrderIDs = nil
+            activeDropZoneIDs.removeAll()
             if locked {
                 pendingSheet = nil
                 switch activeSheet {
@@ -186,27 +189,32 @@ struct PopoverRootView: View {
                 }
             }
         }
+        .onChange(of: model.runtimes.map(\.id)) { _ in
+            draggingWalletID = nil
+            dragOrderIDs = nil
+            activeDropZoneIDs.removeAll()
+        }
         .onChange(of: model.runtimes.isEmpty) { isEmpty in
             if isEmpty { listContentHeight = 128 }
         }
         .onChange(of: groupByChain) { _ in
             draggingWalletID = nil
             dragOrderIDs = nil
-            activeDropZones = 0
+            activeDropZoneIDs.removeAll()
         }
         .onDisappear {
             draggingWalletID = nil
             dragOrderIDs = nil
-            activeDropZones = 0
+            activeDropZoneIDs.removeAll()
         }
         .onDrop(
             of: [UTType.text],
             delegate: WalletOutsideCancelDropDelegate(
                 draggingID: $draggingWalletID,
-                onZoneEnter: { activeDropZones += 1 },
-                onZoneExit: { handleDropZoneExit() },
+                onZoneEnter: { activeDropZoneIDs.insert("outside") },
+                onZoneExit: { handleDropZoneExit("outside") },
                 onCancel: {
-                    activeDropZones = 0
+                    activeDropZoneIDs.removeAll()
                     draggingWalletID = nil
                     dragOrderIDs = nil
                 }
@@ -570,7 +578,7 @@ struct PopoverRootView: View {
                                 .onDrag {
                                     dragOrderIDs = model.runtimes.map(\.id)
                                     draggingWalletID = rt.id
-                                    activeDropZones = 0
+                                    activeDropZoneIDs.removeAll()
                                     return NSItemProvider(object: rt.id as NSString)
                                 }
                                 .onDrop(
@@ -578,8 +586,8 @@ struct PopoverRootView: View {
                                     delegate: WalletDropDelegate(
                                         targetID: rt.id,
                                         draggingID: $draggingWalletID,
-                                        onZoneEnter: { activeDropZones += 1 },
-                                        onZoneExit: { handleDropZoneExit() },
+                                        onZoneEnter: { activeDropZoneIDs.insert("row-\(rt.id)") },
+                                        onZoneExit: { handleDropZoneExit("row-\(rt.id)") },
                                         onMovePreview: { fromID, toID in
                                             withAnimation(.easeInOut(duration: 0.16)) {
                                                 var ids = dragOrderIDs ?? model.runtimes.map(\.id)
@@ -611,8 +619,8 @@ struct PopoverRootView: View {
                     of: [UTType.text],
                     delegate: WalletContainerDropDelegate(
                         draggingID: $draggingWalletID,
-                        onZoneEnter: { activeDropZones += 1 },
-                        onZoneExit: { handleDropZoneExit() },
+                        onZoneEnter: { activeDropZoneIDs.insert("container") },
+                        onZoneExit: { handleDropZoneExit("container") },
                         onCommitOrder: { commitPendingDragOrder() }
                     )
                 )
@@ -699,13 +707,13 @@ struct PopoverRootView: View {
         )
     }
 
-    private func handleDropZoneExit() {
-        activeDropZones = max(0, activeDropZones - 1)
+    private func handleDropZoneExit(_ zoneID: String) {
+        activeDropZoneIDs.remove(zoneID)
         // Defer cancellation by one main-loop turn so synchronous exit->enter handoffs between
         // nested popover/list/row drop delegates never abort an in-progress drag, while leaving the
         // popover window completely (even directly from a row) cleanly resets preview state.
         DispatchQueue.main.async {
-            if activeDropZones == 0 && draggingWalletID != nil {
+            if activeDropZoneIDs.isEmpty && draggingWalletID != nil {
                 draggingWalletID = nil
                 dragOrderIDs = nil
             }
@@ -714,7 +722,7 @@ struct PopoverRootView: View {
 
     private func commitPendingDragOrder() {
         let pending = dragOrderIDs
-        activeDropZones = 0
+        activeDropZoneIDs.removeAll()
         draggingWalletID = nil
         dragOrderIDs = nil
         if let pending {
@@ -737,7 +745,9 @@ struct PopoverRootView: View {
                 FooterActionButton(title: "退出", systemName: "power", isSubtle: true) {
                     NSApplication.shared.terminate(nil)
                 }
-                .help("退出 CryptoSweep (⌘Q)")
+                .disabled(model.isTransferBusy || model.isVaultMutationBusy)
+                .opacity((model.isTransferBusy || model.isVaultMutationBusy) ? 0.45 : 1.0)
+                .help((model.isTransferBusy || model.isVaultMutationBusy) ? "正在执行转账或安全存储操作，请稍后再退出" : "退出 CryptoSweep (⌘Q)")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -769,7 +779,9 @@ struct PopoverRootView: View {
                 FooterActionButton(title: "退出", systemName: "power", isSubtle: true) {
                     NSApplication.shared.terminate(nil)
                 }
-                .help("退出 CryptoSweep (⌘Q)")
+                .disabled(model.isTransferBusy || model.isVaultMutationBusy)
+                .opacity((model.isTransferBusy || model.isVaultMutationBusy) ? 0.45 : 1.0)
+                .help((model.isTransferBusy || model.isVaultMutationBusy) ? "正在执行转账或安全存储操作，请稍后再退出" : "退出 CryptoSweep (⌘Q)")
             }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
@@ -867,7 +879,9 @@ private struct WalletOutsideCancelDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        draggingID != nil ? DropProposal(operation: .cancel) : nil
+        // Return `.move` (not `.cancel`) so releasing a drag over header/hero/footer reliably
+        // invokes `performDrop` -> `onCancel()` and clears preview state instead of sticking!
+        draggingID != nil ? DropProposal(operation: .move) : nil
     }
 
     func performDrop(info: DropInfo) -> Bool {
@@ -924,11 +938,17 @@ struct WalletRowView: View {
                     }
 
                     HStack(spacing: 6) {
-                        CopyAddressPill(
-                            textToCopy: rt.resolved.address,
-                            displayText: Format.shortAddress(rt.resolved.address)
-                        )
-                        .padding(.leading, -5)
+                        if !rt.resolved.address.isEmpty {
+                            CopyAddressPill(
+                                textToCopy: rt.resolved.address,
+                                displayText: Format.shortAddress(rt.resolved.address)
+                            )
+                            .padding(.leading, -5)
+                        } else {
+                            Text("地址未解析")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.red.opacity(0.8))
+                        }
 
                         if rt.config.threshold > 0 {
                             Text("阈值 \(formatThreshold(rt.config.threshold))")

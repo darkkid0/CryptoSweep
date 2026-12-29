@@ -38,18 +38,19 @@ struct LockedVaultPopoverView: View {
             }
 
             VStack(spacing: 10) {
-                SecureField("", text: $password, prompt: Text("输入主密码解锁…"))
+                let canSubmitPassword = model.lockedEnvelope != nil
+                SecureField("", text: $password, prompt: Text(canSubmitPassword ? "输入主密码解锁…" : "配置文件损坏或版本不受支持，无法解锁"))
                     .labelsHidden()
                     .textFieldStyle(.plain)
                     .focused($passwordFocused)
-                    .disabled(isUnlocking)
+                    .disabled(isUnlocking || !canSubmitPassword)
                     .onSubmit {
-                        submitPasswordUnlock()
+                        if canSubmitPassword { submitPasswordUnlock() }
                     }
                     .appInputChrome(focused: passwordFocused, height: 32)
                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .onTapGesture {
-                        if !isUnlocking { passwordFocused = true }
+                        if !isUnlocking && canSubmitPassword && !passwordFocused { passwordFocused = true }
                     }
 
                 HStack(spacing: 8) {
@@ -76,7 +77,7 @@ struct LockedVaultPopoverView: View {
                         }
                     }
                     .buttonStyle(AppButtonStyle(.primary, size: .regular, fullWidth: true))
-                    .disabled(isUnlocking || password.isEmpty)
+                    .disabled(isUnlocking || !canSubmitPassword || password.isEmpty)
                 }
             }
             .padding(14)
@@ -309,9 +310,14 @@ struct EnableEncryptionSheet: View {
         .frame(width: 500)
         .frame(minHeight: 470, maxHeight: 580)
         .interactiveDismissDisabled(isWorking)
+        .onDisappear {
+            password = ""
+            confirmPassword = ""
+        }
     }
 
     private func submit() {
+        guard !isWorking else { return }
         guard password.count >= ConfigCrypto.minimumPasswordLength else {
             errorMessage = ConfigCryptoError.weakPassword(minLength: ConfigCrypto.minimumPasswordLength).localizedDescription
             return
@@ -331,6 +337,8 @@ struct EnableEncryptionSheet: View {
             if let err {
                 errorMessage = err
             } else {
+                password = ""
+                confirmPassword = ""
                 dismiss()
             }
         }
@@ -451,9 +459,18 @@ struct ChangePasswordSheet: View {
         .frame(width: 480)
         .frame(minHeight: 370, maxHeight: 490)
         .interactiveDismissDisabled(isWorking)
+        .onDisappear {
+            currentPassword = ""
+            newPassword = ""
+            confirmPassword = ""
+        }
     }
 
     private func submit() {
+        guard !isWorking else { return }
+        guard !currentPassword.isEmpty,
+              newPassword.count >= ConfigCrypto.minimumPasswordLength,
+              newPassword == confirmPassword else { return }
         isWorking = true
         errorMessage = nil
         let cur = currentPassword
@@ -464,6 +481,9 @@ struct ChangePasswordSheet: View {
             if let err {
                 errorMessage = err
             } else {
+                currentPassword = ""
+                newPassword = ""
+                confirmPassword = ""
                 dismiss()
             }
         }
@@ -494,8 +514,12 @@ struct DisableEncryptionSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     SettingsSectionCard("验证当前主密码") {
                         VStack(alignment: .leading, spacing: 12) {
-                            AppSecureField(placeholder: "输入当前主密码", text: $currentPassword)
-                                .disabled(isWorking)
+                            AppSecureField(placeholder: "输入当前主密码", text: $currentPassword) {
+                                if !currentPassword.isEmpty && !isWorking {
+                                    submit()
+                                }
+                            }
+                            .disabled(isWorking)
 
                             if model.storageConfig.iCloudSyncEnabled {
                                 Toggle("同时删除 iCloud Drive 中的加密副本 (config.enc.json)", isOn: $deleteCloudCopy)
@@ -547,15 +571,20 @@ struct DisableEncryptionSheet: View {
                     }
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular, accent: .orange))
+                .keyboardShortcut(.defaultAction)
                 .disabled(isWorking || currentPassword.isEmpty)
             }
         }
         .frame(width: 480)
         .frame(minHeight: 330, maxHeight: 430)
         .interactiveDismissDisabled(isWorking)
+        .onDisappear {
+            currentPassword = ""
+        }
     }
 
     private func submit() {
+        guard !isWorking, !currentPassword.isEmpty else { return }
         isWorking = true
         errorMessage = nil
         let cur = currentPassword
@@ -566,6 +595,7 @@ struct DisableEncryptionSheet: View {
             if let err {
                 errorMessage = err
             } else {
+                currentPassword = ""
                 dismiss()
             }
         }
@@ -596,8 +626,17 @@ struct RestoreFromICloudSheet: View {
         return copy
     }
 
+    private var customDirectoryValidationError: String? {
+        let trimmed = draftCustomDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return CloudSyncService.validateCustomDirectoryPath(trimmed).error
+    }
+
     private var cloudPathDisplay: String {
-        CloudSyncService.syncFileURL(for: previewStorageConfig)?.path
+        if let err = customDirectoryValidationError {
+            return "所选目录无效：\(err)"
+        }
+        return CloudSyncService.syncFileURL(for: previewStorageConfig)?.path
             ?? "未检测到默认 iCloud Drive 目录，请点击「选择目录…」指定"
     }
 
@@ -616,7 +655,7 @@ struct RestoreFromICloudSheet: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(cloudPathDisplay)
                                 .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(customDirectoryValidationError != nil ? .red : .secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                             HStack(spacing: 8) {
@@ -624,7 +663,11 @@ struct RestoreFromICloudSheet: View {
                                     errorMessage = nil
                                     model.chooseDirectoryPanel { url in
                                         if let url {
-                                            draftCustomDirectoryPath = url.path
+                                            if let pathErr = CloudSyncService.validateCustomDirectoryPath(url.path).error {
+                                                errorMessage = pathErr
+                                            } else {
+                                                draftCustomDirectoryPath = url.path
+                                            }
                                         }
                                     }
                                 }
@@ -698,9 +741,13 @@ struct RestoreFromICloudSheet: View {
         .frame(width: 500)
         .frame(minHeight: 410, maxHeight: 510)
         .interactiveDismissDisabled(isWorking)
+        .onDisappear {
+            password = ""
+        }
     }
 
     private func submit() {
+        guard !isWorking, !password.isEmpty else { return }
         isWorking = true
         errorMessage = nil
         let pwd = password
@@ -711,6 +758,7 @@ struct RestoreFromICloudSheet: View {
             if let err {
                 errorMessage = err
             } else {
+                password = ""
                 onRestored?()
                 dismiss()
             }
@@ -723,15 +771,20 @@ struct RestoreFromICloudSheet: View {
 struct CloudConflictSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var remotePassword = ""
+    @State private var isWorking = false
     @State private var errorMessage: String?
 
     var body: some View {
+        let needsRemotePassword = model.conflictRequiresRemotePassword
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "exclamationmark.icloud",
                 tint: .orange,
                 title: "处理 iCloud 配置同步冲突",
-                subtitle: "检测到本机与另一台设备同时修改了加密配置，请选择要保留的版本"
+                subtitle: needsRemotePassword
+                    ? "云端配置使用了不同的主密码或盐值；验证云端主密码后才可采用云端版本"
+                    : "检测到本机与另一台设备同时修改了加密配置，请选择要保留的版本"
             )
 
             ScrollView {
@@ -752,6 +805,24 @@ struct CloudConflictSheet: View {
                                 deviceID: conflict.remoteDeviceID,
                                 accent: .blue
                             )
+                        }
+
+                        if needsRemotePassword {
+                            SettingsSectionCard("验证云端版本主密码") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("另一台设备可能修改了主密码，或同步目录中存在另一份加密配置。为防止未鉴权文件覆盖本机，请输入云端配置的主密码进行解密验证：")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    AppSecureField(placeholder: "输入 iCloud 云端版本主密码", text: $remotePassword) {
+                                        if !remotePassword.isEmpty && !isWorking && !model.isTransferBusy {
+                                            applyRemoteWithPassword()
+                                        }
+                                    }
+                                    .disabled(isWorking)
+                                }
+                                .padding(12)
+                            }
                         }
 
                         if model.isTransferBusy {
@@ -786,6 +857,7 @@ struct CloudConflictSheet: View {
                 Button("稍后决定") { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isWorking)
                 Spacer(minLength: 8)
                 if model.pendingCloudConflict != nil {
                     Button("用本机覆盖 iCloud") {
@@ -796,22 +868,60 @@ struct CloudConflictSheet: View {
                         }
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
-                    .disabled(model.isTransferBusy)
+                    .disabled(model.isTransferBusy || isWorking)
 
-                    Button("采用 iCloud 版本") {
-                        if let err = model.resolveCloudConflict(useRemote: true) {
-                            errorMessage = err
-                        } else {
-                            dismiss()
+                    if needsRemotePassword {
+                        Button {
+                            applyRemoteWithPassword()
+                        } label: {
+                            if isWorking {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("验证解密中…")
+                                }
+                            } else {
+                                Text("验证密码并采用 iCloud")
+                            }
                         }
+                        .buttonStyle(AppButtonStyle(.primary, size: .regular))
+                        .disabled(model.isTransferBusy || isWorking || remotePassword.isEmpty)
+                    } else {
+                        Button("采用 iCloud 版本") {
+                            if let err = model.resolveCloudConflict(useRemote: true) {
+                                errorMessage = err
+                            } else {
+                                dismiss()
+                            }
+                        }
+                        .buttonStyle(AppButtonStyle(.primary, size: .regular))
+                        .disabled(model.isTransferBusy || isWorking)
                     }
-                    .buttonStyle(AppButtonStyle(.primary, size: .regular))
-                    .disabled(model.isTransferBusy)
                 }
             }
         }
         .frame(width: 520)
-        .frame(minHeight: 320, maxHeight: 450)
+        .frame(minHeight: needsRemotePassword ? 400 : 320, maxHeight: 520)
+        .interactiveDismissDisabled(isWorking)
+        .onDisappear {
+            remotePassword = ""
+        }
+    }
+
+    private func applyRemoteWithPassword() {
+        guard !isWorking, !remotePassword.isEmpty else { return }
+        isWorking = true
+        errorMessage = nil
+        let pwd = remotePassword
+        Task {
+            let err = await model.resolveCloudConflictWithRemotePassword(password: pwd)
+            isWorking = false
+            if let err {
+                errorMessage = err
+            } else {
+                remotePassword = ""
+                dismiss()
+            }
+        }
     }
 
     private func versionCard(title: String, revision: Int, updatedAt: String, deviceID: String, accent: Color) -> some View {

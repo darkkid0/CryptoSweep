@@ -189,7 +189,13 @@ enum HTTP {
                 (data, response) = try await session.data(for: request)
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let urlErr as URLError where urlErr.code == .cancelled {
+                throw CancellationError()
             } catch {
+                let ns = error as NSError
+                if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                    throw CancellationError()
+                }
                 if attempt < maxRetries, isRetryableURLError(error) {
                     let wait = min(1.2 * pow(2.0, Double(attempt)), 5.0)
                     await HostRateLimiter.shared.backoff(url: url, wait: wait)

@@ -463,6 +463,7 @@ struct CopyAddressPill: View {
 
     var body: some View {
         Button {
+            guard !textToCopy.isEmpty else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(textToCopy, forType: .string)
             resetTask?.cancel()
@@ -520,6 +521,7 @@ struct CopyIconButton: View {
 
     var body: some View {
         Button {
+            guard !textToCopy.isEmpty else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(textToCopy, forType: .string)
             resetTask?.cancel()
@@ -960,55 +962,72 @@ struct AppSwitchStyle: ToggleStyle {
     var compact: Bool = false
     var expand: Bool = true
 
-    @Environment(\.isEnabled) private var isEnabled
-
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: compact ? 6 : 10) {
-            configuration.label
-                .font(.system(size: compact ? 11 : 12.5))
-                .foregroundColor(isEnabled ? .primary : .secondary)
-            if expand {
-                Spacer(minLength: 8)
+        AppSwitchBody(configuration: configuration, compact: compact, expand: expand)
+    }
+
+    private struct AppSwitchBody: View {
+        let configuration: Configuration
+        let compact: Bool
+        let expand: Bool
+
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            HStack(spacing: compact ? 6 : 10) {
+                configuration.label
+                    .font(.system(size: compact ? 11 : 12.5))
+                    .foregroundColor(isEnabled ? .primary : .secondary)
+                if expand {
+                    Spacer(minLength: 8)
+                }
+                Button {
+                    guard isEnabled else { return }
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                        configuration.isOn.toggle()
+                    }
+                } label: {
+                    switchTrack(isOn: configuration.isOn)
+                }
+                .buttonStyle(.plain)
+                .disabled(!isEnabled)
             }
-            Button {
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(configuration.isOn ? "开" : "关")
+            .accessibilityAction {
                 guard isEnabled else { return }
                 withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
                     configuration.isOn.toggle()
                 }
-            } label: {
-                switchTrack(isOn: configuration.isOn)
             }
-            .buttonStyle(.plain)
-            .disabled(!isEnabled)
         }
-        .contentShape(Rectangle())
-    }
 
-    private func switchTrack(isOn: Bool) -> some View {
-        let trackW: CGFloat = compact ? 30 : 34
-        let trackH: CGFloat = compact ? 17 : 19
-        let thumbD: CGFloat = compact ? 13 : 15
-        return ZStack(alignment: isOn ? .trailing : .leading) {
-            Capsule(style: .continuous)
-                .fill(isOn ? Color.accentColor : Color.primary.opacity(0.15))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isOn ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.14),
-                            lineWidth: 0.75
-                        )
-                )
-                .frame(width: trackW, height: trackH)
+        private func switchTrack(isOn: Bool) -> some View {
+            let trackW: CGFloat = compact ? 30 : 34
+            let trackH: CGFloat = compact ? 17 : 19
+            let thumbD: CGFloat = compact ? 13 : 15
+            return ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(isOn ? Color.accentColor : Color.primary.opacity(0.15))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                isOn ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.14),
+                                lineWidth: 0.75
+                            )
+                    )
+                    .frame(width: trackW, height: trackH)
 
-            Circle()
-                .fill(Color.white)
-                .shadow(color: Color.black.opacity(0.18), radius: 1.5, x: 0, y: 0.75)
-                .frame(width: thumbD, height: thumbD)
-                .padding(2)
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: Color.black.opacity(0.18), radius: 1.5, x: 0, y: 0.75)
+                    .frame(width: thumbD, height: thumbD)
+                    .padding(2)
+            }
+            .opacity(isEnabled ? 1.0 : 0.45)
         }
-        .opacity(isEnabled ? 1.0 : 0.45)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityValue(isOn ? "开" : "关")
     }
 }
 
@@ -1090,7 +1109,7 @@ struct AppTextField: View {
         .appInputChrome(focused: isFocused, height: height)
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onTapGesture {
-            if isEnabled { isFocused = true }
+            if isEnabled && !isFocused { isFocused = true }
         }
     }
 }
@@ -1115,7 +1134,7 @@ struct AppSecureField: View {
             .appInputChrome(focused: isFocused, height: height)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .onTapGesture {
-                if isEnabled { isFocused = true }
+                if isEnabled && !isFocused { isFocused = true }
             }
     }
 }
@@ -1163,7 +1182,7 @@ struct AppMultilineTextField: View {
         .opacity(isEnabled ? 1.0 : 0.55)
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
-            if isEnabled { isFocused = true }
+            if isEnabled && !isFocused { isFocused = true }
         }
     }
 }
@@ -1308,7 +1327,7 @@ struct AppMenuPicker<T: Hashable>: View {
     @State private var isHovered = false
 
     private var selectedLabel: String {
-        options.first(where: { $0.value == selection })?.label ?? ""
+        options.first(where: { $0.value == selection })?.label ?? String(describing: selection)
     }
 
     var body: some View {
@@ -1359,11 +1378,10 @@ struct AppMenuPicker<T: Hashable>: View {
     }
 
     private func presentMenu() {
-        guard isEnabled, let anchorView = anchorBox.view else { return }
+        guard isEnabled, !options.isEmpty, let anchorView = anchorBox.view, anchorView.window != nil else { return }
         let menu = NSMenu()
         menu.minimumWidth = max(anchorView.bounds.width, 120)
         var targets: [ClosureMenuTarget] = []
-        var selectedItem: NSMenuItem?
 
         for opt in options {
             let target = ClosureMenuTarget {
@@ -1374,15 +1392,15 @@ struct AppMenuPicker<T: Hashable>: View {
             item.target = target
             if opt.value == selection {
                 item.state = .on
-                selectedItem = item
             }
             menu.addItem(item)
         }
 
         let origin = NSPoint(x: 0, y: anchorView.isFlipped ? anchorView.bounds.height + 4 : -4)
         withExtendedLifetime(targets) {
-            _ = menu.popUp(positioning: selectedItem, at: origin, in: anchorView)
+            _ = menu.popUp(positioning: nil, at: origin, in: anchorView)
         }
+        isHovered = false
     }
 }
 
@@ -1450,7 +1468,7 @@ struct AppActionMenuButton: View {
     }
 
     private func presentMenu() {
-        guard isEnabled, !items.isEmpty, let anchorView = anchorBox.view else { return }
+        guard isEnabled, !items.isEmpty, let anchorView = anchorBox.view, anchorView.window != nil else { return }
         let menu = NSMenu()
         menu.minimumWidth = max(anchorView.bounds.width, 180)
         var targets: [ClosureMenuTarget] = []
@@ -1465,6 +1483,7 @@ struct AppActionMenuButton: View {
         withExtendedLifetime(targets) {
             _ = menu.popUp(positioning: nil, at: origin, in: anchorView)
         }
+        isHovered = false
     }
 }
 
@@ -1480,8 +1499,8 @@ struct AppStepperField: View {
     @State private var hoverMinus = false
     @State private var hoverPlus = false
 
-    private var canDecrement: Bool { value - step >= range.lowerBound }
-    private var canIncrement: Bool { value + step <= range.upperBound }
+    private var canDecrement: Bool { value > range.lowerBound }
+    private var canIncrement: Bool { value < range.upperBound }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1497,6 +1516,7 @@ struct AppStepperField: View {
             }
             .buttonStyle(.plain)
             .disabled(!canDecrement)
+            .accessibilityLabel("减少")
             .onHover { hoverMinus = $0 }
 
             Divider()
@@ -1524,6 +1544,7 @@ struct AppStepperField: View {
             }
             .buttonStyle(.plain)
             .disabled(!canIncrement)
+            .accessibilityLabel("增加")
             .onHover { hoverPlus = $0 }
         }
         .frame(height: height)

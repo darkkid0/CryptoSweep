@@ -13,6 +13,7 @@ final class EventLog {
     private var ring: [Event] = []
     private let url: URL
     private let persistToFile: Bool
+    var isPersistent: Bool { persistToFile }
     private let maxMemory = 200
     private let maxFileBytes = 512 * 1024
     private let queue = DispatchQueue(label: "cryptosweep.eventlog")
@@ -72,13 +73,48 @@ final class EventLog {
         url.appendingPathExtension("lock")
     }
 
+    private static func ensureSecureDirectory(_ dir: URL) -> Bool {
+        var st = stat()
+        if lstat(dir.path, &st) == 0 {
+            // Never follow or write through a symlink directory.
+            guard (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+            _ = chmod(dir.path, 0o700)
+            return true
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            if lstat(dir.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR {
+                _ = chmod(dir.path, 0o700)
+                return true
+            }
+            return false
+        } catch {
+            return false
+        }
+    }
+
+    private static func openRegularNoFollow(_ path: String, flags: Int32, mode: mode_t = 0o600) -> Int32 {
+        let fd = open(path, flags | O_NOFOLLOW, mode)
+        guard fd >= 0 else { return -1 }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
     /// Serializes cross-process log appends, rotations, and clears using a dedicated sibling lockfile
     /// so inode replacement during rotation or clear can never split locks across processes.
     @discardableResult
     private func withFileLock<T>(_ body: () -> T) -> T? {
         let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let lockFD = open(lockURL.path, O_RDWR | O_CREAT, 0o600)
+        guard Self.ensureSecureDirectory(dir) else { return nil }
+        let lockFD = Self.openRegularNoFollow(lockURL.path, flags: O_RDWR | O_CREAT, mode: 0o600)
         guard lockFD >= 0 else { return nil }
         fchmod(lockFD, 0o600)
         while flock(lockFD, LOCK_EX) != 0 {
@@ -98,7 +134,10 @@ final class EventLog {
             ring.removeAll()
             if persistToFile {
                 withFileLock {
-                    try? FileManager.default.removeItem(at: rotatedURL)
+                    var rotStat = stat()
+                    if lstat(rotatedURL.path, &rotStat) == 0 && (rotStat.st_mode & S_IFMT) == S_IFREG {
+                        try? FileManager.default.removeItem(at: rotatedURL)
+                    }
                     try? SecureFile.writeAtomic(Data(), to: url)
                 }
             }
@@ -114,15 +153,56 @@ final class EventLog {
         }
     }
 
+    private func readBoundedLogData() -> Data? {
+        let fd = Self.openRegularNoFollow(url.path, flags: O_RDONLY, mode: 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return nil }
+        let maxRead = maxFileBytes * 2
+        let fileSize = Int(max(0, st.st_size))
+        if fileSize == 0 { return Data() }
+        if fileSize > maxRead {
+            _ = lseek(fd, off_t(fileSize - maxRead), SEEK_SET)
+        }
+        let targetLen = min(fileSize, maxRead)
+        var out = Data()
+        out.reserveCapacity(targetLen)
+        var buf = [UInt8](repeating: 0, count: 16_384)
+        while out.count < targetLen {
+            let want = min(buf.count, targetLen - out.count)
+            let n = buf.withUnsafeMutableBytes { ptr in
+                Darwin.read(fd, ptr.baseAddress, want)
+            }
+            if n < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if n == 0 { break }
+            out.append(contentsOf: buf[0..<n])
+        }
+        // When seeking mid-file, discard the leading partial line (which may also start mid-UTF-8
+        // multibyte Chinese sequence) so decoding always starts cleanly on a newline boundary.
+        if fileSize > maxRead {
+            if let nl = out.firstIndex(of: 0x0A) {
+                out = out.subdata(in: (nl + 1)..<out.endIndex)
+            } else {
+                out.removeAll()
+            }
+        }
+        return out
+    }
+
     private func loadInitialTail() {
         queue.sync {
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            var st = stat()
+            guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return }
             let data: Data? = withFileLock {
-                try? Data(contentsOf: url)
-            } ?? (try? Data(contentsOf: url))
-            guard let data,
-                  let content = String(data: data, encoding: .utf8),
-                  !content.isEmpty else { return }
+                readBoundedLogData()
+            } ?? readBoundedLogData()
+            guard let data, !data.isEmpty else { return }
+            let content = String(decoding: data, as: UTF8.self)
+            guard !content.isEmpty else { return }
             let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
             let tail = lines.suffix(maxMemory)
             var loaded: [Event] = []
@@ -154,7 +234,7 @@ final class EventLog {
         guard let lineData = line.data(using: .utf8) else { return }
 
         withFileLock {
-            var activeFD = open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+            var activeFD = Self.openRegularNoFollow(url.path, flags: O_WRONLY | O_CREAT | O_APPEND, mode: 0o600)
             guard activeFD >= 0 else { return }
             fchmod(activeFD, 0o600)
             defer { close(activeFD) }
@@ -163,13 +243,16 @@ final class EventLog {
             var st = stat()
             if fstat(activeFD, &st) == 0 && Int(st.st_size) > maxFileBytes {
                 let oldURL = rotatedURL
-                try? FileManager.default.removeItem(at: oldURL)
-                if rename(url.path, oldURL.path) == 0 {
-                    let newFD = open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
-                    if newFD >= 0 {
-                        fchmod(newFD, 0o600)
-                        close(activeFD)
-                        activeFD = newFD
+                var oldSt = stat()
+                if lstat(oldURL.path, &oldSt) != 0 || (oldSt.st_mode & S_IFMT) == S_IFREG {
+                    try? FileManager.default.removeItem(at: oldURL)
+                    if rename(url.path, oldURL.path) == 0 {
+                        let newFD = Self.openRegularNoFollow(url.path, flags: O_WRONLY | O_CREAT | O_APPEND, mode: 0o600)
+                        if newFD >= 0 {
+                            fchmod(newFD, 0o600)
+                            close(activeFD)
+                            activeFD = newFD
+                        }
                     }
                 }
             }
@@ -179,8 +262,8 @@ final class EventLog {
                 var written = 0
                 while written < rawBuf.count {
                     let n = Darwin.write(activeFD, base.advanced(by: written), rawBuf.count - written)
-                    if n < 0 {
-                        if errno == EINTR { continue }
+                    if n <= 0 {
+                        if n < 0 && errno == EINTR { continue }
                         break
                     }
                     written += n

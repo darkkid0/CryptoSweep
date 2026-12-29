@@ -49,6 +49,7 @@ struct TransferWizardView: View {
     @State private var showCreateVaultPanel = false
     @State private var newVaultNameInput = ""
     @State private var isCreatingVault = false
+    @State private var createVaultTask: Task<Void, Never>?
     @State private var vaultReport: WalletGenerator.VerificationReport?
 
     // Step 3: live fee estimates
@@ -58,12 +59,16 @@ struct TransferWizardView: View {
     @State private var estimateToken = 0
     @State private var tronResource: TronApi.AccountResource?
 
-    // Step 4: batch execution state (frozen at startExecution so mid-flight edits cannot mutate display)
+    // Step 4: batch execution state (frozen at startExecution so mid-flight edits or wallet deletion cannot wipe txids)
     @State private var executionStarted = false
     @State private var executionPlan: [BatchTransferPlanItem] = []
     @State private var executionResults: [String: BatchTransferOutcomeItem] = [:]
     @State private var executedTargetAddress: String = ""
     @State private var executedDryRun: Bool = false
+    @State private var executedBaseChain: Chain = .btc
+    @State private var executedDisplayName: String = ""
+    @State private var executedTestnet: Bool = false
+    @State private var executedEvmChainId: Int? = nil
     @State private var executionFinished = false
 
     init(
@@ -89,7 +94,28 @@ struct TransferWizardView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let rt = runtime {
+            if step == .execute && executionStarted {
+                SheetHeader(
+                    icon: "paperplane.fill",
+                    tint: ChainStyle.forChain(executedBaseChain).color,
+                    title: "转出资产 · \(executedDisplayName)",
+                    subtitle: "正在执行 / 展示本次转出结果"
+                )
+                stepIndicatorBar
+                Divider()
+                step4ExecuteFrozen()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                SheetFooter {
+                    Spacer()
+                    Button(executionFinished ? "完成" : "发送中…") {
+                        dismiss()
+                    }
+                    .buttonStyle(AppButtonStyle(.primary, size: .regular))
+                    .disabled(!executionFinished)
+                    .keyboardShortcut(.defaultAction)
+                }
+            } else if let rt = runtime {
                 let entries = MonitorEngine.buildWalletTransferAssets(
                     rt: rt,
                     snapshot: liveSnapshot,
@@ -110,7 +136,7 @@ struct TransferWizardView: View {
                     case .confirm:
                         step3Confirm(rt: rt, entries: entries, destinations: destinations)
                     case .execute:
-                        step4Execute(rt: rt, destinations: destinations)
+                        step4ExecuteFrozen()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,9 +164,24 @@ struct TransferWizardView: View {
         .onAppear {
             initializeIfNeeded()
         }
+        .onChange(of: model.fiatCurrency) { newFiat in
+            if let snap = liveSnapshot, snap.fiat != newFiat {
+                liveSnapshot = nil
+            }
+        }
+        .onChange(of: runtime?.balanceRaw) { _ in
+            if step == .confirm, liveSnapshot == nil, !executionStarted, let rt = runtime {
+                let entries = MonitorEngine.buildWalletTransferAssets(
+                    rt: rt, snapshot: nil, tronFeeLimitSun: model.config.settings.tronFeeLimitSun
+                )
+                let dests = model.savedDestinations(for: rt.baseChain, excludingSource: rt.resolved.address)
+                refreshAllFeeEstimates(rt: rt, entries: entries, destinations: dests)
+            }
+        }
         .onDisappear {
             queryTask?.cancel()
             estimateTask?.cancel()
+            createVaultTask?.cancel()
         }
     }
 
@@ -1310,7 +1351,7 @@ struct TransferWizardView: View {
                                         .foregroundColor(.secondary)
                                     Spacer()
                                     if let ff = est.feeFiat {
-                                        Text("≈ " + Format.fiat(ff, currency: displayFiat))
+                                        Text("≈ " + Format.fiat(ff, currency: est.fiatCurrency))
                                             .font(.system(size: 10.5, design: .rounded))
                                             .monospacedDigit()
                                             .foregroundColor(.secondary)
@@ -1379,13 +1420,13 @@ struct TransferWizardView: View {
         }
     }
 
-    // MARK: - Step 4: Execution Progress & Outcome
+    // MARK: - Step 4: Execution Progress & Outcome (Frozen Metadata)
 
-    private func step4Execute(rt: WalletRuntime, destinations: [SavedDestination]) -> some View {
-        let baseChain = rt.baseChain
+    private func step4ExecuteFrozen() -> some View {
+        let baseChain = executedBaseChain
         let successCount = executionPlan.filter { executionResults[$0.id]?.succeeded == true }.count
         let failCount = executionPlan.filter { executionResults[$0.id]?.error != nil }.count
-        let targetAddr = executedTargetAddress.isEmpty ? currentTargetAddress(rt: rt, destinations: destinations) : executedTargetAddress
+        let targetAddr = executedTargetAddress
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -1463,8 +1504,8 @@ struct TransferWizardView: View {
                                         url: ExplorerURL.transaction(
                                             outcome.txid,
                                             baseChain: baseChain,
-                                            testnet: (liveSnapshot?.isTestnet ?? false) || model.config.settings.testnet,
-                                            evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId,
+                                            testnet: executedTestnet,
+                                            evmChainId: executedEvmChainId,
                                             isDryRun: outcome.dryRun
                                         ),
                                         help: "在区块浏览器中查看该交易"
@@ -1594,6 +1635,11 @@ struct TransferWizardView: View {
                 .disabled(executionStarted)
                 if !planComplete {
                     Text(step1Check.error ?? "所选币种余额已变化或不可转，请返回第 1 步重新选择")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                } else if !targetCheck.isValid || targetCheck.isSelfTransfer {
+                    Text(targetCheck.isSelfTransfer ? "收款地址不能为当前源钱包，请返回第 2 步重选" : "收款目标已失效或被删除，请返回第 2 步重新选择")
                         .font(.system(size: 10.5))
                         .foregroundColor(.orange)
                         .lineLimit(1)
@@ -1813,17 +1859,20 @@ struct TransferWizardView: View {
     }
 
     private func runCreateAndVerifyVault(rt: WalletRuntime) {
+        guard !isCreatingVault else { return }
         isCreatingVault = true
         vaultReport = nil
         let chain = rt.baseChain
         let name = newVaultNameInput
         let srcID = rt.id
-        Task {
+        createVaultTask?.cancel()
+        createVaultTask = Task {
             let report = await model.createAndVerifyVaultWallet(
                 baseChain: chain,
                 name: name.isEmpty ? nil : name,
                 forSourceWalletID: srcID
             )
+            guard !Task.isCancelled else { return }
             isCreatingVault = false
             vaultReport = report
         }
@@ -1939,6 +1988,10 @@ struct TransferWizardView: View {
         let confirmedTestnet = model.config.settings.testnet
         executedTargetAddress = target
         executedDryRun = dryRun
+        executedBaseChain = rt.baseChain
+        executedDisplayName = rt.displayName
+        executedTestnet = (liveSnapshot?.isTestnet ?? false) || confirmedTestnet
+        executedEvmChainId = liveSnapshot?.chainId ?? model.effectiveEvmChainId
         executionPlan = plan
         executionResults = [:]
         executionFinished = false
@@ -1983,10 +2036,7 @@ struct TransferWizardView: View {
                         model.setWalletTarget(walletID: liveRT.id, targetAddress: target)
                     }
                 }
-                Task {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    await model.engine.refreshNow()
-                }
+                model.engine.scheduleDelayedRefresh(seconds: 2)
             }
         }
     }

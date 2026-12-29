@@ -65,7 +65,7 @@ struct AddressLookupView: View {
                     .appInputChrome(focused: searchFocused, height: 30)
                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .onTapGesture {
-                        searchFocused = true
+                        if !searchFocused { searchFocused = true }
                     }
 
                     Button {

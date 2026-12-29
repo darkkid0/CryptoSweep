@@ -14,7 +14,7 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/screenshots/popover.jpg" alt="CryptoSweep 菜单栏主面板" width="420">
+  <img src="./docs/screenshots/popover.jpg" alt="CryptoSweep 菜单栏主面板" width="420" />
 </p>
 
 > 主面板采用原生 macOS 13+ 毛玻璃与卡片视觉规范（含自定义应用图标 `AppIcon.icns`）：顶部展示总资产估值（CNY / USD）、多币种持仓占比条与自动转账总开关，卡片式钱包列表支持自适应高度、拖拽排序 / 按链分组、副持仓汇总、一键复制短地址与「转出」向导入口。
@@ -94,7 +94,7 @@ open CryptoSweep.app
 | 命令 | 说明 |
 | --- | --- |
 | `cryptosweep` | 启动菜单栏 GUI 应用 |
-| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**748 项**） |
+| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**807 项**） |
 | `cryptosweep lookup <地址>` | 直接查询任意 BTC / ETH / TRON 公开地址持仓与当前法币估值（含 Multicall3） |
 | `cryptosweep check` | 只读复用监测引擎查询所有钱包多币种余额与去重总估值 |
 | `cryptosweep derive` | 校验配置并打印各钱包推导地址 |
@@ -198,6 +198,6 @@ git push origin v1.2.0
     │   ├── AppMain.swift           # 菜单栏状态反馈、休眠唤醒刷新与失焦自动收起
     │   └── AppModel.swift          # 视图模型、配置监听与安全删库联动
     ├── CLI.swift                   # CLI 子命令实现
-    ├── SelfTest.swift              # 748 项离线自检
+    ├── SelfTest.swift              # 807 项离线自检
     └── main.swift                  # 应用入口
 ```

@@ -226,19 +226,21 @@ enum ConfigCryptoError: LocalizedError, Equatable {
 enum ConfigCrypto {
     static let minimumPasswordLength = 8
 
-    private static let envelopeEncoder: JSONEncoder = {
+    private static func makeEnvelopeEncoder() -> JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         return e
-    }()
+    }
 
-    private static let envelopeDecoder = JSONDecoder()
+    private static func makeEnvelopeDecoder() -> JSONDecoder {
+        JSONDecoder()
+    }
 
-    private static let isoFormatter: ISO8601DateFormatter = {
+    private static func makeISOFormatter() -> ISO8601DateFormatter {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
-    }()
+    }
 
     /// Validates that an AAD-bound header string contains no `"|"` delimiter or ASCII control characters.
     static func isValidHeaderField(_ value: String) -> Bool {
@@ -278,7 +280,7 @@ enum ConfigCrypto {
     static func inspectEnvelope(_ data: Data) throws -> EncryptedConfigEnvelope {
         let env: EncryptedConfigEnvelope
         do {
-            env = try envelopeDecoder.decode(EncryptedConfigEnvelope.self, from: data)
+            env = try makeEnvelopeDecoder().decode(EncryptedConfigEnvelope.self, from: data)
         } catch {
             throw ConfigCryptoError.invalidEnvelopeEncoding
         }
@@ -386,7 +388,7 @@ enum ConfigCrypto {
 
         let safeRevision = min(max(1, revision), EncryptedConfigEnvelope.maxRevision)
         let safeDeviceID = sanitizeDeviceID(deviceID)
-        let stamp = isoFormatter.string(from: updatedAt)
+        let stamp = makeISOFormatter().string(from: updatedAt)
         let saltB64 = salt.base64EncodedString()
         let nonceB64 = nonceData.base64EncodedString()
         let placeholder = EncryptedConfigEnvelope(
@@ -422,7 +424,7 @@ enum ConfigCrypto {
             updatedAt: stamp
         )
         try validateHeader(envelope)
-        let encoded = try envelopeEncoder.encode(envelope)
+        let encoded = try makeEnvelopeEncoder().encode(envelope)
         return (envelope, encoded)
     }
 
@@ -887,30 +889,57 @@ struct StorageConfig: Codable, Equatable {
     /// orphaned legacy `storage.json` can never lock out a fresh CLI/GUI config).
     static func effectiveReadURL(for configURL: URL = AppConfig.configURL) -> URL {
         let primary = fileURL(for: configURL)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: primary.path) { return primary }
-        if !fm.fileExists(atPath: configURL.path), AppConfig.allowsLegacyFallback(for: configURL) {
+        if AppConfig.pathExistsOrInaccessible(primary.path) { return primary }
+        if !AppConfig.pathExistsOrInaccessible(configURL.path), AppConfig.allowsLegacyFallback(for: configURL) {
             let legacyConfig = AppConfig.legacyAppSupportDirectory.appendingPathComponent("config.json")
             let legacyStorage = AppConfig.legacyAppSupportDirectory.appendingPathComponent("storage.json")
-            if fm.fileExists(atPath: legacyConfig.path) && fm.fileExists(atPath: legacyStorage.path) {
+            if AppConfig.pathExistsOrInaccessible(legacyConfig.path)
+                && AppConfig.pathExistsOrInaccessible(legacyStorage.path) {
                 return legacyStorage
             }
         }
         return primary
     }
 
+    enum LoadOutcome {
+        case loaded(StorageConfig)
+        case notFound
+        case failed(Error)
+    }
+
+    /// Strict read-only load distinguishing absent `storage.json` from corrupt/unreadable metadata.
+    static func loadStrict(for configURL: URL = AppConfig.configURL, allowLegacyFallback: Bool = true) -> LoadOutcome {
+        let url = allowLegacyFallback ? effectiveReadURL(for: configURL) : fileURL(for: configURL)
+        do {
+            let data = try Data(contentsOf: url)
+            let decoded = try JSONDecoder().decode(StorageConfig.self, from: data)
+            return .loaded(decoded)
+        } catch {
+            if AppConfig.isFileNotFoundError(error) {
+                var st = stat()
+                if lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
+                    return .failed(NSError(
+                        domain: NSPOSIXErrorDomain,
+                        code: Int(ELOOP),
+                        userInfo: [NSLocalizedDescriptionKey: "storage.json 是无效或未挂载的符号链接: \(url.path)"]
+                    ))
+                }
+                return .notFound
+            }
+            return .failed(error)
+        }
+    }
+
     /// Strictly read-only load: returns default metadata without creating `storage.json` when absent.
     static func load(for configURL: URL = AppConfig.configURL) -> StorageConfig {
-        let url = effectiveReadURL(for: configURL)
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(StorageConfig.self, from: data) else {
-            return StorageConfig()
+        switch loadStrict(for: configURL) {
+        case .loaded(let decoded): return decoded
+        case .notFound, .failed: return StorageConfig()
         }
-        return decoded
     }
 
     static func existsOnDisk(for configURL: URL = AppConfig.configURL) -> Bool {
-        FileManager.default.fileExists(atPath: effectiveReadURL(for: configURL).path)
+        AppConfig.pathExistsOrInaccessible(effectiveReadURL(for: configURL).path)
     }
 
     func save(for configURL: URL = AppConfig.configURL) throws {

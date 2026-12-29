@@ -25,9 +25,9 @@ if [ -f "Resources/AppIcon.icns" ]; then
 fi
 
 # SPM generates a resource bundle (BIP39 wordlist) next to the binary — fail loudly if missing.
-RES="$(ls -d "${BIN_DIR}"/*.bundle 2>/dev/null | head -1 || true)"
-if [ -z "$RES" ] || [ ! -d "$RES" ]; then
-    echo "error: SPM resource bundle (*.bundle) not found in ${BIN_DIR}" >&2
+RES="${BIN_DIR}/CryptoSweep_cryptosweep.bundle"
+if [ ! -d "$RES" ] || { [ ! -f "$RES/Contents/Resources/bip39-english.txt" ] && [ ! -f "$RES/bip39-english.txt" ]; }; then
+    echo "error: expected SPM resource bundle with bip39-english.txt not found at ${RES}" >&2
     exit 1
 fi
 cp -R "$RES" "$APP/Contents/Resources/"
@@ -37,8 +37,8 @@ echo "==> verifying Info.plist & architecture"
 plutil -lint "$APP/Contents/Info.plist"
 lipo -info "$APP/Contents/MacOS/cryptosweep" | grep -q "arm64"
 
-echo "==> ad-hoc codesign"
-codesign --force --sign - "$APP"
+echo "==> ad-hoc codesign (with Hardened Runtime)"
+codesign --force --options runtime --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "==> done: $(pwd)/$APP"

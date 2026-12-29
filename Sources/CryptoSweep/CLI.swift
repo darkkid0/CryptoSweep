@@ -4,8 +4,78 @@ import Darwin
 /// Headless CLI subcommands: `derive` (address resolution), `check` (one-shot read-only
 /// balance + fiat query), `lookup`, and `generate`. Useful for scripting and smoke tests.
 enum CLI {
+    private static func printError(_ message: String) {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
+
+    /// Securely reads a password file using `O_NOFOLLOW`, verifying regular file, `0600` max mode
+    /// (`(st_mode & 0o077) == 0`), and `<= 4096` bytes, then zeroes the read buffer and strips at
+    /// most one trailing `\r\n` or `\n`.
+    private static func readSecurePasswordFile(at path: String) -> Result<String, NSError> {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else {
+            let err = errno
+            let msg = (err == ELOOP)
+                ? "拒绝读取符号链接密码文件: \(path)"
+                : "无法读取密码文件 \(path): \(String(cString: strerror(err)))"
+            return .failure(NSError(domain: NSPOSIXErrorDomain, code: Int(err), userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else {
+            let err = errno
+            return .failure(NSError(domain: NSPOSIXErrorDomain, code: Int(err), userInfo: [NSLocalizedDescriptionKey: "无法检查密码文件属性: \(path)"]))
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            return .failure(NSError(domain: "CLI", code: -1, userInfo: [NSLocalizedDescriptionKey: "密码文件必须是普通文件: \(path)"]))
+        }
+        guard (st.st_mode & 0o077) == 0 else {
+            return .failure(NSError(domain: "CLI", code: -2, userInfo: [NSLocalizedDescriptionKey: "密码文件权限过于宽松（须为 0600 或 0400，请先执行 chmod 600 \(path)）"]))
+        }
+        let maxBytes = 4096
+        guard st.st_size >= 0 && Int(st.st_size) <= maxBytes else {
+            return .failure(NSError(domain: "CLI", code: -3, userInfo: [NSLocalizedDescriptionKey: "密码文件体积超出安全上限（最大 4096 字节）: \(path)"]))
+        }
+        var buf = [UInt8](repeating: 0, count: maxBytes + 1)
+        defer {
+            buf.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress {
+                    _ = memset_s(base, ptr.count, 0, ptr.count)
+                }
+            }
+        }
+        var total = 0
+        while total < maxBytes + 1 {
+            let n = buf.withUnsafeMutableBytes { ptr in
+                Darwin.read(fd, ptr.baseAddress?.advanced(by: total), (maxBytes + 1) - total)
+            }
+            if n < 0 {
+                if errno == EINTR { continue }
+                let err = errno
+                return .failure(NSError(domain: NSPOSIXErrorDomain, code: Int(err), userInfo: [NSLocalizedDescriptionKey: "读取密码文件失败: \(String(cString: strerror(err)))"]))
+            }
+            if n == 0 { break }
+            total += n
+        }
+        guard total <= maxBytes else {
+            return .failure(NSError(domain: "CLI", code: -3, userInfo: [NSLocalizedDescriptionKey: "密码文件体积超出安全上限（最大 4096 字节）: \(path)"]))
+        }
+        // Strip at most one trailing CRLF / LF / CR at the UTF-8 byte level
+        // (in Swift, "\r\n" is a single extended grapheme cluster so String.removeLast(2) would over-strip).
+        var len = total
+        if len >= 2 && buf[len - 2] == 0x0D && buf[len - 1] == 0x0A {
+            len -= 2
+        } else if len >= 1 && (buf[len - 1] == 0x0A || buf[len - 1] == 0x0D) {
+            len -= 1
+        }
+        guard let raw = String(bytes: buf[0..<len], encoding: .utf8) else {
+            return .failure(NSError(domain: "CLI", code: -4, userInfo: [NSLocalizedDescriptionKey: "密码文件不是有效的 UTF-8 文本: \(path)"]))
+        }
+        return .success(raw)
+    }
+
     /// Unlocks an encrypted config file on disk for CLI commands using (in priority order):
-    /// 1) `CRYPTOSWEEP_PASSWORD_FILE` (recommended for scripts/cron)
+    /// 1) `CRYPTOSWEEP_PASSWORD_FILE` (recommended for scripts/cron; requires `0600` regular file)
     /// 2) `CRYPTOSWEEP_PASSWORD`
     /// 3) Interactive no-echo TTY prompt (when stdin is a terminal)
     /// Returns `true` when config is plaintext or unlocked cleanly; returns `false` on error.
@@ -20,36 +90,38 @@ enum CLI {
         do {
             _ = try ConfigCrypto.inspectEnvelope(rawData)
         } catch {
-            print("✗ 加密配置文件无法读取: \(error.localizedDescription)")
+            printError("✗ 加密配置文件无法读取: \(error.localizedDescription)")
             return false
         }
 
         var password: String?
         let env = ProcessInfo.processInfo.environment
         if let path = env["CRYPTOSWEEP_PASSWORD_FILE"]?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
-            guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
-                print("错误: 无法读取密码文件 \(path)")
+            switch readSecurePasswordFile(at: path) {
+            case .success(let value):
+                password = value
+            case .failure(let err):
+                printError("错误: \(err.localizedDescription)")
                 return false
             }
-            password = raw.trimmingCharacters(in: .newlines)
         } else if let envPass = env["CRYPTOSWEEP_PASSWORD"], !envPass.isEmpty {
             password = envPass
         } else if isatty(STDIN_FILENO) != 0 {
             password = readPasswordFromTTY(prompt: "请输入 CryptoSweep 配置文件主密码: ")
         } else {
-            print("⚠️ 配置文件已加密（AES-256-GCM）。请在交互终端运行以输入主密码，或设置 CRYPTOSWEEP_PASSWORD_FILE 环境变量。")
+            printError("⚠️ 配置文件已加密（AES-256-GCM）。请在交互终端运行以输入主密码，或设置 CRYPTOSWEEP_PASSWORD_FILE 环境变量。")
             return false
         }
 
         guard let pwd = password, !pwd.isEmpty else {
-            print("错误: 主密码不能为空")
+            printError("错误: 主密码不能为空")
             return false
         }
         do {
             _ = try AppConfig.unlockOnDisk(password: pwd, at: url)
             return true
         } catch {
-            print("✗ 解锁加密配置文件失败: \(error.localizedDescription)")
+            printError("✗ 解锁加密配置文件失败: \(error.localizedDescription)")
             return false
         }
     }
@@ -73,6 +145,7 @@ enum CLI {
 
     /// `cryptosweep generate [--chain btc|eth|tron] [--testnet] [--save] [--show-secrets]`
     static func generate(args: [String]) -> Int32 {
+        defer { ConfigVaultSession.shared.lock() }
         var chainInput = "btc"
         var chainSpecified = false
         var save = false
@@ -83,11 +156,11 @@ enum CLI {
             switch args[i] {
             case "--chain":
                 guard !chainSpecified else {
-                    print("错误: 不支持重复指定 --chain 参数")
+                    printError("错误: 不支持重复指定 --chain 参数")
                     return 2
                 }
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
-                    print("错误: --chain 缺少参数（支持 btc / eth / tron）")
+                    printError("错误: --chain 缺少参数（支持 btc / eth / tron）")
                     return 2
                 }
                 chainInput = args[i + 1]
@@ -100,8 +173,8 @@ enum CLI {
             case "--testnet":
                 testnet = true
             default:
-                print("未知参数: \(args[i])")
-                print("用法: cryptosweep generate [--chain btc|eth|tron] [--testnet] [--save] [--show-secrets]")
+                printError("未知参数: \(args[i])")
+                printError("用法: cryptosweep generate [--chain btc|eth|tron] [--testnet] [--save] [--show-secrets]")
                 return 2
             }
             i += 1
@@ -112,7 +185,7 @@ enum CLI {
         case "eth": baseChain = .eth
         case "tron": baseChain = .tron
         default:
-            print("未知链: \(chainInput)（支持 btc / eth / tron）")
+            printError("未知链: \(chainInput)（支持 btc / eth / tron）")
             return 2
         }
 
@@ -121,25 +194,30 @@ enum CLI {
         var prevRawData: Data?
         if save {
             guard ensureUnlockedIfNeeded() else { return 1 }
-            prevRawData = try? Data(contentsOf: AppConfig.configURL)
-            let loaded = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
-            if AppConfig.isLocked {
-                print("⚠️ 配置文件已加密且未解锁，已中止写入。")
+            do {
+                prevRawData = try AppConfig.readExistingData(at: AppConfig.configURL)
+            } catch {
+                printError("⚠️ 无法读取现有配置文件，已中止写入：\(error.localizedDescription)")
                 return 1
             }
-            if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
-                print("⚠️ \(loadErr)，已中止写入以避免覆盖原文件。")
+            let loaded = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
+            if AppConfig.isLocked {
+                printError("⚠️ 配置文件已加密且未解锁，已中止写入。")
+                return 1
+            }
+            if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastStorageError ?? AppConfig.lastLoadError {
+                printError("⚠️ \(loadErr)，已中止写入以避免覆盖原文件。")
                 return 1
             }
             if baseChain == .btc && testnet != loaded.settings.testnet {
-                print("错误: --testnet=\(testnet) 与当前配置文件 settings.testnet=\(loaded.settings.testnet) 不一致，请先统一网络模式后再保存。")
+                printError("错误: --testnet=\(testnet) 与当前配置文件 settings.testnet=\(loaded.settings.testnet) 不一致，请先统一网络模式后再保存。")
                 return 2
             }
             existingConfig = loaded
         }
 
         guard let gw = WalletGenerator.generate(baseChain: baseChain, testnet: testnet) else {
-            print("钱包生成失败")
+            printError("钱包生成失败")
             return 1
         }
         print("链: \(gw.chain.rawValue)\(testnet && baseChain == .btc ? " (testnet)" : "")")
@@ -177,7 +255,7 @@ enum CLI {
             )
             guard cryptoSteps.allSatisfy(\.passed) else {
                 let reason = cryptoSteps.first(where: { !$0.passed })?.detail ?? "密码学自检失败"
-                print("✗ 新建冷钱包校验失败，已中止保存：\(reason)")
+                printError("✗ 新建冷钱包校验失败，已中止保存：\(reason)")
                 return 1
             }
 
@@ -189,7 +267,7 @@ enum CLI {
             do {
                 try config.save()
             } catch {
-                print("保存失败: \(error.localizedDescription)")
+                printError("保存失败: \(error.localizedDescription)")
                 return 1
             }
 
@@ -204,9 +282,9 @@ enum CLI {
                     KeychainHelper.delete(walletID: wc.id)
                 }
                 if AppConfig.restoreRawConfigFile(prevRawData) {
-                    print("✗ 磁盘回读校验失败，已回滚配置文件：\(diskStep.detail)")
+                    printError("✗ 磁盘回读校验失败，已回滚配置文件：\(diskStep.detail)")
                 } else {
-                    print("✗ 磁盘回读校验失败，且回滚原配置文件失败，请手动检查 \(AppConfig.configURL.path)：\(diskStep.detail)")
+                    printError("✗ 磁盘回读校验失败，且回滚原配置文件失败，请手动检查 \(AppConfig.configURL.path)：\(diskStep.detail)")
                 }
                 return 1
             }
@@ -231,7 +309,7 @@ enum CLI {
                 try config.save()
                 print("✓ 已保存并通过本地回读与签名闭环验证（收款冷钱包）: \(AppConfig.configURL.path)")
             } catch {
-                print("警告: 钱包已验证保存，但更新验证标记失败: \(error.localizedDescription)")
+                printError("警告: 钱包已验证保存，但更新验证标记失败: \(error.localizedDescription)")
             }
 
             // If encrypted + iCloud Drive sync is enabled, push the verified persisted encrypted config synchronously.
@@ -249,11 +327,11 @@ enum CLI {
                     case .unchanged:
                         break
                     case .downloadingPlaceholder:
-                        print("⚠️ iCloud 云端文件正在下载占位，本次未推送；请稍后在应用中点击「立即同步」。")
+                        printError("⚠️ iCloud 云端文件正在下载占位，本次未推送；请稍后在应用中点击「立即同步」。")
                     case .conflict(let info):
-                        print("⚠️ 检测到 iCloud 同步冲突（本地 rev #\(info.localRevision) vs 云端 rev #\(info.remoteRevision)），已保留本地保存，请在应用中处理冲突。")
+                        printError("⚠️ 检测到 iCloud 同步冲突（本地 rev #\(info.localRevision) vs 云端 rev #\(info.remoteRevision)），已保留本地保存，请在应用中处理冲突。")
                     case .unavailable(let msg), .failed(let msg):
-                        print("⚠️ 已保存至本地，但 iCloud Drive 同步未完成：\(msg)")
+                        printError("⚠️ 已保存至本地，但 iCloud Drive 同步未完成：\(msg)")
                     }
                 }
             }
@@ -262,14 +340,15 @@ enum CLI {
     }
 
     static func derive() -> Int32 {
+        defer { ConfigVaultSession.shared.lock() }
         guard ensureUnlockedIfNeeded() else { return 1 }
         let config = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
         if AppConfig.isLocked {
-            print("⚠️ 配置文件已加密且未解锁。")
+            printError("⚠️ 配置文件已加密且未解锁。")
             return 1
         }
-        if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
-            print("⚠️ \(loadErr)")
+        if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastStorageError ?? AppConfig.lastLoadError {
+            printError("⚠️ \(loadErr)")
             return 1
         }
         guard !config.wallets.isEmpty else {
@@ -294,14 +373,15 @@ enum CLI {
     }
 
     static func check() async -> Int32 {
+        defer { ConfigVaultSession.shared.lock() }
         guard ensureUnlockedIfNeeded() else { return 1 }
         let config = AppConfig.loadOrCreate(createIfMissing: false).sanitized()
         if AppConfig.isLocked {
-            print("⚠️ 配置文件已加密且未解锁。")
+            printError("⚠️ 配置文件已加密且未解锁。")
             return 1
         }
-        if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
-            print("⚠️ \(loadErr)")
+        if let loadErr = AppConfig.lastKeychainError ?? AppConfig.lastStorageError ?? AppConfig.lastLoadError {
+            printError("⚠️ \(loadErr)")
             return 1
         }
         guard !config.wallets.isEmpty else {
@@ -395,7 +475,7 @@ enum CLI {
             }
             return 0
         } catch {
-            print("✗ \(error.localizedDescription)")
+            printError("✗ \(error.localizedDescription)")
             return 1
         }
     }

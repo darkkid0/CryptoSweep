@@ -58,17 +58,93 @@ enum CloudSyncService {
         return FileManager.default.fileExists(atPath: defaultICloudDriveRoot.path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    static func syncDirectoryURL(for storage: StorageConfig) -> URL? {
+    /// Validates a user-supplied custom sync directory path (rejects relative paths, NUL bytes,
+    /// `.` / `..` segments, symlinks anywhere in the path except macOS root `/tmp`/`/var`/`/etc`,
+    /// non-directories, root/system paths, and the local config directory itself or its ancestors/children).
+    static func validateCustomDirectoryPath(_ raw: String, localConfigURL: URL = AppConfig.configURL) -> (url: URL?, error: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (nil, nil) }
+        guard !trimmed.contains("\0") else {
+            return (nil, "同步目录路径包含非法控制字符")
+        }
+        guard trimmed.hasPrefix("/") else {
+            return (nil, "同步目录必须是绝对路径")
+        }
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: true)
+        if segments.contains("..") || segments.contains(".") {
+            return (nil, "同步目录路径不能包含相对目录段（. / ..）")
+        }
+        // Strip trailing slashes so `lstat` inspects the symlink itself instead of dereferencing it.
+        var cleanPath = trimmed
+        while cleanPath.count > 1 && cleanPath.hasSuffix("/") {
+            cleanPath.removeLast()
+        }
+        // Inspect every path prefix for symlinks (allowing macOS's /tmp & /var ONLY as intermediate prefixes,
+        // NEVER as the final target directory itself and NEVER /etc).
+        let allowedIntermediateMacOSRootSymlinks: Set<String> = ["/tmp", "/var"]
+        var prefix = ""
+        for (idx, seg) in segments.enumerated() {
+            prefix += "/\(seg)"
+            let isIntermediate = idx < segments.count - 1
+            var prefixStat = stat()
+            if lstat(prefix, &prefixStat) == 0 {
+                let mode = prefixStat.st_mode & S_IFMT
+                if mode == S_IFLNK && !(isIntermediate && allowedIntermediateMacOSRootSymlinks.contains(prefix)) {
+                    return (nil, "为防止路径劫持，不允许路径中包含符号链接（\(prefix)）")
+                }
+                if mode != S_IFDIR && mode != S_IFLNK {
+                    return (nil, "所选路径不是有效文件夹")
+                }
+            }
+        }
+        var st = stat()
+        if lstat(cleanPath, &st) == 0 {
+            let mode = st.st_mode & S_IFMT
+            if mode == S_IFLNK {
+                return (nil, "为防止路径劫持，不允许将符号链接设为同步目录")
+            }
+            if mode != S_IFDIR {
+                return (nil, "所选路径不是有效文件夹")
+            }
+        }
+        let candidateURL = URL(fileURLWithPath: cleanPath, isDirectory: true)
+        let canonicalCandidate = AppConfig.canonicalDirectoryPath(for: candidateURL)
+        let candidateLower = canonicalCandidate.lowercased()
+        let forbiddenExactLower: Set<String> = [
+            "/", "/system", "/tmp", "/private/tmp", "/var", "/private/var",
+            "/var/tmp", "/private/var/tmp", "/etc", "/private/etc",
+            "/usr", "/bin", "/sbin", "/dev",
+        ]
+        if forbiddenExactLower.contains(candidateLower)
+            || candidateLower.hasPrefix("/system/")
+            || candidateLower.hasPrefix("/private/etc/")
+            || candidateLower.hasPrefix("/dev/") {
+            return (nil, "不能选择系统或全局共享目录作为同步目录")
+        }
+        let localDir = AppConfig.canonicalDirectoryPath(for: localConfigURL.deletingLastPathComponent())
+        let defaultDir = AppConfig.canonicalDirectoryPath(for: AppConfig.defaultConfigDirectory)
+        for forbidden in [localDir, defaultDir] {
+            let forbiddenLower = forbidden.lowercased()
+            if candidateLower == forbiddenLower
+                || candidateLower.hasPrefix(forbiddenLower + "/")
+                || forbiddenLower.hasPrefix(candidateLower + "/") {
+                return (nil, "同步目录不能与本地配置目录（\(forbidden)）重合或嵌套，否则会引发同步循环")
+            }
+        }
+        return (candidateURL, nil)
+    }
+
+    static func syncDirectoryURL(for storage: StorageConfig, localConfigURL: URL = AppConfig.configURL) -> URL? {
         let custom = storage.customICloudDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !custom.isEmpty {
-            return URL(fileURLWithPath: custom, isDirectory: true)
+            return validateCustomDirectoryPath(custom, localConfigURL: localConfigURL).url
         }
         guard isDefaultICloudDriveAvailable else { return nil }
         return defaultICloudDriveRoot.appendingPathComponent(defaultSubfolderName, isDirectory: true)
     }
 
-    static func syncFileURL(for storage: StorageConfig) -> URL? {
-        syncDirectoryURL(for: storage)?.appendingPathComponent(cloudFileName)
+    static func syncFileURL(for storage: StorageConfig, localConfigURL: URL = AppConfig.configURL) -> URL? {
+        syncDirectoryURL(for: storage, localConfigURL: localConfigURL)?.appendingPathComponent(cloudFileName)
     }
 
     /// Evicted iCloud Drive placeholder path (e.g. `.config.enc.json.icloud`).
@@ -77,21 +153,35 @@ enum CloudSyncService {
             .appendingPathComponent(".\(fileURL.lastPathComponent).icloud")
     }
 
-    /// Returns true if the cloud file is currently evicted (placeholder `.icloud` exists or
-    /// `ubiquitousItemDownloadingStatus == .notDownloaded`), and triggers an asynchronous download.
+    /// Returns true if the cloud file is currently evicted OR stale (`.downloaded` while a newer cloud
+    /// revision exists or download is in progress), and initiates download via `FileManager`.
     static func isEvictedPlaceholder(at fileURL: URL) -> Bool {
         let fm = FileManager.default
         let placeholder = placeholderURL(for: fileURL)
         if !fm.fileExists(atPath: fileURL.path) && fm.fileExists(atPath: placeholder.path) {
-            try? fm.startDownloadingUbiquitousItem(at: placeholder)
+            if (try? fm.startDownloadingUbiquitousItem(at: fileURL)) == nil {
+                try? fm.startDownloadingUbiquitousItem(at: placeholder)
+            }
             return true
         }
-        if fm.fileExists(atPath: fileURL.path),
-           let vals = try? fileURL.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
-           vals.isUbiquitousItem == true,
-           vals.ubiquitousItemDownloadingStatus == .notDownloaded {
-            try? fm.startDownloadingUbiquitousItem(at: fileURL)
-            return true
+        if fm.fileExists(atPath: fileURL.path) {
+            var mutableURL = fileURL
+            mutableURL.removeCachedResourceValue(forKey: .isUbiquitousItemKey)
+            mutableURL.removeCachedResourceValue(forKey: .ubiquitousItemDownloadingStatusKey)
+            mutableURL.removeCachedResourceValue(forKey: .ubiquitousItemIsDownloadingKey)
+            if let vals = try? mutableURL.resourceValues(forKeys: [
+                .isUbiquitousItemKey,
+                .ubiquitousItemDownloadingStatusKey,
+                .ubiquitousItemIsDownloadingKey,
+            ]),
+               vals.isUbiquitousItem == true {
+                let status = vals.ubiquitousItemDownloadingStatus
+                let isDownloading = vals.ubiquitousItemIsDownloading == true
+                if isDownloading || (status != nil && status != .current) {
+                    try? fm.startDownloadingUbiquitousItem(at: fileURL)
+                    return true
+                }
+            }
         }
         return false
     }
@@ -125,33 +215,53 @@ enum CloudSyncService {
     }
 
     /// Coordinates removal of the iCloud encrypted file AND any evicted `.icloud` placeholder.
-    static func deleteCloudCopy(for storage: StorageConfig) {
-        guard let cloudURL = syncFileURL(for: storage) else { return }
+    /// Returns an error description if deletion failed, or `nil` when clean / already absent.
+    @discardableResult
+    static func deleteCloudCopy(for storage: StorageConfig) -> String? {
+        guard let cloudURL = syncFileURL(for: storage) else { return nil }
         let targets = [cloudURL, placeholderURL(for: cloudURL)]
         let fm = FileManager.default
         let coordinator = NSFileCoordinator(filePresenter: nil)
+        var firstError: String?
         for target in targets {
             guard fm.fileExists(atPath: target.path) else { continue }
             var coordError: NSError?
+            var removeError: Error?
             coordinator.coordinate(writingItemAt: target, options: .forDeleting, error: &coordError) { actualURL in
-                try? fm.removeItem(at: actualURL)
+                do {
+                    if fm.fileExists(atPath: actualURL.path) {
+                        try fm.removeItem(at: actualURL)
+                    }
+                } catch {
+                    if !AppConfig.isFileNotFoundError(error) {
+                        removeError = error
+                    }
+                }
+            }
+            if let coordError, !AppConfig.isFileNotFoundError(coordError), firstError == nil {
+                firstError = coordError.localizedDescription
+            }
+            if let removeError, firstError == nil {
+                firstError = removeError.localizedDescription
             }
         }
+        return firstError
     }
 
     // MARK: - Push / Pull / Conflict Backup
 
-    private static let stampFormatter: DateFormatter = {
+    private static func makeStampFormatter() -> DateFormatter {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMdd-HHmmss"
         return f
-    }()
+    }
 
-    private static let isoFormatter: ISO8601DateFormatter = {
+    private static func makeISOFormatter() -> ISO8601DateFormatter {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f
-    }()
+    }
 
     /// Pushes an already-encrypted local envelope to the configured iCloud Drive path.
     /// Read, conflict check, backup, and atomic write execute inside a single `NSFileCoordinator`
@@ -221,7 +331,7 @@ enum CloudSyncService {
                     // Detect ANY remote divergence since last common sync point (even when deviceID matches,
                     // protecting cloned Macs, switched sync directories, and CLI-vs-GUI writes).
                     let remoteChangedSinceSync = storage.lastSyncedEnvelopeHash.isEmpty
-                        || remoteHash != storage.lastSyncedEnvelopeHash
+                        || !AppConfig.hashMatches(remoteHash, storage.lastSyncedEnvelopeHash)
                     if remoteChangedSinceSync || remoteEnv.revision >= localEnv.revision {
                         outcome = .conflict(ConflictInfo(
                             localRevision: localEnv.revision,
@@ -238,7 +348,8 @@ enum CloudSyncService {
                 } else {
                     // TOCTOU protection on explicit forceOverwrite: if the cloud file changed AGAIN
                     // after the user reviewed the conflict dialog, refuse to blindly overwrite the newer file!
-                    if let expectedRemoteHash, !expectedRemoteHash.isEmpty, remoteHash != expectedRemoteHash {
+                    if let expectedRemoteHash, !expectedRemoteHash.isEmpty,
+                       !AppConfig.hashMatches(remoteHash, expectedRemoteHash) {
                         if let freshRemoteEnv = try? ConfigCrypto.inspectEnvelope(remoteData) {
                             outcome = .conflict(ConflictInfo(
                                 localRevision: localEnv.revision,
@@ -265,7 +376,7 @@ enum CloudSyncService {
             }
             do {
                 try SecureFile.writeAtomic(localEnvelopeData, to: actualURL)
-                let now = isoFormatter.string(from: Date())
+                let now = makeISOFormatter().string(from: Date())
                 outcome = .pushed(revision: localEnv.revision, hash: localHash, syncedAt: now)
             } catch {
                 outcome = .failed("写入 iCloud Drive 失败：\(error.localizedDescription)")
@@ -345,8 +456,8 @@ enum CloudSyncService {
             return .conflict(conflictInfo)
         }
 
-        let localChangedSinceSync = localHash != storage.lastSyncedEnvelopeHash
-        let remoteChangedSinceSync = remoteHash != storage.lastSyncedEnvelopeHash
+        let localChangedSinceSync = !AppConfig.hashMatches(localHash, storage.lastSyncedEnvelopeHash)
+        let remoteChangedSinceSync = !AppConfig.hashMatches(remoteHash, storage.lastSyncedEnvelopeHash)
 
         // True divergence: BOTH local and remote changed since last common sync point!
         if localChangedSinceSync && remoteChangedSinceSync {
@@ -381,7 +492,7 @@ enum CloudSyncService {
     /// otherwise saves as `.plaintext-<label>-<stamp>-<uid>.bak` so plaintext is never disguised as `.enc.json`.
     @discardableResult
     static func saveConflictBackup(_ data: Data, in directory: URL, label: String) -> URL? {
-        let stamp = stampFormatter.string(from: Date())
+        let stamp = makeStampFormatter().string(from: Date())
         let uid = String(UUID().uuidString.prefix(6)).lowercased()
         let isEnc = ConfigCrypto.isEncryptedEnvelope(data)
         let name = isEnc

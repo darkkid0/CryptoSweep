@@ -78,6 +78,8 @@ struct SettingsView: View {
     @State private var storageNotice: String?
     @State private var dismissAfterRestore = false
     @State private var showLockUnsavedAlert = false
+    @State private var hasPendingRemoteUpdate = false
+    @State private var expectedEthRpc: String
 
     private enum VaultModal: String, Identifiable {
         case enableEncryption
@@ -106,6 +108,7 @@ struct SettingsView: View {
         _tronFeeLimitInput = State(initialValue: String(s.tronFeeLimitSun))
         _totalTriggerText = State(initialValue: s.totalValueTriggerCNY.map { String($0) } ?? "")
         _chainIdInput = State(initialValue: model.config.providers.ethChainId.map(String.init) ?? "")
+        _expectedEthRpc = State(initialValue: model.config.providers.ethRpc)
     }
 
     var body: some View {
@@ -170,7 +173,11 @@ struct SettingsView: View {
             }
         }
         .onChange(of: model.cloudPullEpoch) { _ in
-            syncDraftsFromModel()
+            if hasUnsavedDraftChanges {
+                hasPendingRemoteUpdate = true
+            } else {
+                syncDraftsFromModel()
+            }
         }
         .alert("放弃未保存的设置并锁定？", isPresented: $showLockUnsavedAlert) {
             Button("取消", role: .cancel) {}
@@ -343,6 +350,23 @@ struct SettingsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 13)
             .background(Color(nsColor: .windowBackgroundColor).opacity(0.55))
+
+            if hasPendingRemoteUpdate {
+                BannerCard(
+                    style: .info,
+                    title: "后台已同步最新配置",
+                    message: "检测到 iCloud 或磁盘配置已更新；当前页面有未保存修改，已暂缓覆盖。",
+                    selectable: false
+                ) {
+                    Button("加载最新配置") {
+                        syncDraftsFromModel()
+                    }
+                    .buttonStyle(AppButtonStyle(.secondary, size: .mini))
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .background(Color(nsColor: .windowBackgroundColor))
+            }
 
             Divider()
 
@@ -561,10 +585,10 @@ struct SettingsView: View {
 
             SettingsRow(
                 "TRON 手续费上限",
-                subtitle: "1 TRX = 1,000,000 sun；限制 TRC20 合约调用能量上限（默认 30 TRX，向未激活地址转 USDT 建议 ≥ 60 TRX）。"
+                subtitle: "1 TRX = 1,000,000 sun；限制 TRC20 合约调用能量上限（默认 65 TRX，向未激活地址转 USDT 约需 30–60 TRX）。"
             ) {
                 AppTextField(
-                    placeholder: "30000000",
+                    placeholder: "65000000",
                     text: $tronFeeLimitInput,
                     suffix: "sun",
                     alignment: .trailing
@@ -610,6 +634,7 @@ struct SettingsView: View {
                     HStack(spacing: 6) {
                         ForEach(EVMNetworkPreset.all) { preset in
                             Button(preset.name) {
+                                expectedEthRpc = preset.rpcURL
                                 providers.ethRpc = preset.rpcURL
                                 chainIdInput = String(preset.id)
                             }
@@ -630,6 +655,13 @@ struct SettingsView: View {
                 text: $providers.ethRpc,
                 monospaced: true
             )
+            .onChange(of: providers.ethRpc) { newValue in
+                guard newValue != expectedEthRpc else { return }
+                expectedEthRpc = newValue
+                if !chainIdInput.isEmpty {
+                    chainIdInput = ""
+                }
+            }
 
             SettingsDivider()
 
@@ -767,7 +799,11 @@ struct SettingsView: View {
                         compact: true
                     )
 
-                    AppTextField(placeholder: "备注名（如：冷钱包）", text: $newContactLabel)
+                    AppTextField(placeholder: "备注名（如：冷钱包）", text: $newContactLabel) {
+                        if !newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            addContact()
+                        }
+                    }
 
                     Button("添加") { addContact() }
                         .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -778,7 +814,11 @@ struct SettingsView: View {
                     placeholder: "输入公开地址（BTC / ETH / TRON）…",
                     text: $newContactAddress,
                     monospaced: true
-                )
+                ) {
+                    if !newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        addContact()
+                    }
+                }
 
                 if let contactError {
                     Text(contactError)
@@ -925,10 +965,13 @@ struct SettingsView: View {
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    let targetDir = CloudSyncService.syncDirectoryURL(for: model.storageConfig)?.path ?? "未检测到 iCloud Drive"
+                    let customPathTrim = model.storageConfig.customICloudDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let customValidationErr = customPathTrim.isEmpty ? nil : CloudSyncService.validateCustomDirectoryPath(customPathTrim).error
+                    let targetDir = CloudSyncService.syncDirectoryURL(for: model.storageConfig)?.path
+                        ?? (customValidationErr.map { "自定义目录无效（\($0)）" } ?? "未检测到 iCloud Drive")
                     Text("同步目录：\(targetDir)（仅同步密文 config.enc.json，事件日志留在本机）")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(customValidationErr != nil ? .red : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 8) {
@@ -1125,6 +1168,8 @@ struct SettingsView: View {
         return settings != s
             || providers != model.config.providers
             || draftAddressBook != model.config.addressBook
+            || !newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !newContactLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || intervalInput != String(s.checkIntervalSeconds)
             || factorInput != String(format: "%.4g", locale: Locale(identifier: "en_US_POSIX"), s.feeSafetyFactor)
             || tronFeeLimitInput != String(s.tronFeeLimitSun)
@@ -1134,6 +1179,7 @@ struct SettingsView: View {
 
     private func syncDraftsFromModel() {
         let s = model.config.settings
+        expectedEthRpc = model.config.providers.ethRpc
         settings = s
         providers = model.config.providers
         draftAddressBook = model.config.addressBook
@@ -1143,15 +1189,24 @@ struct SettingsView: View {
         totalTriggerText = s.totalValueTriggerCNY.map { String($0) } ?? ""
         chainIdInput = model.config.providers.ethChainId.map(String.init) ?? ""
         validationError = nil
+        hasPendingRemoteUpdate = false
     }
 
-    private func addContact() {
+    @discardableResult
+    private func addContact() -> Bool {
         let addr = newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = newContactLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let check = MonitorEngine.validateRecipient(addr, baseChain: newContactChain, sourceAddress: "", testnet: settings.testnet)
         guard check.isValid else {
             contactError = check.message
-            return
+            return false
+        }
+        let targetKey = TokenCatalog.canonicalAddressKey(addr, baseChain: newContactChain)
+        if draftAddressBook.contains(where: {
+            $0.chain == newContactChain && TokenCatalog.canonicalAddressKey($0.address, baseChain: newContactChain) == targetKey
+        }) {
+            contactError = "该地址已存在于常用地址簿中"
+            return false
         }
         let entry = AddressBookEntry(
             label: label.isEmpty ? Format.shortAddress(addr) : label,
@@ -1162,9 +1217,17 @@ struct SettingsView: View {
         newContactLabel = ""
         newContactAddress = ""
         contactError = nil
+        return true
     }
 
     private func save() -> Bool {
+        if !newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !addContact() {
+                selectedTab = .addressBook
+                validationError = contactError ?? "新增常用地址无效，请修正或清空后再保存"
+                return false
+            }
+        }
         guard let parsedInterval = Int(intervalInput.trimmingCharacters(in: .whitespacesAndNewlines)),
               parsedInterval >= Settings.minCheckInterval,
               parsedInterval <= Settings.maxCheckInterval else {

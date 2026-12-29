@@ -29,6 +29,7 @@ jobs:
           plutil -lint CryptoSweep.app/Contents/Info.plist
           lipo -info CryptoSweep.app/Contents/MacOS/cryptosweep | grep -q arm64
           codesign --verify --deep --strict CryptoSweep.app
+          codesign -dvv CryptoSweep.app 2>&1 | grep -q "runtime"
 
       - name: Run offline self-tests & CLI smoke tests
         run: |
@@ -45,10 +46,11 @@ jobs:
             exit 1
           fi
           # End-to-end closed-loop generate --save + derive smoke test in an isolated temp config
-          TMP_CFG="$(mktemp -d)/config.json"
+          TMP_DIR="$(mktemp -d)"
+          TMP_CFG="${TMP_DIR}/config.json"
           CRYPTOSWEEP_CONFIG="$TMP_CFG" "$BIN" generate --chain tron --save >/dev/null
           CRYPTOSWEEP_CONFIG="$TMP_CFG" "$BIN" derive | grep -q "收款冷钱包"
-          rm -rf "$(dirname "$TMP_CFG")"
+          rm -rf "$TMP_DIR"
           set +e
           "$BIN" --sweep >/dev/null 2>&1; RC1=$?
           "$BIN" --sweep --tick >/dev/null 2>&1; RC2=$?

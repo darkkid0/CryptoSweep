@@ -14,6 +14,7 @@ struct WalletDetailView: View {
     @State private var liveSnapshot: AddressLookupResult?
     @State private var queryError: String?
     @State private var queryTask: Task<Void, Never>?
+    @State private var resourceTask: Task<Void, Never>?
     @State private var tronResource: TronApi.AccountResource?
 
     private var runtime: WalletRuntime? {
@@ -60,8 +61,14 @@ struct WalletDetailView: View {
         .onAppear {
             loadTronResourceIfNeeded()
         }
+        .onChange(of: model.fiatCurrency) { newFiat in
+            if let snap = liveSnapshot, snap.fiat != newFiat {
+                liveSnapshot = nil
+            }
+        }
         .onDisappear {
             queryTask?.cancel()
+            resourceTask?.cancel()
         }
     }
 
@@ -176,16 +183,18 @@ struct WalletDetailView: View {
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
-                            CopyIconButton(textToCopy: rt.resolved.address, help: "复制完整地址")
-                            ExplorerLinkButton(
-                                url: ExplorerURL.address(
-                                    rt.resolved.address,
-                                    baseChain: baseChain,
-                                    testnet: isTestnet,
-                                    evmChainId: activeEvmChainId
-                                ),
-                                help: "在区块浏览器中查看该地址"
-                            )
+                            if !rt.resolved.address.isEmpty {
+                                CopyIconButton(textToCopy: rt.resolved.address, help: "复制完整地址")
+                                ExplorerLinkButton(
+                                    url: ExplorerURL.address(
+                                        rt.resolved.address,
+                                        baseChain: baseChain,
+                                        testnet: isTestnet,
+                                        evmChainId: activeEvmChainId
+                                    ),
+                                    help: "在区块浏览器中查看该地址"
+                                )
+                            }
                         }
                         Text(rt.resolved.address)
                             .font(.system(size: 12, design: .monospaced))
@@ -731,10 +740,11 @@ struct WalletDetailView: View {
     }
 
     private func loadTronResourceIfNeeded() {
-        guard let rt = runtime, rt.baseChain == .tron else { return }
+        guard let rt = runtime, rt.baseChain == .tron, !rt.resolved.address.isEmpty else { return }
         let address = rt.resolved.address
-        Task {
-            if let res = await model.engine.fetchTronResource(address: address) {
+        resourceTask?.cancel()
+        resourceTask = Task {
+            if let res = await model.engine.fetchTronResource(address: address), !Task.isCancelled {
                 tronResource = res
             }
         }

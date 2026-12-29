@@ -44,26 +44,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         model = AppModel(enableConfigWatcher: !tickMode, createConfigIfMissing: !tickMode)
         model.onSync = { [weak self] in
-            Task { @MainActor in
-                self?.updateStatusTitle()
-            }
+            self?.updateStatusTitle()
         }
 
         setupMainMenu()
 
         if tickMode {
-            // Headless single-tick / --sweep mode: run one pass, print, flush logs, exit with accurate status.
-            if AppConfig.isLocked {
-                print("⚠️ 配置文件已加密且未解锁。")
-                fflush(stdout)
-                exit(1)
-            }
-            Task {
-                if let loadErr = model.configLoadError {
-                    print("⚠️ \(loadErr)")
-                    fflush(stdout)
+            // Headless single-tick / --sweep mode: run one pass, print, flush logs, wipe session key, exit with accurate status.
+            Task { @MainActor in
+                @MainActor func finishAndExit(_ code: Int32) -> Never {
+                    ConfigVaultSession.shared.lock()
                     model.eventLog.flush()
-                    exit(1)
+                    exit(code)
+                }
+                if let loadErr = model.configLoadError {
+                    FileHandle.standardError.write(Data("⚠️ \(loadErr)\n".utf8))
+                    finishAndExit(1)
+                }
+                if AppConfig.isLocked {
+                    FileHandle.standardError.write(Data("⚠️ 配置文件已加密且未解锁。\n".utf8))
+                    finishAndExit(1)
                 }
                 var exitCode: Int32 = 0
                 if let id = sweepWalletID {
@@ -71,11 +71,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     await model.engine.runReadOnlyTick()
                     let swept = await model.engine.manualSweep(walletID: id)
                     if !swept {
-                        print("✗ --sweep \(id) 未能完成（详情见事件日志）")
+                        FileHandle.standardError.write(Data("✗ --sweep \(id) 未能完成（详情见事件日志）\n".utf8))
                         exitCode = 1
                     }
                 } else {
                     await model.engine.refreshNow()
+                    if model.engine.lastTickSkippedDueToProcessLock {
+                        FileHandle.standardError.write(Data("✗ 检测到另一 CryptoSweep 进程正占用运行锁，本次 --tick 已跳过以防并发冲突\n".utf8))
+                        finishAndExit(1)
+                    }
                     if model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster {
                         print("ℹ️ 提示：由于此配置来自其他 Mac 的 iCloud 同步，本机自动转账保护开关处于暂停状态（需在图形界面确认后恢复自动转账）。")
                     }
@@ -104,8 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 print("总计 ≈ " + Format.fiat(model.totalCNY, currency: fiat))
                 fflush(stdout)
                 await model.flushPendingCloudPush()
-                model.eventLog.flush()
-                exit(exitCode)
+                finishAndExit(exitCode)
             }
             return
         }
@@ -228,7 +231,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.image = image
             button.toolTip = nil
             button.setAccessibilityLabel("CryptoSweep（已锁定）")
-            if !button.title.isEmpty { button.title = "" }
+            if !button.attributedTitle.string.isEmpty || !button.title.isEmpty {
+                button.attributedTitle = NSAttributedString()
+                button.title = ""
+            }
             if button.imagePosition != .imageOnly { button.imagePosition = .imageOnly }
             return
         }
@@ -345,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func hasOpenSheetOrModal() -> Bool {
         if let model {
             let busyModal = MainActor.assumeIsolated {
-                model.isExportPanelOpen || model.isAuthenticatingBiometrics
+                model.isExportPanelOpen || model.isAuthenticatingBiometrics || model.isUnlockingVault
             }
             if busyModal { return true }
         }
@@ -361,6 +367,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func closePopoverIfAllowed() {
         guard popover != nil, popover.isShown, !hasOpenSheetOrModal() else { return }
         popover.performClose(nil)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model else { return .terminateNow }
+        let busyReason: String? = MainActor.assumeIsolated {
+            if model.isTransferBusy {
+                return "当前正在执行链上转账，强制退出可能导致交易状态未记录或后续批次中断。请等待当前转账完成后再退出。"
+            }
+            if model.isVaultMutationBusy {
+                return "当前正在执行加密或 iCloud 同步写盘操作，强制退出可能影响配置写入。请等待几秒完成后再退出。"
+            }
+            return nil
+        }
+        if let busyReason {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "暂时无法退出 CryptoSweep"
+            alert.informativeText = busyReason
+            alert.addButton(withTitle: "继续等待")
+            alert.runModal()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        ConfigVaultSession.shared.lock()
+        model?.eventLog.flush()
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

@@ -120,7 +120,8 @@ final class TronApi {
             let ok = resultDict["result"] as? Bool
             let rawMsg = (resultDict["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawCode = (resultDict["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if ok == false || !(rawMsg?.isEmpty ?? true) || !(rawCode?.isEmpty ?? true) {
+            let hasErrorCode = !(rawCode?.isEmpty ?? true) && rawCode?.uppercased() != "SUCCESS"
+            if ok == false || !(rawMsg?.isEmpty ?? true) || hasErrorCode {
                 let decodedMsg = Self.decodeNodeMessage(rawMsg) ?? rawCode ?? "未知错误"
                 throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 余额查询失败: \(decodedMsg)"])
             }
@@ -251,7 +252,8 @@ final class TronApi {
             let ok = resultDict["result"] as? Bool
             let rawMsg = (resultDict["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawCode = (resultDict["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if ok == false || !(rawMsg?.isEmpty ?? true) || !(rawCode?.isEmpty ?? true) {
+            let hasErrorCode = !(rawCode?.isEmpty ?? true) && rawCode?.uppercased() != "SUCCESS"
+            if ok == false || !(rawMsg?.isEmpty ?? true) || hasErrorCode {
                 let decodedMsg = Self.decodeNodeMessage(rawMsg) ?? rawCode ?? "合约模拟执行失败"
                 throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 模拟转出被拒: \(decodedMsg)"])
             }

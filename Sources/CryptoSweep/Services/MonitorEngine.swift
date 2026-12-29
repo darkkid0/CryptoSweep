@@ -68,14 +68,13 @@ struct WalletRuntime {
     }
 
     /// Exact threshold comparison in raw base units (avoids Double rounding mismatches).
+    /// Fails closed (`false`) if `config.threshold > 0` cannot be represented as a positive raw `U256`
+    /// (e.g. sub-atomic dust below `10^-decimals`).
     /// In `.excess` mode, balance must be strictly greater than threshold so equal
     /// balance does not repeatedly trigger alerts and fail with "低于保留阈值".
     var isAboveThreshold: Bool {
-        guard config.threshold > 0 else { return false }
-        if let rawThresh = thresholdRaw {
-            return config.sweepMode == .excess ? (balanceRaw > rawThresh) : (balanceRaw >= rawThresh)
-        }
-        return config.sweepMode == .excess ? (balanceDisplay > config.threshold) : (balanceDisplay >= config.threshold)
+        guard config.threshold > 0, let rawThresh = thresholdRaw, !rawThresh.isZero else { return false }
+        return config.sweepMode == .excess ? (balanceRaw > rawThresh) : (balanceRaw >= rawThresh)
     }
 
     var displaySymbol: String {
@@ -325,8 +324,116 @@ final class MonitorEngine {
         var errorDescription: String? { message }
     }
 
+    /// Non-blocking cross-process advisory `flock` (`engine.lock`, `O_NOFOLLOW`, `0600`) serializing
+    /// GUI + CLI `--tick` / `--sweep` ticks and broadcasts so concurrent processes never double-broadcast.
+    private final class EngineProcessLock {
+        private var fd: Int32
+
+        private init(fd: Int32) {
+            self.fd = fd
+        }
+
+        static func tryAcquire(at url: URL) -> EngineProcessLock? {
+            let dir = url.deletingLastPathComponent()
+            var dirSt = stat()
+            if lstat(dir.path, &dirSt) == 0 {
+                guard (dirSt.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            } else {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: dir,
+                        withIntermediateDirectories: true,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                } catch {
+                    return nil
+                }
+            }
+            let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { return nil }
+            var st = stat()
+            guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+                close(fd)
+                return nil
+            }
+            fchmod(fd, 0o600)
+            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                if errno == EINTR { continue }
+                close(fd)
+                return nil
+            }
+            return EngineProcessLock(fd: fd)
+        }
+
+        func release() {
+            guard fd >= 0 else { return }
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+            fd = -1
+        }
+
+        deinit {
+            release()
+        }
+    }
+
+    private struct PersistedWalletCounter: Codable {
+        var count: Int
+        var fingerprint: String
+    }
+
+    /// Local machine-only runtime state persisted beside `config.json` (excluded from iCloud sync)
+    /// so CLI `--tick` / `--sweep` and GUI restarts honor address cooldowns, hysteresis, and circuit breakers.
+    private struct PersistedEngineState: Codable {
+        var version: Int
+        var lastSweepAtByAddress: [String: TimeInterval]
+        var triggerCountersByID: [String: PersistedWalletCounter]
+        var failureCountersByID: [String: PersistedWalletCounter]
+
+        private enum CodingKeys: String, CodingKey {
+            case version, lastSweepAtByAddress, triggerCountersByID, failureCountersByID
+        }
+
+        init(
+            version: Int = 2,
+            lastSweepAtByAddress: [String: TimeInterval] = [:],
+            triggerCountersByID: [String: PersistedWalletCounter] = [:],
+            failureCountersByID: [String: PersistedWalletCounter] = [:]
+        ) {
+            self.version = version
+            self.lastSweepAtByAddress = lastSweepAtByAddress
+            self.triggerCountersByID = triggerCountersByID
+            self.failureCountersByID = failureCountersByID
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let decodedVersion = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+            version = decodedVersion
+            lastSweepAtByAddress = try c.decodeIfPresent([String: TimeInterval].self, forKey: .lastSweepAtByAddress) ?? [:]
+            if decodedVersion >= 2 {
+                triggerCountersByID = try c.decodeIfPresent([String: PersistedWalletCounter].self, forKey: .triggerCountersByID) ?? [:]
+                failureCountersByID = try c.decodeIfPresent([String: PersistedWalletCounter].self, forKey: .failureCountersByID) ?? [:]
+            } else {
+                triggerCountersByID = [:]
+                failureCountersByID = [:]
+            }
+        }
+    }
+
     private(set) var config: AppConfig
     private var runtimesByID: [String: WalletRuntime] = [:]
+    private var processLock: EngineProcessLock?
+    private var processLockDepth = 0
+    /// Monotonic epoch incremented on `stop()` so pre-lock ticks can never persist stale empty state or run Phase 2 post-unlock.
+    private var lifecycleEpoch: UInt64 = 0
+    private var processLockEpoch: UInt64 = 0
+    /// True when the most recent `runSingleTick(allowAutoTransfer: true)` skipped execution due to cross-process lock contention.
+    private(set) var lastTickSkippedDueToProcessLock = false
+    /// Pending local counter resets triggered while `engine.lock` was not held, applied authoritatively on next disk load.
+    private var pendingResetAllTriggers = false
+    private var pendingTriggerResetIDs: Set<String> = []
+    private var pendingFailureResetIDs: Set<String> = []
     private var loopTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
     private var totalTriggerNotified = false
@@ -397,27 +504,229 @@ final class MonitorEngine {
     /// Called when the engine modifies the config itself (e.g. auto-generated wallets).
     var onConfigChange: (() -> Void)?
 
-    private static let isoFormatter: ISO8601DateFormatter = {
+    private static func makeISOFormatter() -> ISO8601DateFormatter {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f
-    }()
+    }
 
-    private static let shortTimestamp: DateFormatter = {
+    private static func makeShortTimestampFormatter() -> DateFormatter {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "MM-dd HH:mm"
         return f
-    }()
+    }
 
-    init(config: AppConfig, eventLog: EventLog) {
+    private var engineLockURL: URL {
+        AppConfig.configURL.deletingLastPathComponent().appendingPathComponent("engine.lock")
+    }
+
+    private var runtimeStateURL: URL {
+        AppConfig.configURL.deletingLastPathComponent().appendingPathComponent("runtime_state.json")
+    }
+
+    private func triggerFingerprint(for rt: WalletRuntime) -> String {
+        let addr = TokenCatalog.canonicalAddressKey(rt.resolved.address, baseChain: rt.baseChain)
+        let target = TokenCatalog.canonicalAddressKey(rt.config.targetAddress, baseChain: rt.baseChain)
+        let raw = [
+            rt.config.chain.rawValue,
+            addr,
+            rt.primaryContractKey,
+            String(rt.decimals),
+            String(rt.config.threshold.bitPattern),
+            rt.config.sweepMode.rawValue,
+            target,
+            String(rt.config.nativeGasReserve.bitPattern),
+            rt.config.includeExtraTokensOnAutoTransfer ? "1" : "0",
+            rt.config.sweepEnabled ? "1" : "0",
+            rt.config.enabled ? "1" : "0",
+            rt.config.autoTransferPausedReason == nil ? "0" : "1",
+            config.settings.autoTransferMode.rawValue,
+            config.settings.autoSweepMaster ? "1" : "0",
+            config.settings.sweepDryRun ? "1" : "0",
+            config.settings.testnet ? "1" : "0",
+            config.providers.btcApiBase,
+            config.providers.ethRpc,
+            config.providers.ethChainId.map(String.init) ?? "",
+            config.providers.tronApiBase,
+            suppressAutoSweepLocally ? "1" : "0",
+        ].joined(separator: "|")
+        return Hex.encode(Hashing.sha256(Array(raw.utf8)))
+    }
+
+    private func failureFingerprint(for rt: WalletRuntime) -> String {
+        let addr = TokenCatalog.canonicalAddressKey(rt.resolved.address, baseChain: rt.baseChain)
+        let target = TokenCatalog.canonicalAddressKey(rt.config.targetAddress, baseChain: rt.baseChain)
+        let raw = [
+            rt.config.chain.rawValue,
+            addr,
+            rt.primaryContractKey,
+            String(rt.decimals),
+            target,
+            rt.config.sweepEnabled ? "1" : "0",
+            rt.config.autoTransferPausedReason == nil ? "0" : "1",
+            config.settings.testnet ? "1" : "0",
+            config.providers.btcApiBase,
+            config.providers.ethRpc,
+            config.providers.ethChainId.map(String.init) ?? "",
+            config.providers.tronApiBase,
+        ].joined(separator: "|")
+        return Hex.encode(Hashing.sha256(Array(raw.utf8)))
+    }
+
+    private func recordAddressCooldownAndPersist(_ addrLock: String, at date: Date = Date()) {
+        lastSweepAtByAddress[addrLock] = date
+        persistRuntimeState()
+    }
+
+    /// Re-entrant same-process acquisition of the cross-process `engine.lock`.
+    /// Returns `true` when this process now owns the exclusive lock (or when running non-persistent tests).
+    private func acquireProcessLockIfNeeded() -> Bool {
+        guard eventLog.isPersistent else { return true }
+        if processLockDepth > 0 {
+            processLockDepth += 1
+            if processLockEpoch != lifecycleEpoch {
+                processLockEpoch = lifecycleEpoch
+                loadPersistedRuntimeState()
+            }
+            return true
+        }
+        guard let lock = EngineProcessLock.tryAcquire(at: engineLockURL) else {
+            return false
+        }
+        processLock = lock
+        processLockDepth = 1
+        processLockEpoch = lifecycleEpoch
+        loadPersistedRuntimeState()
+        return true
+    }
+
+    private func releaseProcessLockIfNeeded() {
+        guard eventLog.isPersistent, processLockDepth > 0 else { return }
+        processLockDepth -= 1
+        if processLockDepth == 0 {
+            if processLockEpoch == lifecycleEpoch && !(Task.isCancelled && runtimesByID.isEmpty) {
+                persistRuntimeState()
+            }
+            processLock?.release()
+            processLock = nil
+        }
+    }
+
+    private func loadPersistedRuntimeState() {
+        guard eventLog.isPersistent else { return }
+        let url = runtimeStateURL
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size > 0, st.st_size <= 262_144 else {
+            return
+        }
+        var data = Data(count: Int(st.st_size))
+        let readBytes = data.withUnsafeMutableBytes { ptr -> Int in
+            guard let base = ptr.baseAddress else { return -1 }
+            var offset = 0
+            while offset < ptr.count {
+                let n = Darwin.read(fd, base.advanced(by: offset), ptr.count - offset)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return -1
+                }
+                if n == 0 { break }
+                offset += n
+            }
+            return offset
+        }
+        guard readBytes > 0 else { return }
+        data.count = readBytes
+        guard let persisted = try? JSONDecoder().decode(PersistedEngineState.self, from: data) else { return }
+        let cutoff = Date().timeIntervalSince1970 - 86_400
+        for (addrKey, ts) in persisted.lastSweepAtByAddress where ts >= cutoff {
+            let diskDate = Date(timeIntervalSince1970: ts)
+            if let existing = lastSweepAtByAddress[addrKey] {
+                if diskDate > existing { lastSweepAtByAddress[addrKey] = diskDate }
+            } else {
+                lastSweepAtByAddress[addrKey] = diskDate
+            }
+        }
+        guard persisted.version >= 2 else { return }
+        for id in Array(runtimesByID.keys) {
+            guard var rt = runtimesByID[id] else { continue }
+            if pendingResetAllTriggers || pendingTriggerResetIDs.contains(id) {
+                rt.consecutiveTriggers = 0
+            } else if let tc = persisted.triggerCountersByID[id],
+                      tc.count > 0,
+                      tc.fingerprint == triggerFingerprint(for: rt) {
+                rt.consecutiveTriggers = tc.count
+            } else {
+                rt.consecutiveTriggers = 0
+            }
+            if pendingFailureResetIDs.contains(id) {
+                rt.consecutiveAutoFailures = 0
+            } else if let fc = persisted.failureCountersByID[id],
+                      fc.count > 0,
+                      fc.fingerprint == failureFingerprint(for: rt) {
+                rt.consecutiveAutoFailures = fc.count
+            } else {
+                rt.consecutiveAutoFailures = 0
+            }
+            runtimesByID[id] = rt
+        }
+    }
+
+    private func persistRuntimeState() {
+        guard eventLog.isPersistent, !AppConfig.isLocked else { return }
+        let cutoff = Date().timeIntervalSince1970 - 86_400
+        var state = PersistedEngineState(version: 2)
+        for (addrKey, date) in lastSweepAtByAddress {
+            let ts = date.timeIntervalSince1970
+            if ts >= cutoff {
+                state.lastSweepAtByAddress[addrKey] = ts
+            }
+        }
+        for (id, rt) in runtimesByID {
+            if rt.consecutiveTriggers > 0 {
+                state.triggerCountersByID[id] = PersistedWalletCounter(
+                    count: rt.consecutiveTriggers,
+                    fingerprint: triggerFingerprint(for: rt)
+                )
+            }
+            if rt.consecutiveAutoFailures > 0 {
+                state.failureCountersByID[id] = PersistedWalletCounter(
+                    count: rt.consecutiveAutoFailures,
+                    fingerprint: failureFingerprint(for: rt)
+                )
+            }
+        }
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        if (try? SecureFile.writeAtomic(data, to: runtimeStateURL)) != nil {
+            pendingResetAllTriggers = false
+            pendingTriggerResetIDs.removeAll()
+            pendingFailureResetIDs.removeAll()
+        }
+    }
+
+    /// Snapshot of pre-resolved wallet metadata for O(1) lookup from UI/readiness without re-running PBKDF2.
+    var resolvedWalletsByID: [String: ResolvedWallet] {
+        var map: [String: ResolvedWallet] = [:]
+        map.reserveCapacity(runtimesByID.count)
+        for (id, rt) in runtimesByID {
+            map[id] = rt.resolved
+        }
+        return map
+    }
+
+    init(config: AppConfig, eventLog: EventLog, suppressAutoSweepLocally: Bool = false) {
         self.config = config
         self.eventLog = eventLog
+        self._suppressAutoSweepLocally = suppressAutoSweepLocally
         self.priceService = PriceService(providers: config.providers)
         self.btcApi = BtcApi(base: config.providers.btcApiBase, testnet: config.settings.testnet)
         self.ethApi = EthApi(rpc: config.providers.ethRpc, chainIdOverride: config.providers.ethChainId)
         self.explorerApi = ExplorerApi(explorerApiKey: config.providers.explorerApiKey)
         self.tronApi = TronApi(base: config.providers.tronApiBase, apiKey: config.providers.tronApiKey, testnet: config.settings.testnet)
-        rebuildRuntimes()
+        rebuildRuntimes(recordPendingResets: false)
     }
 
     private func invalidateTronOverviewCache(for address: String) {
@@ -500,11 +809,31 @@ final class MonitorEngine {
     /// Machine-local guard set when pulling an iCloud-synced config authored by another Mac
     /// whose `autoSweepMaster` is enabled — prevents dual-Mac concurrent sweeps without mutating
     /// the shared config file or bouncing writes back to iCloud.
-    var suppressAutoSweepLocally = false {
-        didSet {
-            if suppressAutoSweepLocally {
-                prunePendingApprovals()
+    private var _suppressAutoSweepLocally = false
+    var suppressAutoSweepLocally: Bool {
+        get { _suppressAutoSweepLocally }
+        set { setSuppressAutoSweepLocally(newValue, recordPendingReset: true) }
+    }
+
+    func setSuppressAutoSweepLocally(_ newValue: Bool, recordPendingReset: Bool = true) {
+        let oldValue = _suppressAutoSweepLocally
+        _suppressAutoSweepLocally = newValue
+        if newValue != oldValue {
+            if recordPendingReset {
+                pendingResetAllTriggers = true
             }
+            for id in runtimesByID.keys {
+                if var rt = runtimesByID[id] {
+                    rt.consecutiveTriggers = 0
+                    if newValue {
+                        rt.pendingAutoTransferApproval = false
+                    }
+                    runtimesByID[id] = rt
+                }
+            }
+        }
+        if newValue {
+            prunePendingApprovals()
         }
     }
 
@@ -635,6 +964,8 @@ final class MonitorEngine {
     /// Stops periodic monitoring, cancels idle sleep & wake refresh, clears sensitive in-memory runtime keys,
     /// and prevents further ticks until `start()` is called again (e.g. after vault unlock).
     func stop() {
+        lifecycleEpoch &+= 1
+        lastTickSkippedDueToProcessLock = false
         loopTask?.cancel()
         loopTask = nil
         sleepTask?.cancel()
@@ -646,7 +977,7 @@ final class MonitorEngine {
         pendingTick = false
         sleepInterruptedForReschedule = false
         priceFetchToken += 1
-        refreshConfig(AppConfig(), triggerRefresh: false)
+        refreshConfig(AppConfig(), triggerRefresh: false, recordPendingReset: false)
         runtimesByID.removeAll()
         onStateChange?()
     }
@@ -710,6 +1041,10 @@ final class MonitorEngine {
         errorRecoveryAttempts = 0
         recentTronOverviews.removeAll()
         blockscoutCooldownUntil = nil
+        if isAnyTransferRunning || isTicking {
+            pendingTick = true
+            return
+        }
         wakeRefreshTask?.cancel()
         wakeRefreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -726,7 +1061,7 @@ final class MonitorEngine {
     /// cached balance/history when identity fields (chain/address/token) change,
     /// and only triggers an immediate balance tick when network/wallet data actually changed
     /// AND the monitoring loop is actively running (preventing double-ticks on unlock or stop).
-    func refreshConfig(_ newConfig: AppConfig, triggerRefresh: Bool = true) {
+    func refreshConfig(_ newConfig: AppConfig, triggerRefresh: Bool = true, recordPendingReset: Bool = true) {
         let oldConfig = self.config
         let sanitized = newConfig.sanitized()
         let oldWalletMap = Dictionary(oldConfig.wallets.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -803,11 +1138,19 @@ final class MonitorEngine {
         ethApi = EthApi(rpc: self.config.providers.ethRpc, chainIdOverride: self.config.providers.ethChainId)
         explorerApi = ExplorerApi(explorerApiKey: self.config.providers.explorerApiKey)
         tronApi = TronApi(base: self.config.providers.tronApiBase, apiKey: self.config.providers.tronApiKey, testnet: self.config.settings.testnet)
-        rebuildRuntimes(resetHistory: endpointProvidersChanged || testnetChanged, resetNetworkChains: resetNetworkChains)
+        rebuildRuntimes(
+            resetHistory: endpointProvidersChanged || testnetChanged,
+            resetNetworkChains: resetNetworkChains,
+            recordPendingResets: recordPendingReset
+        )
         if autoModeChanged {
+            if recordPendingReset {
+                pendingResetAllTriggers = true
+            }
             for id in runtimesByID.keys {
                 if var rt = runtimesByID[id] {
                     rt.pendingAutoTransferApproval = false
+                    rt.consecutiveTriggers = 0
                     runtimesByID[id] = rt
                 }
             }
@@ -838,16 +1181,25 @@ final class MonitorEngine {
         onStateChange?()
         guard triggerRefresh, loopTask != nil, !AppConfig.isLocked else { return }
         if endpointProvidersChanged || priceProviderChanged || testnetChanged || needsWalletRefresh {
-            pendingRefreshTask?.cancel()
-            pendingRefreshTask = Task { [weak self] in
-                guard let self, !Task.isCancelled, !AppConfig.isLocked else { return }
-                await self.tick()
+            if isAnyTransferRunning || isTicking {
+                pendingTick = true
+            } else {
+                pendingRefreshTask?.cancel()
+                pendingRefreshTask = Task { [weak self] in
+                    guard let self, !Task.isCancelled, !AppConfig.isLocked else { return }
+                    await self.tick()
+                }
             }
         } else if fiatChanged {
-            pendingRefreshTask?.cancel()
-            pendingRefreshTask = Task { [weak self] in
-                guard let self, !Task.isCancelled, !AppConfig.isLocked else { return }
-                await self.refreshPricesOnly()
+            // Never cancel an active full-tick refresh or transfer for a price-only fiat switch.
+            if isAnyTransferRunning || isTicking {
+                pendingTick = true
+            } else {
+                pendingRefreshTask?.cancel()
+                pendingRefreshTask = Task { [weak self] in
+                    guard let self, !Task.isCancelled, !AppConfig.isLocked else { return }
+                    await self.refreshPricesOnly()
+                }
             }
         }
     }
@@ -940,7 +1292,11 @@ final class MonitorEngine {
         }
     }
 
-    private func rebuildRuntimes(resetHistory: Bool = false, resetNetworkChains: Set<Chain> = []) {
+    private func rebuildRuntimes(
+        resetHistory: Bool = false,
+        resetNetworkChains: Set<Chain> = [],
+        recordPendingResets: Bool = true
+    ) {
         let currentEvmSym = effectiveEvmChainId.map { EVMNetworkPreset.metadata(for: $0).nativeSymbol }
         var new: [String: WalletRuntime] = [:]
         for wallet in config.wallets {
@@ -960,6 +1316,10 @@ final class MonitorEngine {
                     || oldConfig.token?.decimals != wallet.token?.decimals
                     || existing.resolved.error != resolved.error
                 if identityChanged {
+                    if recordPendingResets {
+                        pendingTriggerResetIDs.insert(wallet.id)
+                        pendingFailureResetIDs.insert(wallet.id)
+                    }
                     var fresh = WalletRuntime(configID: wallet.id, resolved: resolved)
                     fresh.evmNativeSymbol = (wallet.chain == .eth) ? currentEvmSym : nil
                     if !networkChanged && oldConfig.chain == wallet.chain && existing.resolved.address == resolved.address {
@@ -990,15 +1350,18 @@ final class MonitorEngine {
                     } else if existing.status != .sweeping && existing.status != .error {
                         existing.status = restoredStatus(for: existing)
                     }
-                    if oldConfig.threshold != wallet.threshold || oldConfig.sweepMode != wallet.sweepMode {
-                        existing.consecutiveTriggers = 0
-                    }
                     if oldConfig.threshold != wallet.threshold
                         || oldConfig.sweepMode != wallet.sweepMode
+                        || oldConfig.enabled != wallet.enabled
+                        || oldConfig.sweepEnabled != wallet.sweepEnabled
                         || oldConfig.targetAddress != wallet.targetAddress
                         || oldConfig.nativeGasReserve != wallet.nativeGasReserve
                         || oldConfig.includeExtraTokensOnAutoTransfer != wallet.includeExtraTokensOnAutoTransfer {
+                        existing.consecutiveTriggers = 0
                         existing.pendingAutoTransferApproval = false
+                        if recordPendingResets {
+                            pendingTriggerResetIDs.insert(wallet.id)
+                        }
                     }
                     if oldConfig.priceId != wallet.priceId
                         || oldConfig.token?.priceId != wallet.token?.priceId
@@ -1011,6 +1374,9 @@ final class MonitorEngine {
                         || (oldConfig.autoTransferPausedReason != nil && wallet.autoTransferPausedReason == nil) {
                         existing.consecutiveAutoFailures = 0
                         loggedNotReadyByWalletID.removeValue(forKey: wallet.id)
+                        if recordPendingResets {
+                            pendingFailureResetIDs.insert(wallet.id)
+                        }
                     }
                     new[wallet.id] = existing
                 }
@@ -1027,6 +1393,12 @@ final class MonitorEngine {
                     rt.status = .queryOnly
                 }
                 new[wallet.id] = rt
+            }
+        }
+        if recordPendingResets {
+            for removedID in runtimesByID.keys where new[removedID] == nil {
+                pendingTriggerResetIDs.insert(removedID)
+                pendingFailureResetIDs.insert(removedID)
             }
         }
         runtimesByID = new
@@ -1053,14 +1425,28 @@ final class MonitorEngine {
         rescheduleSleepOnly()
     }
 
+    /// Schedules a tracked delayed refresh stored in `pendingRefreshTask` so `stop()` / `lockVault()`
+    /// always cancels it cleanly (unlike detached untracked Tasks).
+    func scheduleDelayedRefresh(seconds: UInt64) {
+        pendingRefreshTask?.cancel()
+        let startEpoch = lifecycleEpoch
+        pendingRefreshTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            guard let self, !Task.isCancelled, !AppConfig.isLocked, self.lifecycleEpoch == startEpoch else { return }
+            await self.refreshNow()
+        }
+    }
+
     /// Runs a strictly read-only balance + price discovery pass (NO Phase 2 auto-transfers).
     /// Serialized through `isTicking` so it can never overlap concurrently with a full `tick()`.
     func runReadOnlyTick() async {
+        let startEpoch = lifecycleEpoch
         while isTicking {
             await withCheckedContinuation { cont in
                 tickWaiters.append(cont)
             }
         }
+        guard !Task.isCancelled, lifecycleEpoch == startEpoch else { return }
         isTicking = true
         defer {
             isTicking = false
@@ -1069,7 +1455,7 @@ final class MonitorEngine {
             for w in waiters { w.resume() }
         }
         recentTronOverviews.removeAll()
-        await runSingleTick(allowAutoTransfer: false)
+        await runSingleTick(allowAutoTransfer: false, expectedEpoch: startEpoch)
     }
 
     /// Runs a single read-only balance + price discovery pass and returns runtimes + deduplicated total.
@@ -1079,6 +1465,7 @@ final class MonitorEngine {
     }
 
     func tick() async {
+        let startEpoch = lifecycleEpoch
         let requiredEpoch = startedFullTickEpoch &+ 1
         if isTicking {
             pendingTick = true
@@ -1087,7 +1474,7 @@ final class MonitorEngine {
                     tickWaiters.append(cont)
                 }
             }
-            if completedFullTickEpoch >= requiredEpoch || Task.isCancelled {
+            if completedFullTickEpoch >= requiredEpoch || Task.isCancelled || lifecycleEpoch != startEpoch {
                 return
             }
         }
@@ -1102,12 +1489,18 @@ final class MonitorEngine {
         repeat {
             pendingTick = false
             startedFullTickEpoch &+= 1
-            await runSingleTick(allowAutoTransfer: true)
-            completedFullTickEpoch = startedFullTickEpoch
-        } while pendingTick && !Task.isCancelled
+            await runSingleTick(allowAutoTransfer: true, expectedEpoch: startEpoch)
+            if lifecycleEpoch == startEpoch && !Task.isCancelled {
+                completedFullTickEpoch = startedFullTickEpoch
+            }
+        } while pendingTick && !Task.isCancelled && lifecycleEpoch == startEpoch
     }
 
-    private func runSingleTick(allowAutoTransfer: Bool) async {
+    private func runSingleTick(allowAutoTransfer: Bool, expectedEpoch: UInt64? = nil) async {
+        let tickEpoch = expectedEpoch ?? lifecycleEpoch
+        if allowAutoTransfer {
+            lastTickSkippedDueToProcessLock = false
+        }
         guard !config.wallets.isEmpty else {
             onStateChange?()
             return
@@ -1120,6 +1513,19 @@ final class MonitorEngine {
         let startTestnet = config.settings.testnet
         let startDryRun = config.settings.sweepDryRun
 
+        if allowAutoTransfer {
+            guard acquireProcessLockIfNeeded() else {
+                lastTickSkippedDueToProcessLock = true
+                eventLog.log("warn", "检测到另一 CryptoSweep 进程正在执行监测/自动转账，已跳过本次轮询以防并发重复广播")
+                return
+            }
+        }
+        defer {
+            if allowAutoTransfer {
+                releaseProcessLockIfNeeded()
+            }
+        }
+
         // Phase 1: refresh primary balances + discover other token holdings on each address first,
         // so sweep decisions see fresh data and all CoinGecko IDs can be fetched in a single batch.
         var tronOverviewCache: [String: (overview: TronApi.AccountOverview, fetchedAt: Date)] = [:]
@@ -1127,6 +1533,7 @@ final class MonitorEngine {
         var seenSnapshotIDs: Set<String> = []
         let snapshotIDs = config.wallets.map(\.id).filter { seenSnapshotIDs.insert($0).inserted }
         for id in snapshotIDs {
+            if Task.isCancelled || lifecycleEpoch != tickEpoch { return }
             guard var rt = runtimesByID[id] else { continue }
             if !rt.config.enabled {
                 rt.status = .disabled
@@ -1139,8 +1546,14 @@ final class MonitorEngine {
                 runtimesByID[id] = rt
                 continue
             }
-            await updateBalance(walletID: id, tronOverviewCache: &tronOverviewCache, ethTokenCache: &ethTokenCache)
+            await updateBalance(
+                walletID: id,
+                expectedEpoch: tickEpoch,
+                tronOverviewCache: &tronOverviewCache,
+                ethTokenCache: &ethTokenCache
+            )
         }
+        if Task.isCancelled || lifecycleEpoch != tickEpoch { return }
 
         // Phase 1b: batch-fetch CoinGecko fiat quotes for primary assets + verified extra holdings.
         priceFetchToken &+= 1
@@ -1164,6 +1577,7 @@ final class MonitorEngine {
         }
         if needsTetherFX { priceIDs.insert("tether") }
         let prices = await priceService.prices(ids: Array(priceIDs), fiat: activeFiat)
+        if Task.isCancelled || lifecycleEpoch != tickEpoch { return }
 
         // Guard against stale fiat currency, price provider switches, or superseded price fetches.
         let priceContextValid = config.settings.fiatCurrency == activeFiat
@@ -1182,7 +1596,7 @@ final class MonitorEngine {
             || config.providers.tronApiBase != startTronBase
             || config.settings.testnet != startTestnet
 
-        if allowAutoTransfer && !networkSwitchedMidTick {
+        if allowAutoTransfer && !networkSwitchedMidTick && !Task.isCancelled && lifecycleEpoch == tickEpoch {
             // Phase 2: evaluate thresholds and sweep (strictly against primary asset).
             // Order token wallets BEFORE native wallets so gas coin is never drained before sibling tokens leave.
             let phase2IDs = snapshotIDs.sorted { lhsID, rhsID in
@@ -1194,6 +1608,7 @@ final class MonitorEngine {
             var sweptAddressKeysInTick: Set<String> = []
             var blockedNativeAddressKeysInTick: Set<String> = []
             for id in phase2IDs {
+                if Task.isCancelled || lifecycleEpoch != tickEpoch { break }
                 // Abort remainder of Phase 2 if dry-run or network/RPC endpoints toggled mid-loop,
                 // so a tick that began in dry-run (or on another network) never silently pivots to live broadcasts.
                 if config.settings.sweepDryRun != startDryRun
@@ -1289,6 +1704,7 @@ final class MonitorEngine {
 
     private func updateBalance(
         walletID: String,
+        expectedEpoch: UInt64,
         tronOverviewCache: inout [String: (overview: TronApi.AccountOverview, fetchedAt: Date)],
         ethTokenCache: inout [String: (balances: [BlockscoutTokenBalance], fetchedAt: Date)]
     ) async {
@@ -1465,6 +1881,7 @@ final class MonitorEngine {
                 }
             }
             try Task.checkCancellation()
+            guard !AppConfig.isLocked, lifecycleEpoch == expectedEpoch else { return }
             // Full stale-context guard: reject results if wallet identity, token contract/decimals,
             // RPC/providers, testnet flag, or transfer activity changed while the balance query was in flight.
             guard var latest = runtimesByID[walletID] else { return }
@@ -1547,6 +1964,7 @@ final class MonitorEngine {
         } catch let nsErr as NSError where nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
             return
         } catch {
+            guard !Task.isCancelled, !AppConfig.isLocked, lifecycleEpoch == expectedEpoch else { return }
             guard var latest = runtimesByID[walletID] else { return }
             let contextUnchanged = (startRevision == configRevision) || (
                 latest.config.chain == chain
@@ -1566,6 +1984,7 @@ final class MonitorEngine {
             }
             latest.lastError = error.localizedDescription
             latest.lastQueryError = error.localizedDescription
+            latest.consecutiveTriggers = 0
             latest.pendingAutoTransferApproval = false
             latest.status = .error
             runtimesByID[walletID] = latest
@@ -1762,6 +2181,7 @@ final class MonitorEngine {
 
     func resetAutoTransferFailures(walletID: String) {
         loggedNotReadyByWalletID.removeValue(forKey: walletID)
+        pendingFailureResetIDs.insert(walletID)
         if var rt = runtimesByID[walletID] {
             rt.consecutiveAutoFailures = 0
             runtimesByID[walletID] = rt
@@ -1852,7 +2272,8 @@ final class MonitorEngine {
             rt: rt,
             settings: settings,
             allWallets: config.wallets,
-            addressBook: config.addressBook
+            addressBook: config.addressBook,
+            resolvedByID: resolvedWalletsByID
         )
         guard readiness.isReady, let target = readiness.resolvedTarget else {
             let reason = readiness.issues.first ?? "自动转账配置未就绪"
@@ -1940,6 +2361,24 @@ final class MonitorEngine {
             eventLog.log("warn", "无法转出 [\(rt.displayName)]：未绑定有效的收款目标钱包（\(validation.message)）")
             return false
         }
+        // Prevent sweeping into another auto-sweeping wallet (loop risk) or draining native gas needed by sibling token wallets.
+        let targetKey = Self.normalizedAddressKey(targetTrim, baseChain: rt.baseChain)
+        let resolvedMap = resolvedWalletsByID
+        for other in config.wallets where other.id != rt.config.id && other.sweepEnabled && WalletGenerator.baseChain(for: other.chain) == rt.baseChain {
+            let otherAddr = resolvedMap[other.id]?.address ?? WalletResolver.resolve(other, testnet: config.settings.testnet).address
+            if !otherAddr.isEmpty && Self.normalizedAddressKey(otherAddr, baseChain: rt.baseChain) == targetKey {
+                let otherLabel = other.name.isEmpty ? Format.shortAddress(otherAddr) : other.name
+                eventLog.log("warn", "无法转出 [\(rt.displayName)]：目标钱包「\(otherLabel)」开启了自动转出，已拦截以防循环转账")
+                return false
+            }
+        }
+        if !config.settings.sweepDryRun && (rt.config.chain == .eth || rt.config.chain == .tron) && !rt.resolved.address.isEmpty {
+            let addrKey = Self.addressLockKey(baseChain: rt.baseChain, address: rt.resolved.address)
+            if hasBlockingSiblingTokenWallet(addressKey: addrKey, excludingWalletID: walletID) {
+                eventLog.log("warn", "无法转出 [\(rt.displayName)]：同地址存在待转出或状态未确认的代币钱包，已中止原生币转出以避免抽干 Gas/能量")
+                return false
+            }
+        }
         if rt.config.includeExtraTokensOnAutoTransfer && (rt.config.chain == .eth || rt.config.chain == .tron) {
             guard rt.lastChecked != nil, rt.lastQueryError == nil, !rt.extraHoldingsDiscoveryFailed else {
                 eventLog.log("warn", "无法转出 [\(rt.displayName)]：余额或同地址附属代币发现查询失败，已中止原生币转出以避免抽干 Gas/能量")
@@ -1950,6 +2389,11 @@ final class MonitorEngine {
             eventLog.log("warn", "无法转出 [\(rt.displayName)]：余额低于或等于原生币保底 Gas 留存")
             return false
         }
+        guard acquireProcessLockIfNeeded() else {
+            eventLog.log("warn", "无法转出 [\(rt.displayName)]：检测到另一 CryptoSweep 进程正在执行转账，已跳过以防重复广播")
+            return false
+        }
+        defer { releaseProcessLockIfNeeded() }
         let outcome = await performAutoTransfer(walletID: walletID, target: targetTrim, manual: true)
         return outcome == .succeededReal || outcome == .succeededDryRun
     }
@@ -1984,14 +2428,15 @@ final class MonitorEngine {
         excludingSource sourceAddress: String,
         wallets: [WalletConfig],
         addressBook: [AddressBookEntry],
-        testnet: Bool
+        testnet: Bool,
+        resolvedByID: [String: ResolvedWallet]? = nil
     ) -> [SavedDestination] {
         let srcKey = sourceAddress.isEmpty ? "" : normalizedAddressKey(sourceAddress, baseChain: baseChain)
         var seen: Set<String> = []
         var walletDests: [SavedDestination] = []
 
         for w in wallets where WalletGenerator.baseChain(for: w.chain) == baseChain {
-            let resolved = WalletResolver.resolve(w, testnet: testnet)
+            let resolved = resolvedByID?[w.id] ?? WalletResolver.resolve(w, testnet: testnet)
             guard resolved.error == nil, !resolved.address.isEmpty else { continue }
             let key = normalizedAddressKey(resolved.address, baseChain: baseChain)
             guard key != srcKey, !seen.contains(key) else { continue }
@@ -2038,7 +2483,9 @@ final class MonitorEngine {
         rt: WalletRuntime,
         settings: Settings,
         allWallets: [WalletConfig],
-        addressBook: [AddressBookEntry] = []
+        addressBook: [AddressBookEntry] = [],
+        resolvedByID: [String: ResolvedWallet]? = nil,
+        previewCanSign: Bool? = nil
     ) -> AutoTransferReadiness {
         var issues: [String] = []
         var warnings: [String] = []
@@ -2048,15 +2495,32 @@ final class MonitorEngine {
         if rt.config.isVault {
             issues.append("收款冷钱包默认禁止自动转出（防止循环互转）")
         }
+        let effectiveCanSweep = previewCanSign ?? rt.resolved.canSweep
         if rt.resolved.error != nil {
             issues.append("钱包配置无效，请先修复")
-        } else if !rt.resolved.canSweep {
+        } else if !effectiveCanSweep {
             issues.append("仅查询钱包（无私钥），无法自动转出")
         }
         if rt.config.threshold <= 0 {
             issues.append("未设置触发阈值（需大于 0）")
-        } else if (rt.config.chain == .eth || rt.config.chain == .tron) && rt.config.nativeGasReserve >= rt.config.threshold {
-            issues.append("原生币保底 Gas 留存（\(String(format: "%g", rt.config.nativeGasReserve))）必须小于触发阈值（\(String(format: "%g", rt.config.threshold))）")
+        } else if let threshRaw = rt.thresholdRaw, !threshRaw.isZero {
+            if rt.config.chain == .btc && rt.config.sweepMode == .excess && threshRaw < U256(TxService.btcDustSats) {
+                issues.append("BTC 保留阈值模式要求触发阈值 ≥ 0.00000546 BTC（546 sat 粉尘下限）")
+            }
+            if rt.config.chain == .eth || rt.config.chain == .tron {
+                let nativeDecimals = (rt.config.chain == .eth) ? 18 : 6
+                if rt.config.nativeGasReserve > 0 {
+                    if let reserveRaw = U256.fromDisplay(rt.config.nativeGasReserve, decimals: nativeDecimals) {
+                        if rt.config.nativeGasReserve >= rt.config.threshold || reserveRaw >= threshRaw {
+                            issues.append("原生币保底 Gas 留存（\(String(format: "%g", rt.config.nativeGasReserve))）必须严格小于触发阈值（\(String(format: "%g", rt.config.threshold))）")
+                        }
+                    } else {
+                        issues.append("原生币保底 Gas 留存数值过小（低于最小精度单位）")
+                    }
+                }
+            }
+        } else {
+            issues.append("触发阈值过小（低于链上最小精度单位）或数值无效")
         }
 
         // Prevent incoming-target loop: if another auto-transfer wallet already sends to THIS wallet.
@@ -2085,7 +2549,7 @@ final class MonitorEngine {
                 resolvedTarget = targetTrim
                 let targetKey = normalizedAddressKey(targetTrim, baseChain: rt.baseChain)
                 for other in allWallets where other.id != rt.config.id && WalletGenerator.baseChain(for: other.chain) == rt.baseChain {
-                    let otherRes = WalletResolver.resolve(other, testnet: settings.testnet)
+                    let otherRes = resolvedByID?[other.id] ?? WalletResolver.resolve(other, testnet: settings.testnet)
                     var candidateAddrs: [String] = []
                     if otherRes.error == nil, !otherRes.address.isEmpty {
                         candidateAddrs.append(otherRes.address)
@@ -2124,7 +2588,7 @@ final class MonitorEngine {
         }
         if rt.config.chain == .trc20 || (rt.config.chain == .tron && rt.config.includeExtraTokensOnAutoTransfer) {
             if settings.tronFeeLimitSun == 0 {
-                warnings.append("TRON 手续费上限为 0 sun，若可用能量不足 65,000 将跳过自动转出")
+                issues.append("TRON 手续费上限 (fee_limit) 为 0，TRC20 合约调用将被链上拒绝，请在设置中调高（建议 ≥ 65,000,000 sun）")
             }
         }
         if rt.config.chain == .erc20 {
@@ -2318,7 +2782,7 @@ final class MonitorEngine {
         }()
 
         var newWallet = WalletConfig()
-        newWallet.name = trimmedName.isEmpty ? "\(chainTag) 收款冷钱包 \(Self.shortTimestamp.string(from: Date()))" : trimmedName
+        newWallet.name = trimmedName.isEmpty ? "\(chainTag) 收款冷钱包 \(Self.makeShortTimestampFormatter().string(from: Date()))" : trimmedName
         newWallet.chain = generated.chain
         newWallet.mnemonic = generated.mnemonic
         newWallet.privateKey = generated.privateKeyHex
@@ -2328,7 +2792,7 @@ final class MonitorEngine {
         newWallet.verifiedLocally = false
         newWallet.generated = true
         newWallet.generatedBy = forSourceWalletID ?? ""
-        newWallet.generatedAt = Self.isoFormatter.string(from: Date())
+        newWallet.generatedAt = Self.makeISOFormatter().string(from: Date())
         newWallet.enabled = true
 
         // Steps 1 & 2: Cryptographic derivation + Secp256k1 sign/verify/recover self-check.
@@ -2342,8 +2806,21 @@ final class MonitorEngine {
             return WalletGenerator.VerificationReport(wallet: newWallet, address: generated.address, steps: steps, warning: nil)
         }
 
-        // Persist locally & Step 3: Real disk read-back verification.
-        let prevRawData = try? Data(contentsOf: AppConfig.configURL)
+        // Persist locally & Step 3: Real disk read-back verification (fail closed on non-ENOENT read errors!).
+        let prevRawData: Data?
+        do {
+            prevRawData = try AppConfig.readExistingData(at: AppConfig.configURL)
+        } catch {
+            steps.append(WalletGenerator.VerificationStep(
+                id: "disk",
+                title: "本地持久化回读校验",
+                passed: false,
+                isAdvisory: false,
+                detail: "无法读取原配置文件，已中止保存以避免覆盖：\(error.localizedDescription)"
+            ))
+            eventLog.log("error", "保存新建冷钱包失败（无法读取原配置）: \(error.localizedDescription)")
+            return WalletGenerator.VerificationReport(wallet: newWallet, address: generated.address, steps: steps, warning: nil)
+        }
         var persistedConfig = config
         persistedConfig.upsert(newWallet)
         do {
@@ -2526,7 +3003,7 @@ final class MonitorEngine {
         }
         if asset.baseChain == .tron && !asset.isNative {
             if tronFeeLimitSun == 0 {
-                return .available(warning: "当前 TRC20 手续费上限为 0 sun，若未质押/租用能量将失败")
+                return .unavailable(reason: "TRON fee_limit 为 0，TRC20 合约调用将被链上拒绝，请在设置中调高")
             }
             if let native = nativeBalanceRaw, native.isZero {
                 return .available(warning: "当前 TRX 余额为 0，需依赖质押/租用能量才能成功")
@@ -2679,7 +3156,7 @@ final class MonitorEngine {
             value: { item in item.asset.priceCNY.map { item.asset.balanceDisplay * $0 } }
         )
         guard !ordered.isEmpty else { return [] }
-        guard var rt = runtimesByID[walletID] else {
+        guard let rt = runtimesByID[walletID] else {
             return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "未找到该钱包") }
         }
         // Fail closed if the wallet, RPC provider, testnet flag, or dry-run mode changed
@@ -2716,6 +3193,9 @@ final class MonitorEngine {
         guard validation.isValid else {
             return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: validation.message) }
         }
+        guard acquireProcessLockIfNeeded() else {
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "检测到另一 CryptoSweep 进程正在执行转账，请稍候重试") }
+        }
 
         let addrLock = Self.addressLockKey(baseChain: rt.baseChain, address: rt.resolved.address)
         let initialAddress = rt.resolved.address
@@ -2727,20 +3207,29 @@ final class MonitorEngine {
         let initialTestnet = config.settings.testnet
         sweepingIDs.insert(walletID)
         sweepingAddressKeys.insert(addrLock)
-        // LIFO defer order: remove busy locks FIRST, then notify AppModel via onStateChange?()
-        // so `isTransferBusy` is already `false` when syncFromEngine() checks pending relock/resync!
+        // LIFO defer order: (1) remove busy locks, (2) persist final counters & release process lock,
+        // (3) notify AppModel via onStateChange?() — so if syncFromEngine() synchronously runs lockVault()/stop(),
+        // all final cooldowns and reset counters are ALREADY durably flushed to runtime_state.json!
         defer { onStateChange?() }
+        defer {
+            if !initialDryRun && processLockDepth > 1 && processLockEpoch == lifecycleEpoch {
+                persistRuntimeState()
+            }
+            releaseProcessLockIfNeeded()
+        }
         defer {
             sweepingIDs.remove(walletID)
             sweepingAddressKeys.remove(addrLock)
         }
 
-        rt.status = .sweeping
-        rt.lastError = nil
-        if !initialDryRun {
-            rt.pendingAutoTransferApproval = false
+        if var live = runtimesByID[walletID] {
+            live.status = .sweeping
+            live.lastError = nil
+            if !initialDryRun {
+                live.pendingAutoTransferApproval = false
+            }
+            runtimesByID[walletID] = live
         }
-        runtimesByID[walletID] = rt
         onStateChange?()
 
         var results: [BatchTransferOutcomeItem] = []
@@ -2912,7 +3401,7 @@ final class MonitorEngine {
                 lastTxid = outcome.txid
                 if !initialDryRun {
                     let now = Date()
-                    lastSweepAtByAddress[addrLock] = now
+                    recordAddressCooldownAndPersist(addrLock, at: now)
                     invalidateTronOverviewCache(for: initialAddress)
                     if var live = runtimesByID[walletID],
                        isSameTransferContext(
@@ -2955,7 +3444,7 @@ final class MonitorEngine {
         let firstError = results.first(where: { $0.error != nil })?.error
         if !initialDryRun && (anySuccess || attemptedRealBroadcast) {
             invalidateTronOverviewCache(for: initialAddress)
-            lastSweepAtByAddress[addrLock] = Date()
+            recordAddressCooldownAndPersist(addrLock)
             clearPendingApprovals(forAddressKey: addrLock)
         }
         if var updated = runtimesByID[walletID] {
@@ -3143,12 +3632,15 @@ final class MonitorEngine {
 
         sweepingIDs.insert(walletID)
         sweepingAddressKeys.insert(addrLock)
-        // LIFO defer order: remove busy locks FIRST, then notify AppModel via onStateChange?()
-        // so `isTransferBusy` is already `false` when syncFromEngine() checks pending relock/resync!
+        // LIFO defer order: (1) remove busy locks & persist final trigger/failure counters BEFORE
+        // onStateChange?() can synchronously trigger pending lockVault()/stop(), (2) notify AppModel.
         defer { onStateChange?() }
         defer {
             sweepingIDs.remove(walletID)
             sweepingAddressKeys.remove(addrLock)
+            if !dryRun && processLockDepth > 0 && processLockEpoch == lifecycleEpoch {
+                persistRuntimeState()
+            }
         }
 
         rt.status = .sweeping
@@ -3208,6 +3700,26 @@ final class MonitorEngine {
                 return Self.orderedForTransfer(verified, isNative: { _ in false }, value: { $0.valueCNY })
             }()
 
+            // Phase 1 -> Phase 2 live threshold verification for BOTH `.all` and `.excess` auto-transfers
+            // BEFORE on-chain fuel preflight and BEFORE sweeping extra tokens: prevents dropping to 0 ETH/TRX
+            // from tripping fuel-preflight failure penalties and prevents sweeping tokens below threshold.
+            let liveMinThreshold: U256? = !manual ? rt.thresholdRaw : nil
+            let liveMinThresholdStrict = (rt.config.sweepMode == .excess)
+            if let minThresh = liveMinThreshold, !minThresh.isZero, !extraTokensToSend.isEmpty {
+                let livePrimaryRaw: U256
+                if rt.config.chain == .eth, let ethAddr = rt.resolved.ethAddress {
+                    livePrimaryRaw = try await ethApi.balance(address: ethAddr)
+                } else if rt.config.chain == .tron {
+                    livePrimaryRaw = U256(try await tronApi.trxBalance(address: rt.resolved.address))
+                } else {
+                    livePrimaryRaw = rt.balanceRaw
+                }
+                let below = liveMinThresholdStrict ? (livePrimaryRaw <= minThresh) : (livePrimaryRaw < minThresh)
+                if below {
+                    throw TxBelowThresholdError(message: "\(rt.displaySymbol) 实时余额已回落至触发阈值以下，取消自动转账")
+                }
+            }
+
             let includesTRC20 = (rt.config.chain == .trc20) || (rt.config.chain == .tron && !extraTokensToSend.isEmpty)
             let includesERC20 = (rt.config.chain == .erc20) || (rt.config.chain == .eth && !extraTokensToSend.isEmpty)
             try await preflightAutoTransferOnChain(rt: rt, includesTRC20: includesTRC20, includesERC20: includesERC20)
@@ -3219,106 +3731,112 @@ final class MonitorEngine {
                     snapshot: guardSnapshot,
                     manual: manual
                 )
-                if liveRT.config.chain == .eth {
-                    let out = try await TxService.sendETH(
-                        rt: liveRT, isToken: true, contractAddress: token.contract,
-                        symbol: token.symbol, decimals: token.decimals, target: target,
-                        amountMode: .all, excessReserveRaw: nil,
-                        ethApi: ethApi, dryRun: dryRun, logTag: "自动转账", eventLog: eventLog,
-                        nonceOverride: nextEthNonce,
-                        reservedEthWei: reservedEthWei,
-                        initialEthBalanceWei: initialEthBalanceWei,
-                        beforeBroadcast: autoBeforeBroadcast
-                    )
-                    if initialEthBalanceWei == nil, let liveEth = out.liveEthBalanceWei {
-                        initialEthBalanceWei = liveEth
-                    }
-                    if let usedNonce = out.ethUsedNonce {
-                        nextEthNonce = usedNonce &+ 1
-                    }
-                    if let gasCost = out.ethMaxGasCostWei {
-                        reservedEthWei = reservedEthWei.adding(gasCost)
-                    }
-                    broadcastedTxids.append(out.txid)
-                    eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")\(tag)附属代币已广播 [\(liveRT.displayName)] \(out.sentAmountText) → \(out.recipient) (\(out.txid))")
-                    if !dryRun {
-                        let now = Date()
-                        lastSweepAtByAddress[addrLock] = now
-                        invalidateTronOverviewCache(for: initialAddress)
-                        if var cur = runtimesByID[walletID],
-                           isSameTransferContext(
-                               cur,
-                               address: initialAddress,
-                               chain: guardSnapshot.initialChain,
-                               contractKey: guardSnapshot.initialContractKey,
-                               decimals: guardSnapshot.initialDecimals,
-                               providers: guardSnapshot.initialProviders,
-                               testnet: guardSnapshot.initialTestnet
-                           ) {
-                            cur.lastSweepTx = out.txid
-                            cur.lastSweepAt = now
-                            runtimesByID[walletID] = cur
+                do {
+                    if liveRT.config.chain == .eth {
+                        let out = try await TxService.sendETH(
+                            rt: liveRT, isToken: true, contractAddress: token.contract,
+                            symbol: token.symbol, decimals: token.decimals, target: target,
+                            amountMode: .all, excessReserveRaw: nil,
+                            ethApi: ethApi, dryRun: dryRun, logTag: "自动转账", eventLog: eventLog,
+                            nonceOverride: nextEthNonce,
+                            reservedEthWei: reservedEthWei,
+                            initialEthBalanceWei: initialEthBalanceWei,
+                            beforeBroadcast: autoBeforeBroadcast
+                        )
+                        if initialEthBalanceWei == nil, let liveEth = out.liveEthBalanceWei {
+                            initialEthBalanceWei = liveEth
+                        }
+                        if let usedNonce = out.ethUsedNonce {
+                            nextEthNonce = usedNonce &+ 1
+                        }
+                        if let gasCost = out.ethMaxGasCostWei {
+                            reservedEthWei = reservedEthWei.adding(gasCost)
+                        }
+                        broadcastedTxids.append(out.txid)
+                        eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")\(tag)附属代币已广播 [\(liveRT.displayName)] \(out.sentAmountText) → \(out.recipient) (\(out.txid))")
+                        if !dryRun {
+                            let now = Date()
+                            recordAddressCooldownAndPersist(addrLock, at: now)
+                            invalidateTronOverviewCache(for: initialAddress)
+                            if var cur = runtimesByID[walletID],
+                               isSameTransferContext(
+                                   cur,
+                                   address: initialAddress,
+                                   chain: guardSnapshot.initialChain,
+                                   contractKey: guardSnapshot.initialContractKey,
+                                   decimals: guardSnapshot.initialDecimals,
+                                   providers: guardSnapshot.initialProviders,
+                                   testnet: guardSnapshot.initialTestnet
+                               ) {
+                                cur.lastSweepTx = out.txid
+                                cur.lastSweepAt = now
+                                runtimesByID[walletID] = cur
+                            }
+                        }
+                    } else if liveRT.config.chain == .tron {
+                        let out = try await TxService.sendTRON(
+                            rt: liveRT, isToken: true, contractAddress: token.contract,
+                            symbol: token.symbol, decimals: token.decimals, target: target,
+                            amountMode: .all, excessReserveRaw: nil,
+                            settings: config.settings, tronApi: tronApi, dryRun: dryRun,
+                            logTag: "自动转账", eventLog: eventLog,
+                            reservedTrxSun: reservedTrxSun,
+                            initialTrxBalanceSun: initialTrxBalanceSun,
+                            reservedTronEnergy: reservedTronEnergy,
+                            reservedTronBandwidth: reservedTronBandwidth,
+                            initialTronEnergyAvailable: initialTronEnergyAvailable,
+                            initialTronBandwidthAvailable: initialTronBandwidthAvailable,
+                            beforeBroadcast: autoBeforeBroadcast
+                        )
+                        if initialTrxBalanceSun == nil, let liveTrx = out.liveTrxBalanceSun {
+                            initialTrxBalanceSun = liveTrx
+                        }
+                        if initialTronEnergyAvailable == nil, let liveEnergy = out.liveTronEnergyAvailable {
+                            initialTronEnergyAvailable = liveEnergy
+                        }
+                        if initialTronBandwidthAvailable == nil, let liveBw = out.liveTronBandwidthAvailable {
+                            initialTronBandwidthAvailable = liveBw
+                        }
+                        if let burnSun = out.tronEstimatedBurnSun {
+                            reservedTrxSun = TxService.safeAddUInt64(reservedTrxSun, burnSun) ?? UInt64.max
+                        }
+                        if let energyUsed = out.tronEstimatedEnergyUsed, energyUsed > 0 {
+                            let (sum, ov) = reservedTronEnergy.addingReportingOverflow(energyUsed)
+                            reservedTronEnergy = ov ? Int64.max : sum
+                        }
+                        if let bwUsed = out.tronEstimatedBandwidthUsed, bwUsed > 0 {
+                            let (sum, ov) = reservedTronBandwidth.addingReportingOverflow(bwUsed)
+                            reservedTronBandwidth = ov ? Int64.max : sum
+                        }
+                        broadcastedTxids.append(out.txid)
+                        eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")\(tag)附属代币已广播 [\(liveRT.displayName)] \(out.sentAmountText) → \(out.recipient) (\(out.txid))")
+                        if !dryRun {
+                            let now = Date()
+                            recordAddressCooldownAndPersist(addrLock, at: now)
+                            invalidateTronOverviewCache(for: initialAddress)
+                            if var cur = runtimesByID[walletID],
+                               isSameTransferContext(
+                                   cur,
+                                   address: initialAddress,
+                                   chain: guardSnapshot.initialChain,
+                                   contractKey: guardSnapshot.initialContractKey,
+                                   decimals: guardSnapshot.initialDecimals,
+                                   providers: guardSnapshot.initialProviders,
+                                   testnet: guardSnapshot.initialTestnet
+                               ) {
+                                cur.lastSweepTx = out.txid
+                                cur.lastSweepAt = now
+                                runtimesByID[walletID] = cur
+                            }
                         }
                     }
-                } else if liveRT.config.chain == .tron {
-                    let out = try await TxService.sendTRON(
-                        rt: liveRT, isToken: true, contractAddress: token.contract,
-                        symbol: token.symbol, decimals: token.decimals, target: target,
-                        amountMode: .all, excessReserveRaw: nil,
-                        settings: config.settings, tronApi: tronApi, dryRun: dryRun,
-                        logTag: "自动转账", eventLog: eventLog,
-                        reservedTrxSun: reservedTrxSun,
-                        initialTrxBalanceSun: initialTrxBalanceSun,
-                        reservedTronEnergy: reservedTronEnergy,
-                        reservedTronBandwidth: reservedTronBandwidth,
-                        initialTronEnergyAvailable: initialTronEnergyAvailable,
-                        initialTronBandwidthAvailable: initialTronBandwidthAvailable,
-                        beforeBroadcast: autoBeforeBroadcast
-                    )
-                    if initialTrxBalanceSun == nil, let liveTrx = out.liveTrxBalanceSun {
-                        initialTrxBalanceSun = liveTrx
-                    }
-                    if initialTronEnergyAvailable == nil, let liveEnergy = out.liveTronEnergyAvailable {
-                        initialTronEnergyAvailable = liveEnergy
-                    }
-                    if initialTronBandwidthAvailable == nil, let liveBw = out.liveTronBandwidthAvailable {
-                        initialTronBandwidthAvailable = liveBw
-                    }
-                    if let burnSun = out.tronEstimatedBurnSun {
-                        reservedTrxSun = TxService.safeAddUInt64(reservedTrxSun, burnSun) ?? UInt64.max
-                    }
-                    if let energyUsed = out.tronEstimatedEnergyUsed, energyUsed > 0 {
-                        let (sum, ov) = reservedTronEnergy.addingReportingOverflow(energyUsed)
-                        reservedTronEnergy = ov ? Int64.max : sum
-                    }
-                    if let bwUsed = out.tronEstimatedBandwidthUsed, bwUsed > 0 {
-                        let (sum, ov) = reservedTronBandwidth.addingReportingOverflow(bwUsed)
-                        reservedTronBandwidth = ov ? Int64.max : sum
-                    }
-                    broadcastedTxids.append(out.txid)
-                    eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")\(tag)附属代币已广播 [\(liveRT.displayName)] \(out.sentAmountText) → \(out.recipient) (\(out.txid))")
                     if !dryRun {
-                        let now = Date()
-                        lastSweepAtByAddress[addrLock] = now
-                        invalidateTronOverviewCache(for: initialAddress)
-                        if var cur = runtimesByID[walletID],
-                           isSameTransferContext(
-                               cur,
-                               address: initialAddress,
-                               chain: guardSnapshot.initialChain,
-                               contractKey: guardSnapshot.initialContractKey,
-                               decimals: guardSnapshot.initialDecimals,
-                               providers: guardSnapshot.initialProviders,
-                               testnet: guardSnapshot.initialTestnet
-                           ) {
-                            cur.lastSweepTx = out.txid
-                            cur.lastSweepAt = now
-                            runtimesByID[walletID] = cur
-                        }
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
                     }
-                }
-                if !dryRun {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                } catch let emptyErr as TxEmptyBalanceError {
+                    // Indexed explorer lagged behind on-chain head: extra token is already empty -> skip cleanly.
+                    eventLog.log("info", "[\(liveRT.displayName)] 附属代币 \(token.symbol) 链上实时余额为 0（索引延迟），已跳过：\(emptyErr.message)")
+                    continue
                 }
             }
 
@@ -3333,6 +3851,8 @@ final class MonitorEngine {
             case .btc:
                 primaryTxid = try await sweepBTC(
                     liveRT, target: target, dryRun: dryRun, manual: manual,
+                    minThresholdRaw: liveMinThreshold,
+                    minThresholdStrict: liveMinThresholdStrict,
                     beforeBroadcast: autoBeforeBroadcast
                 )
             case .eth, .erc20:
@@ -3342,6 +3862,8 @@ final class MonitorEngine {
                     initialEthBalanceWei: initialEthBalanceWei,
                     startProviders: guardSnapshot.initialProviders,
                     startTestnet: guardSnapshot.initialTestnet,
+                    minThresholdRaw: liveMinThreshold,
+                    minThresholdStrict: liveMinThresholdStrict,
                     beforeBroadcast: autoBeforeBroadcast
                 )
             case .tron, .trc20:
@@ -3355,6 +3877,8 @@ final class MonitorEngine {
                     initialTronBandwidthAvailable: initialTronBandwidthAvailable,
                     startProviders: guardSnapshot.initialProviders,
                     startTestnet: guardSnapshot.initialTestnet,
+                    minThresholdRaw: liveMinThreshold,
+                    minThresholdStrict: liveMinThresholdStrict,
                     beforeBroadcast: autoBeforeBroadcast
                 )
             }
@@ -3362,7 +3886,7 @@ final class MonitorEngine {
 
             if !dryRun {
                 invalidateTronOverviewCache(for: initialAddress)
-                lastSweepAtByAddress[addrLock] = Date()
+                recordAddressCooldownAndPersist(addrLock)
                 clearPendingApprovals(forAddressKey: addrLock)
             }
             guard var updated = runtimesByID[walletID] else {
@@ -3422,12 +3946,45 @@ final class MonitorEngine {
             }
             onStateChange?()
             return dryRun ? .succeededDryRun : .succeededReal
+        } catch let belowErr as TxBelowThresholdError {
+            // Primary asset dropped below threshold between Phase 1 and Phase 2: abort cleanly without circuit breaker.
+            if !dryRun && attemptedRealBroadcast {
+                invalidateTronOverviewCache(for: initialAddress)
+                recordAddressCooldownAndPersist(addrLock)
+                clearPendingApprovals(forAddressKey: addrLock)
+            }
+            eventLog.log("info", "\(tag)已跳过 [\(rt.displayName)]：\(belowErr.message)")
+            if var updated = runtimesByID[walletID] {
+                updated.consecutiveTriggers = 0
+                updated.pendingAutoTransferApproval = false
+                if updated.status == .sweeping {
+                    updated.status = restoredStatus(for: updated)
+                }
+                runtimesByID[walletID] = updated
+            }
+            onStateChange?()
+            return (!dryRun && attemptedRealBroadcast) ? .failedAfterAttempt : .skipped
+        } catch is CancellationError {
+            if !dryRun && attemptedRealBroadcast {
+                invalidateTronOverviewCache(for: initialAddress)
+                recordAddressCooldownAndPersist(addrLock)
+                clearPendingApprovals(forAddressKey: addrLock)
+            }
+            eventLog.log("info", "\(tag)已取消 [\(rt.displayName)]")
+            if var updated = runtimesByID[walletID] {
+                if updated.status == .sweeping {
+                    updated.status = restoredStatus(for: updated)
+                }
+                runtimesByID[walletID] = updated
+            }
+            onStateChange?()
+            return (!dryRun && attemptedRealBroadcast) ? .failedAfterAttempt : .skipped
         } catch let abortErr as TransferAbortedByConfigChange {
             // Intentional user/external config change mid-flight: abort cleanly WITHOUT incrementing
             // `consecutiveAutoFailures` or tripping the permanent circuit breaker.
             if !dryRun && attemptedRealBroadcast {
                 invalidateTronOverviewCache(for: initialAddress)
-                lastSweepAtByAddress[addrLock] = Date()
+                recordAddressCooldownAndPersist(addrLock)
                 clearPendingApprovals(forAddressKey: addrLock)
             }
             eventLog.log("info", "\(tag)已中止 [\(rt.displayName)]：\(abortErr.message)")
@@ -3460,7 +4017,7 @@ final class MonitorEngine {
         } catch {
             if !dryRun && attemptedRealBroadcast {
                 invalidateTronOverviewCache(for: initialAddress)
-                lastSweepAtByAddress[addrLock] = Date()
+                recordAddressCooldownAndPersist(addrLock)
                 clearPendingApprovals(forAddressKey: addrLock)
             }
             guard var updated = runtimesByID[walletID] else {
@@ -3575,6 +4132,8 @@ final class MonitorEngine {
         target: String,
         dryRun: Bool,
         manual: Bool,
+        minThresholdRaw: U256? = nil,
+        minThresholdStrict: Bool = false,
         beforeBroadcast: (@MainActor () throws -> Void)? = nil
     ) async throws -> String {
         let isExcess = (rt.config.sweepMode == .excess)
@@ -3585,6 +4144,8 @@ final class MonitorEngine {
             settings: config.settings, btcApi: btcApi, dryRun: dryRun,
             logTag: "自动转账", eventLog: eventLog,
             maxFeeRateSatPerVByte: manual ? nil : max(TxService.maxAutoBTCFeeRateSatPerVByte, config.settings.feeRateSatPerVByte),
+            minThresholdRaw: minThresholdRaw,
+            minThresholdStrict: minThresholdStrict,
             beforeBroadcast: beforeBroadcast
         ).txid
     }
@@ -3598,6 +4159,8 @@ final class MonitorEngine {
         initialEthBalanceWei: U256? = nil,
         startProviders: ProviderConfig? = nil,
         startTestnet: Bool? = nil,
+        minThresholdRaw: U256? = nil,
+        minThresholdStrict: Bool = false,
         beforeBroadcast: (@MainActor () throws -> Void)? = nil
     ) async throws -> String {
         let isToken = (rt.config.chain == .erc20)
@@ -3618,6 +4181,8 @@ final class MonitorEngine {
             nonceOverride: nonceOverride,
             reservedEthWei: reservedEthWei,
             initialEthBalanceWei: initialEthBalanceWei,
+            minThresholdRaw: minThresholdRaw,
+            minThresholdStrict: minThresholdStrict,
             beforeBroadcast: beforeBroadcast
         )
         if let liveRaw = outcome.liveBalanceRaw,
@@ -3650,6 +4215,8 @@ final class MonitorEngine {
         initialTronBandwidthAvailable: Int64? = nil,
         startProviders: ProviderConfig? = nil,
         startTestnet: Bool? = nil,
+        minThresholdRaw: U256? = nil,
+        minThresholdStrict: Bool = false,
         beforeBroadcast: (@MainActor () throws -> Void)? = nil
     ) async throws -> String {
         let isToken = (rt.config.chain == .trc20)
@@ -3674,6 +4241,8 @@ final class MonitorEngine {
             reservedTronBandwidth: reservedTronBandwidth,
             initialTronEnergyAvailable: initialTronEnergyAvailable,
             initialTronBandwidthAvailable: initialTronBandwidthAvailable,
+            minThresholdRaw: minThresholdRaw,
+            minThresholdStrict: minThresholdStrict,
             beforeBroadcast: beforeBroadcast
         )
         if let liveRaw = outcome.liveBalanceRaw,

@@ -17,29 +17,31 @@ enum Hex {
     }
 
     /// Decode a hex string. Tolerates an optional "0x"/"0X" prefix and surrounding whitespace.
-    /// Returns nil for invalid or odd-length input.
+    /// Operates directly on UTF-8 bytes so multi-scalar Unicode grapheme clusters (e.g. "0\u{20e3}")
+    /// are rejected safely without trapping. Returns nil for invalid or odd-length input.
     static func decode(_ string: String) -> [UInt8]? {
         var s = string.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("0x") || s.hasPrefix("0X") { s.removeFirst(2) }
         if s.isEmpty { return [] }
-        guard s.count % 2 == 0 else { return nil }
+        let utf8 = Array(s.utf8)
+        guard utf8.count % 2 == 0 else { return nil }
         var out = [UInt8]()
-        out.reserveCapacity(s.count / 2)
-        var iterator = s.makeIterator()
-        while let hi = iterator.next(), let lo = iterator.next() {
-            guard let h = hi.hexDigitValue, let l = lo.hexDigitValue else { return nil }
-            out.append(UInt8(h << 4 | l))
+        out.reserveCapacity(utf8.count / 2)
+        var i = 0
+        while i < utf8.count {
+            guard let h = nibble(utf8[i]), let l = nibble(utf8[i + 1]) else { return nil }
+            out.append((h << 4) | l)
+            i += 2
         }
         return out
     }
-}
 
-private extension Character {
-    var hexDigitValue: UInt8? {
-        switch self {
-        case "0"..."9": return UInt8(self.asciiValue! - Character("0").asciiValue!)
-        case "a"..."f": return UInt8(self.asciiValue! - Character("a").asciiValue! + 10)
-        case "A"..."F": return UInt8(self.asciiValue! - Character("A").asciiValue! + 10)
+    @inline(__always)
+    private static func nibble(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 0x30...0x39: return byte - 0x30       // '0'...'9'
+        case 0x61...0x66: return byte - 0x61 + 10  // 'a'...'f'
+        case 0x41...0x46: return byte - 0x41 + 10  // 'A'...'F'
         default: return nil
         }
     }

@@ -23,32 +23,110 @@ enum AutoTransferExecutionMode: String, Codable, CaseIterable {
 // MARK: - Secure file helper (0600 from creation, atomic replace)
 
 enum SecureFile {
-    /// Writes `data` to `url` via a sibling temp file created with mode `0600`,
-    /// `fchmod(0600)` (ignoring umask), `fsync`, and atomic `rename`.
-    /// Ensures parent config directory exists with mode `0700` when writing inside `.config/cryptosweep`.
+    /// Writes `data` to `url` via a sibling temp file created inside a pinned `O_DIRECTORY | O_NOFOLLOW`
+    /// directory descriptor (`openat` + `fchmod(0600)` + `fsync` + `renameat` + `fsync(dirFD)`),
+    /// eliminating directory-swap TOCTOU races and avoiding `chmod 0700` on shared user directories.
     static func writeAtomic(_ data: Data, to url: URL) throws {
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if dir.standardizedFileURL.path == AppConfig.defaultConfigDirectory.standardizedFileURL.path {
-            chmod(dir.path, 0o700)
+        let rawPath = url.path
+        guard !rawPath.isEmpty, !rawPath.contains("\0") else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL),
+                          userInfo: [NSLocalizedDescriptionKey: "目标文件路径无效"])
         }
-        let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        let rawSegments = rawPath.split(separator: "/", omittingEmptySubsequences: true)
+        if rawSegments.contains(".") || rawSegments.contains("..") {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL),
+                          userInfo: [NSLocalizedDescriptionKey: "目标路径不允许包含相对段（. / ..）: \(rawPath)"])
+        }
+        let leafName = url.lastPathComponent
+        guard !leafName.isEmpty, leafName != ".", leafName != "..", leafName != "/" else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL),
+                          userInfo: [NSLocalizedDescriptionKey: "目标文件名无效: \(rawPath)"])
+        }
+
+        let dir = url.deletingLastPathComponent()
+        var cleanDirPath = dir.path
+        while cleanDirPath.count > 1 && cleanDirPath.hasSuffix("/") {
+            cleanDirPath.removeLast()
+        }
+        // Map only macOS's three SIP root symlinks so paths directly under /tmp or /var work with O_NOFOLLOW.
+        if cleanDirPath == "/tmp" || cleanDirPath == "/var" || cleanDirPath == "/etc" {
+            cleanDirPath = "/private" + cleanDirPath
+        }
+
+        var didCreateDir = false
+        var dirStat = stat()
+        if lstat(cleanDirPath, &dirStat) == 0 {
+            let mode = dirStat.st_mode & S_IFMT
+            if mode == S_IFLNK {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(ELOOP),
+                              userInfo: [NSLocalizedDescriptionKey: "拒绝写入符号链接目录: \(cleanDirPath)"])
+            }
+            if mode != S_IFDIR {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTDIR),
+                              userInfo: [NSLocalizedDescriptionKey: "父路径不是有效目录: \(cleanDirPath)"])
+            }
+        } else if errno == ENOENT {
+            try FileManager.default.createDirectory(
+                atPath: cleanDirPath,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            didCreateDir = true
+        } else {
+            let err = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
+                          userInfo: [NSLocalizedDescriptionKey: "无法检查父目录: \(String(cString: strerror(err)))"])
+        }
+
+        let dirFD = open(cleanDirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard dirFD >= 0 else {
+            let err = errno
+            let msg = (err == ELOOP)
+                ? "拒绝写入符号链接目录: \(cleanDirPath)"
+                : "无法打开父目录: \(String(cString: strerror(err)))"
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
+                          userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        defer { _ = close(dirFD) }
+
+        // Enforce 0700 ONLY on CryptoSweep's dedicated config directories (or a freshly created dedicated dir),
+        // never on shared user/system directories ($HOME, Desktop, Documents, Downloads, /tmp, /var/tmp, /).
+        let canonicalDir = AppConfig.canonicalDirectoryPath(for: URL(fileURLWithPath: cleanDirPath, isDirectory: true))
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let sharedExclusions: Set<String> = Set([
+            "/",
+            AppConfig.canonicalDirectoryPath(for: homeURL),
+            AppConfig.canonicalDirectoryPath(for: homeURL.appendingPathComponent("Desktop", isDirectory: true)),
+            AppConfig.canonicalDirectoryPath(for: homeURL.appendingPathComponent("Documents", isDirectory: true)),
+            AppConfig.canonicalDirectoryPath(for: homeURL.appendingPathComponent("Downloads", isDirectory: true)),
+            "/private/tmp",
+            "/private/var/tmp",
+        ])
+        let dedicatedDirs: Set<String> = Set([
+            AppConfig.canonicalDirectoryPath(for: AppConfig.defaultConfigDirectory),
+            AppConfig.canonicalDirectoryPath(for: AppConfig.legacyAppSupportDirectory),
+        ])
+        if (didCreateDir || dedicatedDirs.contains(canonicalDir)) && !sharedExclusions.contains(canonicalDir) {
+            _ = fchmod(dirFD, 0o700)
+        }
+
+        let tmpName = ".\(leafName).\(UUID().uuidString).tmp"
+        let fd = openat(dirFD, tmpName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard fd >= 0 else {
             let err = errno
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
                           userInfo: [NSLocalizedDescriptionKey: "无法创建临时文件: \(String(cString: strerror(err)))"])
         }
-        fchmod(fd, 0o600)
+        _ = fchmod(fd, 0o600)
         var writeError: Error?
         data.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return }
             var written = 0
             while written < rawBuf.count {
                 let n = Darwin.write(fd, base.advanced(by: written), rawBuf.count - written)
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    let err = errno
+                if n <= 0 {
+                    if n < 0 && errno == EINTR { continue }
+                    let err = n < 0 ? errno : EIO
                     writeError = NSError(domain: NSPOSIXErrorDomain, code: Int(err),
                                          userInfo: [NSLocalizedDescriptionKey: "写入文件失败: \(String(cString: strerror(err)))"])
                     break
@@ -57,23 +135,26 @@ enum SecureFile {
             }
         }
         let fsyncRC = fsync(fd)
+        let fsyncErr = fsyncRC != 0 ? errno : 0
         let closeRC = close(fd)
+        let closeErr = closeRC != 0 ? errno : 0
         if let writeError {
-            try? FileManager.default.removeItem(at: tmpURL)
+            _ = unlinkat(dirFD, tmpName, 0)
             throw writeError
         }
         if fsyncRC != 0 || closeRC != 0 {
-            let err = errno
-            try? FileManager.default.removeItem(at: tmpURL)
+            let err = fsyncRC != 0 ? fsyncErr : closeErr
+            _ = unlinkat(dirFD, tmpName, 0)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
                           userInfo: [NSLocalizedDescriptionKey: "刷盘/关闭文件失败: \(String(cString: strerror(err)))"])
         }
-        if rename(tmpURL.path, url.path) != 0 {
+        if renameat(dirFD, tmpName, dirFD, leafName) != 0 {
             let err = errno
-            try? FileManager.default.removeItem(at: tmpURL)
+            _ = unlinkat(dirFD, tmpName, 0)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
                           userInfo: [NSLocalizedDescriptionKey: "替换文件失败: \(String(cString: strerror(err)))"])
         }
+        _ = fsync(dirFD)
     }
 }
 
@@ -369,7 +450,7 @@ struct Settings: Codable, Equatable {
     var testnet: Bool = false
     var soundAlertEnabled: Bool = true // play a sound when a monitored balance changes
     var soundAlertName: String = "Ping" // macOS system sound name
-    var tronFeeLimitSun: Int = 30_000_000 // TRON TRC20 fee limit in sun (30 TRX; 0 = staked energy only)
+    var tronFeeLimitSun: Int = 65_000_000 // TRON TRC20 fee limit cap in sun (65 TRX; covers first USDT transfer to new cold vaults)
     var fiatCurrency: FiatCurrency = .cny
     var useKeychainForSecrets: Bool = false
     var autoTransferMode: AutoTransferExecutionMode = .autoBroadcast
@@ -401,7 +482,7 @@ struct Settings: Codable, Equatable {
         testnet = try c.orDefault(Bool.self, .testnet, false)
         soundAlertEnabled = try c.orDefault(Bool.self, .soundAlertEnabled, true)
         soundAlertName = try c.orDefault(String.self, .soundAlertName, "Ping")
-        tronFeeLimitSun = try c.orDefault(Int.self, .tronFeeLimitSun, 30_000_000)
+        tronFeeLimitSun = try c.orDefault(Int.self, .tronFeeLimitSun, 65_000_000)
         fiatCurrency = try c.orDefault(FiatCurrency.self, .fiatCurrency, .cny)
         useKeychainForSecrets = try c.orDefault(Bool.self, .useKeychainForSecrets, false)
         autoTransferMode = try c.orDefault(AutoTransferExecutionMode.self, .autoTransferMode, .autoBroadcast)
@@ -495,11 +576,45 @@ struct AppConfig: Codable, Equatable {
         return base.appendingPathComponent("CryptoSweep", isDirectory: true)
     }
 
+    private static var trimmedConfigOverride: String? {
+        guard let raw = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"] else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private static var hasConfigOverride: Bool {
-        if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
-            return true
+        trimmedConfigOverride != nil
+    }
+
+    /// Normalizes APFS case sensitivity by finding the longest existing non-symlink ancestor prefix,
+    /// querying `.canonicalPathKey` on it, and reattaching any non-existent trailing segments.
+    private static func normalizeExistingPrefixAPFS(_ resolvedPath: String) -> String {
+        let parts = resolvedPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !parts.isEmpty else { return "/" }
+        for cut in stride(from: parts.count, through: 1, by: -1) {
+            let prefix = "/" + parts[0..<cut].joined(separator: "/")
+            var st = stat()
+            if lstat(prefix, &st) == 0 && (st.st_mode & S_IFMT) != S_IFLNK,
+               let canonical = try? URL(fileURLWithPath: prefix).resourceValues(forKeys: [.canonicalPathKey]).canonicalPath,
+               !canonical.isEmpty {
+                if cut == parts.count { return canonical }
+                let tail = parts[cut...].joined(separator: "/")
+                return canonical == "/" ? "/\(tail)" : "\(canonical)/\(tail)"
+            }
         }
-        return false
+        return resolvedPath
+    }
+
+    /// Canonicalizes a directory `url` by resolving ALL components including any leaf symlink
+    /// plus longest-existing-prefix APFS case normalization. Strictly read-only.
+    static func canonicalDirectoryPath(for url: URL) -> String {
+        let rawPath = url.path
+        let fm = FileManager.default
+        let initialPath = rawPath.hasPrefix("/") ? rawPath : (fm.currentDirectoryPath + "/" + rawPath)
+        let rawParts = initialPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !rawParts.isEmpty else { return "/" }
+        let resolved = resolveDirectoryComponents(rawParts)
+        return normalizeExistingPrefixAPFS(resolved)
     }
 
     /// Canonicalizes `url` by resolving symlinks on all directory components left-to-right
@@ -518,10 +633,18 @@ struct AppConfig: Codable, Equatable {
         let leafName = hasLeaf ? rawParts.last! : nil
 
         let resolvedDir = resolveDirectoryComponents(dirParts)
+        let dirNormalized = normalizeExistingPrefixAPFS(resolvedDir)
         if let leafName {
-            return resolvedDir == "/" ? "/\(leafName)" : "\(resolvedDir)/\(leafName)"
+            let joined = dirNormalized == "/" ? "/\(leafName)" : "\(dirNormalized)/\(leafName)"
+            var leafStat = stat()
+            if lstat(joined, &leafStat) == 0 && (leafStat.st_mode & S_IFMT) != S_IFLNK,
+               let canonicalLeaf = try? URL(fileURLWithPath: joined).resourceValues(forKeys: [.canonicalPathKey]).canonicalPath,
+               !canonicalLeaf.isEmpty {
+                return canonicalLeaf
+            }
+            return joined
         }
-        return resolvedDir
+        return dirNormalized
     }
 
     private static func resolveDirectoryComponents(_ inputParts: [String]) -> String {
@@ -569,14 +692,14 @@ struct AppConfig: Codable, Equatable {
 
     static var configURL: URL {
         // Test/scripting override.
-        if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
+        if let override = trimmedConfigOverride {
             return URL(fileURLWithPath: override)
         }
         return defaultConfigDirectory.appendingPathComponent("config.json")
     }
 
     static var eventsLogURL: URL {
-        if let override = ProcessInfo.processInfo.environment["CRYPTOSWEEP_CONFIG"], !override.isEmpty {
+        if let override = trimmedConfigOverride {
             return URL(fileURLWithPath: override).deletingLastPathComponent().appendingPathComponent("events.log")
         }
         return defaultConfigDirectory.appendingPathComponent("events.log")
@@ -584,13 +707,15 @@ struct AppConfig: Codable, Equatable {
 
     // MARK: Persistence
 
-    private static let encoder: JSONEncoder = {
+    private static func makeEncoder() -> JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         return e
-    }()
+    }
 
-    private static let decoder = JSONDecoder()
+    private static func makeDecoder() -> JSONDecoder {
+        JSONDecoder()
+    }
 
     /// Content hash of the last save (used by the file watcher to ignore self-writes).
     static var lastSavedHash: String?
@@ -599,21 +724,51 @@ struct AppConfig: Codable, Equatable {
     /// Non-nil when macOS Keychain failed to hydrate secrets (distinct from item-not-found).
     /// While set, `save()` hard-blocks writes so missing hydrated fields can never wipe Keychain entries.
     static var lastKeychainError: String?
+    /// Non-nil when `storage.json` exists but is corrupt/unreadable alongside a plaintext config.
+    static var lastStorageError: String?
     /// True when the config file on disk is an AEAD encrypted envelope and the vault session is not unlocked.
     /// While true, `save()` hard-blocks writes and no `.corrupt-*.bak` backup is ever emitted.
     static var isLocked: Bool = false
     /// Metadata of the encrypted envelope currently locked on disk (safe non-secret header only).
     static var lockedEnvelopeInfo: EncryptedConfigEnvelope?
 
+    /// Reads an existing file, returning `nil` ONLY when the path is genuinely absent (`ENOENT` and not a dangling symlink).
+    /// Propagates dangling symlinks (`ELOOP`) and all I/O/permission errors (`EACCES`, `EIO`, `EISDIR`, etc.) so callers fail closed.
+    static func readExistingData(at url: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            if isFileNotFoundError(error) {
+                var st = stat()
+                if lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
+                    throw NSError(
+                        domain: NSPOSIXErrorDomain,
+                        code: Int(ELOOP),
+                        userInfo: [NSLocalizedDescriptionKey: "配置文件是无效或未挂载的符号链接: \(url.path)"]
+                    )
+                }
+                return nil
+            }
+            throw error
+        }
+    }
+
+    /// Returns true if `path` exists (including dangling symlinks) OR cannot be inspected due to
+    /// non-`ENOENT` errors (e.g., `EACCES` / `ENOTDIR`), preventing silent fallback to legacy paths.
+    static func pathExistsOrInaccessible(_ path: String) -> Bool {
+        var st = stat()
+        if lstat(path, &st) == 0 { return true }
+        return errno != ENOENT
+    }
+
     /// Returns the actual readable file URL for `url`, falling back to the legacy
     /// `~/Library/Application Support/CryptoSweep/config.json` path ONLY when `allowsLegacyFallback(for: url)`
-    /// is true and `url` does not exist yet.
+    /// is true and `url` is genuinely absent (`ENOENT`, never a dangling symlink or `EACCES`).
     static func effectiveReadURL(for url: URL = configURL) -> URL {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: url.path) { return url }
+        if pathExistsOrInaccessible(url.path) { return url }
         if allowsLegacyFallback(for: url) {
             let legacy = legacyAppSupportDirectory.appendingPathComponent("config.json")
-            if fm.fileExists(atPath: legacy.path) {
+            if pathExistsOrInaccessible(legacy.path) {
                 return legacy
             }
         }
@@ -637,10 +792,10 @@ struct AppConfig: Codable, Equatable {
             let envelope = try ConfigCrypto.inspectEnvelope(data)
             var plaintext = try ConfigVaultSession.shared.decrypt(envelope: envelope)
             defer { wipeDataBuffer(&plaintext) }
-            let decoded = try decoder.decode(AppConfig.self, from: plaintext)
+            let decoded = try makeDecoder().decode(AppConfig.self, from: plaintext)
             return (decoded, envelope)
         }
-        let decoded = try decoder.decode(AppConfig.self, from: data)
+        let decoded = try makeDecoder().decode(AppConfig.self, from: data)
         return (decoded, nil)
     }
 
@@ -685,6 +840,7 @@ struct AppConfig: Codable, Equatable {
         lockedEnvelopeInfo = nil
         lastLoadError = nil
         lastKeychainError = nil
+        lastStorageError = nil
         lastSavedHash = hashOf(data)
         return (decoded, envelope)
     }
@@ -712,7 +868,7 @@ struct AppConfig: Codable, Equatable {
         defer { keyBox.wipe() }
         var plaintext = try ConfigCrypto.decrypt(envelope: envelope, keyBox: keyBox)
         defer { wipeDataBuffer(&plaintext) }
-        let decoded = try decoder.decode(AppConfig.self, from: plaintext)
+        let decoded = try makeDecoder().decode(AppConfig.self, from: plaintext)
         ConfigVaultSession.shared.activate(
             keyBox: keyBox,
             salt: saltData,
@@ -724,6 +880,7 @@ struct AppConfig: Codable, Equatable {
         lockedEnvelopeInfo = nil
         lastLoadError = nil
         lastKeychainError = nil
+        lastStorageError = nil
         lastSavedHash = hashOf(data)
         return (decoded.sanitized(), envelope)
     }
@@ -745,7 +902,7 @@ struct AppConfig: Codable, Equatable {
             return false
         }
         defer { wipeDataBuffer(&plaintext) }
-        guard let decoded = try? decoder.decode(AppConfig.self, from: plaintext),
+        guard let decoded = try? makeDecoder().decode(AppConfig.self, from: plaintext),
               !decoded.settings.useKeychainForSecrets else {
             return false
         }
@@ -762,19 +919,21 @@ struct AppConfig: Codable, Equatable {
         return true
     }
 
-    private static let backupStampFormatter: DateFormatter = {
+    private static func makeBackupStampFormatter() -> DateFormatter {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMdd-HHmmss"
         return f
-    }()
+    }
 
-    /// Preserves the raw existing config file at a 0600 backup sibling before returning.
+    /// Preserves the raw existing config file at a 0600 backup sibling with collision-resistant suffix.
     @discardableResult
     static func backupCorruptFile(at url: URL = configURL) -> URL? {
         guard let raw = try? Data(contentsOf: url) else { return nil }
-        let stamp = backupStampFormatter.string(from: Date())
+        let stamp = makeBackupStampFormatter().string(from: Date())
+        let uid = String(UUID().uuidString.prefix(6)).lowercased()
         let backupURL = url.deletingLastPathComponent()
-            .appendingPathComponent("\(url.lastPathComponent).corrupt-\(stamp).bak")
+            .appendingPathComponent("\(url.lastPathComponent).corrupt-\(stamp)-\(uid).bak")
         do {
             try SecureFile.writeAtomic(raw, to: backupURL)
             return backupURL
@@ -789,20 +948,46 @@ struct AppConfig: Codable, Equatable {
         guard isStandardConfigLocation else { return }
         let fm = FileManager.default
         let legacyConfig = legacyAppSupportDirectory.appendingPathComponent("config.json")
-        let legacyConfigExists = fm.fileExists(atPath: legacyConfig.path)
-        if legacyConfigExists, !fm.fileExists(atPath: targetConfigURL.path),
-           let data = try? Data(contentsOf: legacyConfig) {
-            try? SecureFile.writeAtomic(data, to: targetConfigURL)
-        }
         let legacyStorage = legacyAppSupportDirectory.appendingPathComponent("storage.json")
         let targetStorage = StorageConfig.fileURL(for: targetConfigURL)
-        if legacyConfigExists, fm.fileExists(atPath: legacyStorage.path), !fm.fileExists(atPath: targetStorage.path),
-           let storageData = try? Data(contentsOf: legacyStorage) {
-            try? SecureFile.writeAtomic(storageData, to: targetStorage)
+
+        let legacyConfigExists = fm.fileExists(atPath: legacyConfig.path)
+        let primaryConfigPresent = pathExistsOrInaccessible(targetConfigURL.path)
+        let primaryStoragePresent = pathExistsOrInaccessible(targetStorage.path)
+
+        if legacyConfigExists && !primaryConfigPresent && !primaryStoragePresent {
+            // If legacy storage.json exists (or is a dangling symlink / inaccessible), read it BEFORE
+            // copying config.json so an unreadable legacy storage.json is NEVER silently orphaned.
+            let legacyStoragePresent = pathExistsOrInaccessible(legacyStorage.path)
+            var legacyStorageData: Data? = nil
+            var storageReadable = true
+            if legacyStoragePresent {
+                if let sData = try? Data(contentsOf: legacyStorage) {
+                    legacyStorageData = sData
+                } else {
+                    storageReadable = false
+                }
+            }
+            if storageReadable, let cfgData = try? Data(contentsOf: legacyConfig) {
+                do {
+                    try SecureFile.writeAtomic(cfgData, to: targetConfigURL)
+                    if let legacyStorageData {
+                        do {
+                            try SecureFile.writeAtomic(legacyStorageData, to: targetStorage)
+                        } catch {
+                            // Never leave primary config.json without its paired legacy storage.json.
+                            try? fm.removeItem(at: targetConfigURL)
+                        }
+                    }
+                } catch {
+                    // Fall back cleanly to reading legacyConfig in loadOrCreate.
+                }
+            }
         }
+
         let legacyEvents = legacyAppSupportDirectory.appendingPathComponent("events.log")
         let targetEvents = eventsLogURL
-        if fm.fileExists(atPath: legacyEvents.path), !fm.fileExists(atPath: targetEvents.path),
+        if fm.fileExists(atPath: legacyEvents.path), !pathExistsOrInaccessible(targetEvents.path),
            let logData = try? Data(contentsOf: legacyEvents) {
             try? SecureFile.writeAtomic(logData, to: targetEvents)
         }
@@ -837,31 +1022,132 @@ struct AppConfig: Codable, Equatable {
         let url = configURL
         let fm = FileManager.default
         var readURL = url
-        if !fm.fileExists(atPath: url.path) {
+        var primaryStat = stat()
+        let primaryLstatRC = lstat(url.path, &primaryStat)
+        let primaryLstatErr = primaryLstatRC != 0 ? errno : 0
+        func storageDeclaresEncryption(for target: URL, primaryFallbackCheck: Bool) -> Bool {
+            if case .loaded(let s) = StorageConfig.loadStrict(for: target), s.encryptionEnabled {
+                return true
+            }
+            if primaryFallbackCheck && target != url,
+               case .loaded(let ps) = StorageConfig.loadStrict(for: url, allowLegacyFallback: false), ps.encryptionEnabled {
+                return true
+            }
+            return false
+        }
+
+        // Fail closed on any non-ENOENT lstat error (e.g. EACCES or ENOTDIR when an ancestor is a regular file)
+        // so we never clear Keychain, unlink storage.json, or silently return an empty config.
+        if primaryLstatRC != 0 && primaryLstatErr != ENOENT {
+            let msg = "无法访问配置路径（\(url.path)）：\(String(cString: strerror(primaryLstatErr)))，已保留原状态未覆盖"
+            let enc = storageDeclaresEncryption(for: url, primaryFallbackCheck: false)
+            if enc { ConfigVaultSession.shared.lock() }
+            isLocked = enc
+            lockedEnvelopeInfo = nil
+            lastLoadError = msg
+            lastKeychainError = nil
+            lastStorageError = nil
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            return AppConfig()
+        }
+        let primaryLstatExists = (primaryLstatRC == 0)
+        if !fm.fileExists(atPath: url.path) && !primaryLstatExists {
             if createIfMissing {
                 migrateLegacyFilesIfNeeded(to: url)
-            } else if isStandardConfigLocation {
-                // Read-only mode at standard location: read legacy config if present WITHOUT copying files.
+            }
+            // If primary still does not exist (read-only mode OR legacy copy failed), fall back to
+            // reading legacy config directly (including inaccessible/dangling legacy paths) so a failed
+            // migration NEVER shadows a legacy vault or wipes its Keychain unlock key.
+            if !pathExistsOrInaccessible(url.path) && isStandardConfigLocation {
                 let legacyConfig = legacyAppSupportDirectory.appendingPathComponent("config.json")
-                if fm.fileExists(atPath: legacyConfig.path) {
+                if pathExistsOrInaccessible(legacyConfig.path) {
                     readURL = legacyConfig
                 }
             }
         }
+        // Fail closed on non-ENOENT lstat errors or dangling symlinks on readURL (including legacy fallback).
+        var readStat = stat()
+        let readLstatRC = lstat(readURL.path, &readStat)
+        let readLstatErr = readLstatRC != 0 ? errno : 0
+        if readLstatRC != 0 && readLstatErr != ENOENT {
+            let msg = "无法访问配置路径（\(readURL.path)）：\(String(cString: strerror(readLstatErr)))，已保留原状态未覆盖"
+            let enc = storageDeclaresEncryption(for: readURL, primaryFallbackCheck: true)
+            if enc { ConfigVaultSession.shared.lock() }
+            isLocked = enc
+            lockedEnvelopeInfo = nil
+            lastLoadError = msg
+            lastKeychainError = nil
+            lastStorageError = nil
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            return AppConfig()
+        }
+        if readLstatRC == 0 && !fm.fileExists(atPath: readURL.path) {
+            let msg = "配置文件是无效或未挂载的符号链接（\(readURL.path)），已保留未覆盖"
+            let enc = storageDeclaresEncryption(for: readURL, primaryFallbackCheck: true)
+            if enc { ConfigVaultSession.shared.lock() }
+            isLocked = enc
+            lockedEnvelopeInfo = nil
+            lastLoadError = msg
+            lastKeychainError = nil
+            lastStorageError = nil
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            return AppConfig()
+        }
         if !fm.fileExists(atPath: readURL.path) {
             lastLoadError = nil
             lastKeychainError = nil
+            lastStorageError = nil
             isLocked = false
             lockedEnvelopeInfo = nil
-            // If storage.json still claims encryptionEnabled=true even though config.json was deleted,
-            // reconcile it in writable startup mode so fresh empty config never triggers self-lockout
-            // or displays a false "已加密" status.
-            if createIfMissing && StorageConfig.existsOnDisk(for: url) {
-                var staleStorage = StorageConfig.load(for: url)
-                if staleStorage.encryptionEnabled {
+            if ConfigVaultSession.shared.isUnlocked(for: url) {
+                ConfigVaultSession.shared.lock()
+            }
+            // Inspect primary storage.json directly (never using legacy fallback here!) in BOTH
+            // writable (`createIfMissing: true`) and read-only (`createIfMissing: false`) modes
+            // so a missing config.json alongside encrypted/corrupt storage.json never fails open.
+            switch StorageConfig.loadStrict(for: url, allowLegacyFallback: false) {
+            case .loaded(var staleStorage) where staleStorage.encryptionEnabled:
+                if createIfMissing {
                     staleStorage.encryptionEnabled = false
-                    try? staleStorage.save(for: url)
+                    do {
+                        try staleStorage.save(for: url)
+                        _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
+                    } catch {
+                        let sMsg = "未能将 storage.json 同步为明文模式（\(error.localizedDescription)），已保留未修改。"
+                        lastStorageError = sMsg
+                        lastLoadError = sMsg
+                        FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                        return AppConfig()
+                    }
+                } else {
+                    let sMsg = "检测到 storage.json 标记为加密模式但配置文件缺失（\(url.path)），已中止只读加载以防误判为空配置。"
+                    lastStorageError = sMsg
+                    lastLoadError = sMsg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    return AppConfig()
                 }
+            case .failed(let storageErr):
+                let storageURL = StorageConfig.fileURL(for: url)
+                if createIfMissing, storageErr is DecodingError, backupCorruptFile(at: storageURL) != nil {
+                    do {
+                        try fm.removeItem(at: storageURL)
+                        _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
+                    } catch {
+                        let sMsg = "未能移除损坏的存储元数据 storage.json（\(error.localizedDescription)），已保留未修改。"
+                        lastStorageError = sMsg
+                        lastLoadError = sMsg
+                        FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                        return AppConfig()
+                    }
+                } else {
+                    let sMsg = "存储元数据 storage.json 无法读取（\(storageErr.localizedDescription)），已保留未修改。"
+                    lastStorageError = sMsg
+                    lastLoadError = sMsg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    return AppConfig()
+                }
+            default:
+                break
             }
             let config = AppConfig()
             if createIfMissing {
@@ -879,12 +1165,13 @@ struct AppConfig: Codable, Equatable {
                     do {
                         var plaintext = try ConfigVaultSession.shared.decrypt(envelope: envelope)
                         defer { wipeDataBuffer(&plaintext) }
-                        let config = try decoder.decode(AppConfig.self, from: plaintext)
+                        let config = try makeDecoder().decode(AppConfig.self, from: plaintext)
                         ConfigVaultSession.shared.updateRevision(envelope.revision)
                         isLocked = false
                         lockedEnvelopeInfo = nil
                         lastLoadError = nil
                         lastKeychainError = nil
+                        lastStorageError = nil
                         lastSavedHash = hashOf(data)
                         return config.sanitized()
                     } catch ConfigCryptoError.invalidPasswordOrTampered, ConfigCryptoError.vaultLocked {
@@ -894,6 +1181,7 @@ struct AppConfig: Codable, Equatable {
                         lockedEnvelopeInfo = envelope
                         lastLoadError = nil
                         lastKeychainError = nil
+                        lastStorageError = nil
                         return AppConfig()
                     }
                 } else {
@@ -901,15 +1189,47 @@ struct AppConfig: Codable, Equatable {
                     lockedEnvelopeInfo = envelope
                     lastLoadError = nil
                     lastKeychainError = nil
+                    lastStorageError = nil
                     return AppConfig()
                 }
             }
             isLocked = false
             lockedEnvelopeInfo = nil
-            let config = try decoder.decode(AppConfig.self, from: data)
+            if ConfigVaultSession.shared.isUnlocked(for: url) {
+                ConfigVaultSession.shared.lock()
+            }
+            let config = try makeDecoder().decode(AppConfig.self, from: data)
             lastLoadError = nil
             lastKeychainError = nil
+            lastStorageError = nil
+            // When falling back to a legacy plaintext config while primary config.json is absent,
+            // ALSO inspect primary storage.json so a missing encrypted primary config.json NEVER
+            // resurrects stale pre-migration plaintext wallets or wipes primary Keychain / storage.json!
+            if readURL != url {
+                switch StorageConfig.loadStrict(for: url, allowLegacyFallback: false) {
+                case .loaded(let primaryStorage) where primaryStorage.encryptionEnabled:
+                    let sMsg = "主配置目录的 storage.json 标记为加密模式但主 config.json 缺失，已拒绝回退至旧版明文配置以防覆盖安全设置。"
+                    lastStorageError = sMsg
+                    lastLoadError = sMsg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    return AppConfig()
+                case .failed(let primaryErr):
+                    let sMsg = "主配置目录的 storage.json 已损坏或无法读取（\(primaryErr.localizedDescription)），已拒绝回退至旧版明文配置以防破坏安全配置。"
+                    lastStorageError = sMsg
+                    lastLoadError = sMsg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    return AppConfig()
+                case .loaded, .notFound:
+                    break
+                }
+            }
             lastSavedHash = hashOf(data)
+            if lastStorageError == nil, case .failed(let storageErr) = StorageConfig.loadStrict(for: readURL) {
+                let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已暂停保存以防破坏安全配置。"
+                lastStorageError = sMsg
+                lastLoadError = sMsg
+                FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+            }
             guard hydrateKeychain else {
                 return config.sanitized()
             }
@@ -922,9 +1242,20 @@ struct AppConfig: Codable, Equatable {
             return hydrated.sanitized()
         } catch {
             // Treat as encrypted fail-closed whenever the file carries the encrypted marker OR
-            // paired storage.json declares encryptionEnabled == true (handles truncated/syntax-corrupt
-            // encrypted config.json so cold startup lands cleanly in LockedVaultPopoverView!).
-            let encryptedMode = sawEncryptedMarker || StorageConfig.load(for: readURL).encryptionEnabled
+            // paired storage.json (either at readURL or primary url when falling back) declares
+            // encryptionEnabled == true or is unreadable/corrupt.
+            func outcomeEncryptedOrUnknown(_ outcome: StorageConfig.LoadOutcome) -> Bool {
+                switch outcome {
+                case .loaded(let s): return s.encryptionEnabled
+                case .failed: return true
+                case .notFound: return false
+                }
+            }
+            var storageSaysEncryptedOrUnknown = outcomeEncryptedOrUnknown(StorageConfig.loadStrict(for: readURL))
+            if !storageSaysEncryptedOrUnknown && readURL != url {
+                storageSaysEncryptedOrUnknown = outcomeEncryptedOrUnknown(StorageConfig.loadStrict(for: url, allowLegacyFallback: false))
+            }
+            let encryptedMode = sawEncryptedMarker || storageSaysEncryptedOrUnknown
             let backup = (createIfMissing && !encryptedMode) ? backupCorruptFile(at: readURL) : nil
             let backupNote = backup.map { "，已备份至 \($0.lastPathComponent)" } ?? ""
             let msg = "配置文件解析失败，已保留原文件未覆盖\(backupNote): \(error.localizedDescription)"
@@ -935,6 +1266,7 @@ struct AppConfig: Codable, Equatable {
             lockedEnvelopeInfo = nil
             lastLoadError = msg
             lastKeychainError = nil
+            lastStorageError = nil
             FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
             return AppConfig()
         }
@@ -968,7 +1300,7 @@ struct AppConfig: Codable, Equatable {
     /// fields persisted cleanly in plaintext before deleting any Keychain copies.
     static func verifyPlaintextReadback(expectedWallets: [WalletConfig], at url: URL = configURL) -> Bool {
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? decoder.decode(AppConfig.self, from: data),
+              let decoded = try? makeDecoder().decode(AppConfig.self, from: data),
               !decoded.settings.useKeychainForSecrets else {
             return false
         }
@@ -985,7 +1317,7 @@ struct AppConfig: Codable, Equatable {
         return true
     }
 
-    private static func isFileNotFoundError(_ error: Error) -> Bool {
+    static func isFileNotFoundError(_ error: Error) -> Bool {
         let ns = error as NSError
         if ns.domain == NSCocoaErrorDomain && ns.code == NSFileReadNoSuchFileError { return true }
         if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOENT) { return true }
@@ -1016,6 +1348,28 @@ struct AppConfig: Codable, Equatable {
                 toWrite.wallets[i].cachedAddress = resolved.address
             }
         }
+        // If primary config.json does not exist yet while a paired legacy storage.json is active
+        // (e.g. headless `--tick`/`--sweep` or post-recovery write before migration), capture the
+        // legacy storage bytes up front and pair-migrate storage.json atomically alongside config.json
+        // so creating primary config.json NEVER orphans legacy storage metadata.
+        let primaryStorageURL = StorageConfig.fileURL(for: url)
+        let effectiveStorageURL = StorageConfig.effectiveReadURL(for: url)
+        let needsLegacyStoragePairing = !AppConfig.pathExistsOrInaccessible(url.path)
+            && effectiveStorageURL != primaryStorageURL
+            && !AppConfig.pathExistsOrInaccessible(primaryStorageURL.path)
+
+        func writeConfigWithOptionalLegacyStoragePairing(_ payload: Data, legacyStorageData: Data?) throws {
+            try SecureFile.writeAtomic(payload, to: url)
+            if let legacyStorageData {
+                do {
+                    try SecureFile.writeAtomic(legacyStorageData, to: primaryStorageURL)
+                } catch {
+                    try? FileManager.default.removeItem(at: url)
+                    throw error
+                }
+            }
+        }
+
         if ConfigVaultSession.shared.isUnlocked(for: url) {
             // Fail-closed on-disk envelope check BEFORE overwriting:
             // Refuse to overwrite ANY non-empty corrupt/truncated/non-JSON/v2 file, unreadable file
@@ -1024,16 +1378,12 @@ struct AppConfig: Codable, Equatable {
             let readURL = AppConfig.effectiveReadURL(for: url)
             let existingData: Data?
             do {
-                existingData = try Data(contentsOf: readURL)
+                existingData = try Self.readExistingData(at: readURL)
             } catch {
-                if Self.isFileNotFoundError(error) {
-                    existingData = nil
-                } else {
-                    ConfigVaultSession.shared.lock()
-                    AppConfig.isLocked = true
-                    AppConfig.lockedEnvelopeInfo = nil
-                    throw ConfigCryptoError.vaultLocked
-                }
+                ConfigVaultSession.shared.lock()
+                AppConfig.isLocked = true
+                AppConfig.lockedEnvelopeInfo = nil
+                throw ConfigCryptoError.vaultLocked
             }
             if let existingData, !existingData.isEmpty {
                 let existingEnv: EncryptedConfigEnvelope
@@ -1062,58 +1412,75 @@ struct AppConfig: Codable, Equatable {
             // When full-file encryption is active, all secrets live inside the AEAD envelope
             // (never split into per-wallet local Keychain items so iCloud sync stays self-contained).
             toWrite.settings.useKeychainForSecrets = false
-            var plaintext = try AppConfig.encoder.encode(toWrite)
+            let storage: StorageConfig
+            switch StorageConfig.loadStrict(for: url) {
+            case .loaded(let decodedStorage):
+                storage = decodedStorage
+            case .notFound:
+                storage = StorageConfig()
+            case .failed(let storageErr):
+                let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已中止保存。"
+                if let prevStorageErr = AppConfig.lastStorageError, AppConfig.lastLoadError == prevStorageErr {
+                    AppConfig.lastLoadError = sMsg
+                }
+                AppConfig.lastStorageError = sMsg
+                throw NSError(domain: "AppConfig", code: -5, userInfo: [NSLocalizedDescriptionKey: sMsg])
+            }
+            let legacyStorageData: Data? = needsLegacyStoragePairing ? (try Data(contentsOf: effectiveStorageURL)) : nil
+            var plaintext = try AppConfig.makeEncoder().encode(toWrite)
             defer { wipeDataBuffer(&plaintext) }
-            let storage = StorageConfig.load(for: url)
             let (envelope, envelopeData) = try ConfigVaultSession.shared.seal(
                 plaintext: plaintext,
                 deviceID: storage.deviceID
             )
-            try SecureFile.writeAtomic(envelopeData, to: url)
+            try writeConfigWithOptionalLegacyStoragePairing(envelopeData, legacyStorageData: legacyStorageData)
             ConfigVaultSession.shared.updateRevision(envelope.revision)
             AppConfig.lastSavedHash = Self.hashOf(envelopeData)
             AppConfig.lastLoadError = nil
+            AppConfig.lastStorageError = nil
             AppConfig.isLocked = false
             AppConfig.lockedEnvelopeInfo = nil
             return toWrite
         }
-        // Fail-closed defense-in-depth: NEVER silently write plaintext over an on-disk encrypted
-        // envelope, an unreadable existing config/storage file (EACCES/EIO), or while storage.json
-        // declares encryptionEnabled == true!
-        let storageReadURL = StorageConfig.effectiveReadURL(for: url)
-        do {
-            let rawStorage = try Data(contentsOf: storageReadURL)
-            guard let decodedStorage = try? JSONDecoder().decode(StorageConfig.self, from: rawStorage) else {
-                AppConfig.isLocked = true
-                throw ConfigCryptoError.vaultLocked
-            }
-            if decodedStorage.encryptionEnabled {
-                AppConfig.isLocked = true
-                throw ConfigCryptoError.vaultLocked
-            }
-        } catch let err as ConfigCryptoError {
-            throw err
-        } catch {
-            if !Self.isFileNotFoundError(error) {
-                AppConfig.isLocked = true
-                throw ConfigCryptoError.vaultLocked
-            }
-        }
+        // Fail-closed defense-in-depth on plaintext write:
+        // 1) Inspect existing config.json FIRST so unreadable/encrypted config fails closed (vaultLocked).
         let plainReadURL = AppConfig.effectiveReadURL(for: url)
         do {
-            let existing = try Data(contentsOf: plainReadURL)
-            if ConfigCrypto.isEncryptedEnvelope(existing) {
+            if let existing = try Self.readExistingData(at: plainReadURL),
+               ConfigCrypto.isEncryptedEnvelope(existing) {
                 AppConfig.isLocked = true
                 throw ConfigCryptoError.vaultLocked
             }
         } catch let err as ConfigCryptoError {
             throw err
         } catch {
-            if !Self.isFileNotFoundError(error) {
-                AppConfig.isLocked = true
-                throw ConfigCryptoError.vaultLocked
-            }
+            AppConfig.isLocked = true
+            AppConfig.lockedEnvelopeInfo = nil
+            throw ConfigCryptoError.vaultLocked
         }
+        // 2) Inspect storage.json strictly: lock ONLY if storage.json explicitly declares encryptionEnabled=true;
+        //    if storage.json is corrupt/unreadable alongside verified plaintext config.json, surface a dedicated
+        //    storage error instead of falsely trapping the user in LockedVaultPopoverView!
+        switch StorageConfig.loadStrict(for: url) {
+        case .loaded(let decodedStorage) where decodedStorage.encryptionEnabled:
+            AppConfig.isLocked = true
+            throw ConfigCryptoError.vaultLocked
+        case .failed(let storageErr):
+            let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已中止保存。"
+            if let prevStorageErr = AppConfig.lastStorageError, AppConfig.lastLoadError == prevStorageErr {
+                AppConfig.lastLoadError = sMsg
+            }
+            AppConfig.lastStorageError = sMsg
+            throw NSError(domain: "AppConfig", code: -5, userInfo: [NSLocalizedDescriptionKey: sMsg])
+        case .loaded, .notFound:
+            if let prevStorageErr = AppConfig.lastStorageError, AppConfig.lastLoadError == prevStorageErr {
+                AppConfig.lastLoadError = nil
+            }
+            AppConfig.lastStorageError = nil
+        }
+        // Read legacy storage.json BEFORE touching macOS Keychain so any read error aborts cleanly
+        // without leaving Keychain out of sync with config.json.
+        let plainLegacyStorageData: Data? = needsLegacyStoragePairing ? (try Data(contentsOf: effectiveStorageURL)) : nil
         let hydratedWithCached = toWrite
         var keychainSnapshot: [KeychainHelper.SnapshotEntry]?
         if toWrite.settings.useKeychainForSecrets {
@@ -1158,10 +1525,11 @@ struct AppConfig: Codable, Equatable {
             toWrite.wallets = toWrite.wallets.map { KeychainHelper.stripped($0) }
         }
         do {
-            let data = try AppConfig.encoder.encode(toWrite)
-            try SecureFile.writeAtomic(data, to: url)
+            let data = try AppConfig.makeEncoder().encode(toWrite)
+            try writeConfigWithOptionalLegacyStoragePairing(data, legacyStorageData: plainLegacyStorageData)
             AppConfig.lastSavedHash = Self.hashOf(data)
             AppConfig.lastLoadError = nil
+            AppConfig.lastStorageError = nil
             return hydratedWithCached
         } catch {
             if let snap = keychainSnapshot {
@@ -1171,8 +1539,19 @@ struct AppConfig: Codable, Equatable {
         }
     }
 
+    /// Full 256-bit (64-hex) SHA-256 digest of file bytes.
     static func hashOf(_ data: Data) -> String {
-        Hashing.sha256([UInt8](data)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        Hashing.sha256([UInt8](data)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Compares two content hashes while remaining backward-compatible with legacy 16-hex truncated
+    /// hashes persisted in older `storage.json` files.
+    static func hashMatches(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        if a.count == 64 && b.count == 16 { return a.hasPrefix(b) }
+        if b.count == 64 && a.count == 16 { return b.hasPrefix(a) }
+        return false
     }
 
     /// Clamp/repair values that could cause misbehavior.

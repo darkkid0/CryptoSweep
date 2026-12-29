@@ -168,14 +168,37 @@ final class EthApi {
 
     func chainId() async throws -> Int {
         let url = try resolvedURL()
-        if let override = chainIdOverride, override > 0 { return override }
         if let cached = cacheLock.withLock({ cachedChainId }) { return cached }
-        let result = try await JsonRpc.call(url, method: "eth_chainId")
-        guard let id = HexUtil.uintFromHex(result).flatMap({ Int(exactly: $0) }), id > 0 else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "chainId 解析失败"])
+        do {
+            let result = try await JsonRpc.call(url, method: "eth_chainId")
+            guard let id = HexUtil.uintFromHex(result).flatMap({ Int(exactly: $0) }), id > 0 else {
+                if let override = chainIdOverride, override > 0 {
+                    cacheLock.withLock { cachedChainId = override }
+                    return override
+                }
+                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "chainId 解析失败"])
+            }
+            if let override = chainIdOverride, override > 0, override != id {
+                throw NSError(
+                    domain: "EthApi",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "EVM Chain ID 覆盖 (\(override)) 与当前 RPC 实际返回 (\(id)) 不一致，请清空或修正设置中的 Chain ID 覆盖"]
+                )
+            }
+            cacheLock.withLock { cachedChainId = id }
+            return id
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let ns = error as NSError
+            if ns.domain == "EthApi" && ns.code == -2 {
+                throw error
+            }
+            if let override = chainIdOverride, override > 0 {
+                return override
+            }
+            throw error
         }
-        cacheLock.withLock { cachedChainId = id }
-        return id
     }
 
     func balance(address: [UInt8]) async throws -> U256 {

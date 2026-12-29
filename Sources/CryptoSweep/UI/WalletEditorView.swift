@@ -30,9 +30,14 @@ struct WalletEditorView: View {
     @State private var scheduledRawInput: String
     @State private var scheduledDerivationPath: String
     @State private var scheduledPassphrase: String
+    @State private var detectedRawInput: String
+    @State private var detectedDerivationPath: String
+    @State private var detectedPassphrase: String
     @State private var pasteNotice: String?
     @State private var isCreatingVault = false
+    @State private var createVaultTask: Task<Void, Never>?
     @State private var createdVaultReport: WalletGenerator.VerificationReport?
+    @State private var remoteChangedWarning: String?
 
     private var isNewWallet: Bool {
         guard let existing else { return true }
@@ -58,6 +63,9 @@ struct WalletEditorView: View {
             _customDerivationPath = State(initialValue: initialPath)
             _scheduledDerivationPath = State(initialValue: initialPath)
             _scheduledPassphrase = State(initialValue: existing.mnemonicPassphrase)
+            _detectedRawInput = State(initialValue: initialInput)
+            _detectedDerivationPath = State(initialValue: initialPath)
+            _detectedPassphrase = State(initialValue: existing.mnemonicPassphrase)
             _thresholdInput = State(initialValue: Self.formatDecimalInput(existing.threshold))
             _nativeGasReserveInput = State(initialValue: Self.formatDecimalInput(existing.nativeGasReserve))
             _tokenDecimalsInput = State(initialValue: String(existing.token?.decimals ?? 6))
@@ -80,6 +88,9 @@ struct WalletEditorView: View {
             _customDerivationPath = State(initialValue: "")
             _scheduledDerivationPath = State(initialValue: "")
             _scheduledPassphrase = State(initialValue: "")
+            _detectedRawInput = State(initialValue: "")
+            _detectedDerivationPath = State(initialValue: "")
+            _detectedPassphrase = State(initialValue: "")
             _thresholdInput = State(initialValue: "")
             _nativeGasReserveInput = State(initialValue: "")
             _tokenDecimalsInput = State(initialValue: "6")
@@ -223,6 +234,9 @@ struct WalletEditorView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let remoteChangedWarning {
+                        BannerCard(style: .warning, title: "检测到远端配置更新", message: remoteChangedWarning, selectable: false)
+                    }
                     if let initialNotice, !initialNotice.isEmpty {
                         BannerCard(style: .warning, title: "完善自动转账配置", message: initialNotice, selectable: false)
                     }
@@ -399,6 +413,7 @@ struct WalletEditorView: View {
                                 AppTextField(placeholder: "0–18", text: $tokenDecimalsInput, alignment: .trailing)
                                     .frame(width: 100)
                                     .onChange(of: tokenDecimalsInput) { newValue in
+                                        userManuallyPickedCandidate = true
                                         if let d = Int(newValue.trimmingCharacters(in: .whitespacesAndNewlines)), (0...18).contains(d) {
                                             var token = wallet.token ?? TokenConfig()
                                             token.decimals = d
@@ -511,8 +526,11 @@ struct WalletEditorView: View {
                                     text: $wallet.targetAddress,
                                     monospaced: true
                                 )
-                                .onChange(of: wallet.targetAddress) { _ in
+                                .onChange(of: wallet.targetAddress) { newVal in
                                     wallet.autoTransferPausedReason = nil
+                                    if !newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        userManuallyPickedCandidate = true
+                                    }
                                 }
 
                                 if let report = createdVaultReport {
@@ -679,6 +697,7 @@ struct WalletEditorView: View {
                 Button("取消") {
                     detectTask?.cancel()
                     probeTask?.cancel()
+                    createVaultTask?.cancel()
                     dismiss()
                 }
                 .buttonStyle(AppButtonStyle(.secondary, size: .regular))
@@ -696,9 +715,20 @@ struct WalletEditorView: View {
         .frame(width: 600)
         .frame(minHeight: 560, maxHeight: 740)
         .interactiveDismissDisabled(isCreatingVault)
+        .onChange(of: model.cloudPullEpoch) { _ in
+            guard let existing else { return }
+            if let live = model.config.wallets.first(where: { $0.id == existing.id }) {
+                if live != existing {
+                    remoteChangedWarning = "后台同步更新了该钱包的配置；继续点击「保存」将以当前表单内容覆盖远端更改。"
+                }
+            } else {
+                remoteChangedWarning = "后台同步已删除该钱包；继续点击「保存」将重新添加此钱包。"
+            }
+        }
         .onDisappear {
             detectTask?.cancel()
             probeTask?.cancel()
+            createVaultTask?.cancel()
         }
     }
 
@@ -799,6 +829,7 @@ struct WalletEditorView: View {
                 )
             }.value
             guard !Task.isCancelled, myToken == detectToken else { return }
+            detectTask = nil
             let result = resolvedDetect.result
             if resolvedDetect.didResetPath {
                 scheduledDerivationPath = ""
@@ -808,6 +839,9 @@ struct WalletEditorView: View {
                 scheduledPassphrase = ""
                 wallet.mnemonicPassphrase = ""
             }
+            detectedRawInput = inputSnapshot
+            detectedDerivationPath = resolvedDetect.didResetPath ? "" : pathSnapshot
+            detectedPassphrase = resolvedDetect.didResetPassphrase ? "" : passphraseSnapshot
             detection = result
             validationError = nil
 
@@ -1009,6 +1043,7 @@ struct WalletEditorView: View {
         // Supersede any in-flight detection or balance probe up front so early validation
         // failures can never have their error erased or selected chain overwritten.
         detectTask?.cancel()
+        detectTask = nil
         probeTask?.cancel()
         isProbingBalances = false
         detectToken += 1
@@ -1035,6 +1070,9 @@ struct WalletEditorView: View {
             scheduledPassphrase = ""
             wallet.mnemonicPassphrase = ""
         }
+        detectedRawInput = rawInput
+        detectedDerivationPath = customDerivationPath
+        detectedPassphrase = wallet.mnemonicPassphrase
         detection = latest
         guard latest.isRecognized else {
             validationError = latest.badgeText
@@ -1210,6 +1248,7 @@ struct WalletEditorView: View {
         Binding(
             get: { tokenPreset },
             set: { newPreset in
+                userManuallyPickedCandidate = true
                 tokenPreset = newPreset
                 applyTokenPreset(newPreset)
             }
@@ -1219,6 +1258,7 @@ struct WalletEditorView: View {
     private var tokenSymbolBinding: Binding<String> {
         Binding(get: { wallet.token?.symbol ?? "" },
                 set: { newValue in
+                    userManuallyPickedCandidate = true
                     var token = wallet.token ?? TokenConfig()
                     token.symbol = newValue
                     wallet.token = token
@@ -1229,6 +1269,7 @@ struct WalletEditorView: View {
     private var tokenContractBinding: Binding<String> {
         Binding(get: { wallet.token?.contract ?? "" },
                 set: { newValue in
+                    userManuallyPickedCandidate = true
                     var token = wallet.token ?? TokenConfig()
                     token.contract = newValue
                     wallet.token = token
@@ -1239,6 +1280,7 @@ struct WalletEditorView: View {
     private var tokenPriceIdBinding: Binding<String> {
         Binding(get: { wallet.token?.priceId ?? "" },
                 set: { newValue in
+                    userManuallyPickedCandidate = true
                     var token = wallet.token ?? TokenConfig()
                     token.priceId = newValue
                     wallet.token = token
@@ -1265,25 +1307,78 @@ struct WalletEditorView: View {
         return WalletResolver.resolve(wallet, testnet: model.config.settings.testnet).address
     }
 
-    private func createAndBindVaultWallet(baseChain: Chain) {
+    private func createAndBindVaultWallet(baseChain requestedBaseChain: Chain) {
+        guard !isCreatingVault else { return }
+        let hadPendingDetect = (detectTask != nil)
         detectTask?.cancel()
+        detectTask = nil
         probeTask?.cancel()
         isProbingBalances = false
         detectToken += 1
+
+        // Synchronously flush any pending debounced/in-flight detection BEFORE generating a vault
+        // so pasting a new chain's key and clicking quickly can NEVER create an orphaned wrong-chain vault.
+        if hadPendingDetect
+            || rawInput != detectedRawInput
+            || customDerivationPath != detectedDerivationPath
+            || wallet.mnemonicPassphrase != detectedPassphrase {
+            scheduledRawInput = rawInput
+            scheduledDerivationPath = customDerivationPath
+            scheduledPassphrase = wallet.mnemonicPassphrase
+            let resolvedDetect = Self.detectResolvingStalePath(
+                input: rawInput,
+                passphrase: wallet.mnemonicPassphrase,
+                customDerivationPath: customDerivationPath,
+                testnet: model.config.settings.testnet,
+                previousValidInputMode: lastValidInputMode,
+                previousValidNormalizedInput: lastValidNormalizedInput,
+                existingInitialInput: existing.map(Self.initialInput(for:))
+            )
+            let latest = resolvedDetect.result
+            if resolvedDetect.didResetPath {
+                scheduledDerivationPath = ""
+                customDerivationPath = ""
+            }
+            if resolvedDetect.didResetPassphrase {
+                scheduledPassphrase = ""
+                wallet.mnemonicPassphrase = ""
+            }
+            detectedRawInput = rawInput
+            detectedDerivationPath = customDerivationPath
+            detectedPassphrase = wallet.mnemonicPassphrase
+            detection = latest
+            guard latest.isRecognized, let first = latest.candidates.first else {
+                validationError = latest.badgeText
+                return
+            }
+            lastValidSourceKind = latest.sourceKind
+            lastValidInputMode = latest.inputMode
+            lastValidNormalizedInput = latest.normalizedInput
+            let chosen = selectedCandidateID.flatMap { id in latest.candidates.first(where: { $0.id == id }) } ?? first
+            selectedCandidateID = chosen.id
+            applyCandidate(chosen, preserveExistingToken: true)
+        }
+
+        let effectiveBaseChain = WalletGenerator.baseChain(for: wallet.chain)
+        guard detection.isRecognized else { return }
+        _ = requestedBaseChain
+
         userManuallyPickedCandidate = true
         isCreatingVault = true
         createdVaultReport = nil
         let sourceID = wallet.id
-        Task {
+        createVaultTask?.cancel()
+        createVaultTask = Task {
             let report = await model.createAndVerifyVaultWallet(
-                baseChain: baseChain,
+                baseChain: effectiveBaseChain,
                 name: nil,
                 forSourceWalletID: sourceID
             )
+            guard !Task.isCancelled else { return }
             isCreatingVault = false
             guard detection.isRecognized,
                   !wallet.isVault,
-                  WalletGenerator.baseChain(for: wallet.chain) == baseChain else {
+                  WalletGenerator.baseChain(for: wallet.chain) == effectiveBaseChain else {
                 return
             }
             createdVaultReport = report
@@ -1344,14 +1439,55 @@ struct WalletEditorView: View {
             }
             return copy
         }()
-        let rt = WalletRuntime(configID: previewWallet.id, resolved: WalletResolver.resolve(previewWallet, testnet: model.config.settings.testnet))
+        // Use pre-derived candidate address (ZERO synchronous PBKDF2 / Secp256k1 inside SwiftUI body!).
+        let selectedCand = selectedCandidateID.flatMap { id in detection.candidates.first(where: { $0.id == id }) }
+        let previewError: String? = {
+            if !detection.isRecognized { return detection.badgeText }
+            if selectedCand == nil { return "请选择钱包类型" }
+            return nil
+        }()
+        let previewResolved = ResolvedWallet(
+            config: previewWallet,
+            address: selectedCand?.address ?? "",
+            btcType: selectedCand?.btcAddressType,
+            btcHash160: nil,
+            btcCompressed: true,
+            ethAddress: nil,
+            tronRaw: nil,
+            privateKey: nil,
+            publicKey: nil,
+            error: previewError
+        )
+        let rt = WalletRuntime(configID: previewWallet.id, resolved: previewResolved)
         let readiness = MonitorEngine.evaluateAutoTransferReadiness(
             rt: rt,
             settings: model.config.settings,
             allWallets: model.config.wallets,
-            addressBook: model.config.addressBook
+            addressBook: model.config.addressBook,
+            resolvedByID: model.engine.resolvedWalletsByID,
+            previewCanSign: previewError == nil && detection.inputMode != .addressOnly
         )
-        let extraValidationErr = WalletResolver.validate(previewWallet, testnet: model.config.settings.testnet)
+        let extraValidationErr: String? = {
+            if !previewWallet.threshold.isFinite || previewWallet.threshold < 0 {
+                return "触发阈值必须是大于等于 0 的有效数字"
+            }
+            if (previewWallet.chain == .eth || previewWallet.chain == .tron)
+                && (!previewWallet.nativeGasReserve.isFinite || previewWallet.nativeGasReserve < 0) {
+                return "原生币保底 Gas 留存必须是大于等于 0 的有效数字"
+            }
+            if previewWallet.chain == .erc20 || previewWallet.chain == .trc20 {
+                let dec = previewWallet.token?.decimals ?? -1
+                if !(0...18).contains(dec) { return "代币小数位必须是 0–18 之间的整数" }
+                let contract = previewWallet.token?.contract.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if previewWallet.chain == .erc20 && ETHAddress.parse(contract) == nil {
+                    return "ERC20 合约地址无效"
+                }
+                if previewWallet.chain == .trc20 && TRONAddress.parse(contract) == nil {
+                    return "TRC20 合约地址无效"
+                }
+            }
+            return nil
+        }()
         if wallet.sweepEnabled || previewWallet.threshold > 0 || !wallet.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Group {
                 if !detection.isRecognized {

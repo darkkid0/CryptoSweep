@@ -129,19 +129,6 @@ enum WalletResolver {
             guard targetCheck.isValid else { return targetCheck.message }
             guard !targetCheck.isSelfTransfer else { return "收款目标地址不能与当前源钱包相同" }
         }
-        if config.sweepEnabled {
-            guard !config.isVault else {
-                return "收款冷钱包默认禁止自动转出（防止循环互转）"
-            }
-            guard !config.isQueryOnly else { return "仅查询钱包无法自动转出（需要私钥）" }
-            guard config.threshold > 0 else { return "开启自动转账需要设置大于 0 的触发阈值" }
-            guard !target.isEmpty else {
-                return "开启自动转账需要先绑定收款目标钱包（可选择已有钱包或新建并验证冷钱包）"
-            }
-            if (config.chain == .eth || config.chain == .tron) && config.nativeGasReserve >= config.threshold {
-                return "原生币保底 Gas 留存必须小于触发阈值，否则触发时可转余额为 0"
-            }
-        }
         guard config.threshold.isFinite && config.threshold >= 0 else { return "阈值不能为负或无效数字" }
         guard config.nativeGasReserve.isFinite && config.nativeGasReserve >= 0 else { return "原生币保底留存不能为负或无效数字" }
         let primaryDecimals: Int = {
@@ -153,13 +140,39 @@ enum WalletResolver {
             case .trc20: return config.token?.decimals ?? 6
             }
         }()
-        if config.threshold > 0 && U256.fromDisplay(config.threshold, decimals: primaryDecimals) == nil {
-            return "阈值数值过小（低于最小精度单位）或超出范围"
+        let parsedThresholdRaw: U256?
+        if config.threshold > 0 {
+            guard let tRaw = U256.fromDisplay(config.threshold, decimals: primaryDecimals) else {
+                return "阈值数值过小（低于最小精度单位）或超出范围"
+            }
+            parsedThresholdRaw = tRaw
+        } else {
+            parsedThresholdRaw = nil
         }
+        var parsedReserveRaw: U256 = .zero
         if config.nativeGasReserve > 0 && (config.chain == .eth || config.chain == .tron) {
             let nativeDecimals = (config.chain == .eth) ? 18 : 6
-            if U256.fromDisplay(config.nativeGasReserve, decimals: nativeDecimals) == nil {
+            guard let rRaw = U256.fromDisplay(config.nativeGasReserve, decimals: nativeDecimals) else {
                 return "原生币保底留存过小（低于最小精度单位）或超出范围"
+            }
+            parsedReserveRaw = rRaw
+        }
+        if config.sweepEnabled {
+            guard !config.isVault else {
+                return "收款冷钱包默认禁止自动转出（防止循环互转）"
+            }
+            guard !config.isQueryOnly else { return "仅查询钱包无法自动转出（需要私钥）" }
+            guard let threshRaw = parsedThresholdRaw, !threshRaw.isZero else {
+                return "开启自动转账需要设置大于 0 的触发阈值"
+            }
+            guard !target.isEmpty else {
+                return "开启自动转账需要先绑定收款目标钱包（可选择已有钱包或新建并验证冷钱包）"
+            }
+            if config.chain == .btc && config.sweepMode == .excess && threshRaw < U256(TxService.btcDustSats) {
+                return "BTC 保留阈值模式要求触发阈值 ≥ 0.00000546 BTC（546 sat 粉尘下限）"
+            }
+            if (config.chain == .eth || config.chain == .tron) && (config.nativeGasReserve >= config.threshold || parsedReserveRaw >= threshRaw) {
+                return "原生币保底 Gas 留存必须严格小于触发阈值（按链上最小单位计），否则触发时可转余额为 0"
             }
         }
         return nil

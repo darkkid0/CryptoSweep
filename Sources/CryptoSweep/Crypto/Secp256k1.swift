@@ -147,53 +147,50 @@ enum Secp256k1 {
 
     // MARK: - RFC 6979 deterministic ECDSA (HMAC-SHA256)
 
-    private static func rfc6979Nonce(privateKey: U256, hash32: [UInt8]) -> U256? {
-        // RFC 6979 §3.2 with q = n (256 bits) and hash output = 256 bits,
-        // so bits2octets/int2octets are identity operations.
-        var v = [UInt8](repeating: 0x01, count: 32)
-        var k = [UInt8](repeating: 0x00, count: 32)
-        let xBytes = privateKey.bytes32
-
-        var data = [UInt8](); data += v; data.append(0x00); data += xBytes; data += hash32
-        k = Hashing.hmacSHA256(key: k, data: data)
-        v = Hashing.hmacSHA256(key: k, data: v)
-        data = [UInt8](); data += v; data.append(0x01); data += xBytes; data += hash32
-        k = Hashing.hmacSHA256(key: k, data: data)
-        v = Hashing.hmacSHA256(key: k, data: v)
-
-        for _ in 0..<1000 {
-            v = Hashing.hmacSHA256(key: k, data: v)
-            if let candidate = U256(bytes32BE: v), candidate > .zero, candidate < n {
-                return candidate
-            }
-            var update = [UInt8](); update += v; update.append(0x00)
-            k = Hashing.hmacSHA256(key: k, data: update)
-            v = Hashing.hmacSHA256(key: k, data: v)
-        }
-        return nil
-    }
-
-    /// Deterministic signature (low-S normalized). `recid` carries the recovery
-    /// id (bit 0 = y parity of R, bit 1 = x(R) ≥ n, which never occurs here).
+    /// Deterministic signature (RFC 6979 §3.2 + BIP-62/EIP-2 low-S normalized).
+    /// Reduces `hash32` mod `n` (`bits2octets`) before seeding HMAC-DRBG and advances
+    /// the DRBG candidate loop whenever `r == 0` or `s == 0`.
     static func sign(hash32: [UInt8], priv: U256) -> (r: U256, s: U256, recid: Int)? {
         guard hash32.count == 32, isValidPrivateKey(priv) else { return nil }
-        guard let k = rfc6979Nonce(privateKey: priv, hash32: hash32) else { return nil }
-        let bigR = multiply(k)
-        guard let (rx, ry) = toAffine(bigR) else { return nil }
-        guard let r = rx.reducedMod(n), !r.isZero else { return nil }
-        guard let kInv = k.invertedMod(n) else { return nil }
-        let z = U256(bytes32BE: hash32)!.reducedMod(n)!
-        let rd = r.multipliedMod(priv, n)!
-        let sRaw = kInv.multipliedMod(z.addingMod(rd, n), n)!
+        guard let z = U256(bytes32BE: hash32)?.reducedMod(n) else { return nil }
+        let h1 = z.bytes32
+        let xBytes = priv.bytes32
 
-        var s = sRaw
-        var recid = (ry.bit(at: 0) ? 1 : 0) | (rx >= n ? 2 : 0)
+        var v = [UInt8](repeating: 0x01, count: 32)
+        var kKey = [UInt8](repeating: 0x00, count: 32)
+
+        var data = [UInt8](); data += v; data.append(0x00); data += xBytes; data += h1
+        kKey = Hashing.hmacSHA256(key: kKey, data: data)
+        v = Hashing.hmacSHA256(key: kKey, data: v)
+        data = [UInt8](); data += v; data.append(0x01); data += xBytes; data += h1
+        kKey = Hashing.hmacSHA256(key: kKey, data: data)
+        v = Hashing.hmacSHA256(key: kKey, data: v)
+
         let halfN = n.shiftedRight(1)
-        if s > halfN {
-            s = n.subtracting(s)
-            recid ^= 1
+        for _ in 0..<1000 {
+            v = Hashing.hmacSHA256(key: kKey, data: v)
+            if let k = U256(bytes32BE: v), k > .zero, k < n {
+                let bigR = multiply(k)
+                if let (rx, ry) = toAffine(bigR),
+                   let r = rx.reducedMod(n), !r.isZero,
+                   let kInv = k.invertedMod(n),
+                   let rd = r.multipliedMod(priv, n),
+                   let sRaw = kInv.multipliedMod(z.addingMod(rd, n), n),
+                   !sRaw.isZero {
+                    var s = sRaw
+                    var recid = (ry.bit(at: 0) ? 1 : 0) | (rx >= n ? 2 : 0)
+                    if s > halfN {
+                        s = n.subtracting(s)
+                        recid ^= 1
+                    }
+                    return (r, s, recid)
+                }
+            }
+            var update = [UInt8](); update += v; update.append(0x00)
+            kKey = Hashing.hmacSHA256(key: kKey, data: update)
+            v = Hashing.hmacSHA256(key: kKey, data: v)
         }
-        return (r, s, recid)
+        return nil
     }
 
     static func verify(hash32: [UInt8], r: U256, s: U256, pub: PublicKey) -> Bool {

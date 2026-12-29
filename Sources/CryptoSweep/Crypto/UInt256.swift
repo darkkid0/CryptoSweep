@@ -424,10 +424,15 @@ extension U256 {
     }
 
     /// Converts a non-negative display `Double` to raw integer units (supports > UInt64.max).
-    /// Returns `nil` if a strictly positive display value rounds down to 0 atomic units (unrepresentable).
+    /// Returns `nil` if a strictly positive display value is strictly below 1 atomic unit (`10^-decimals`)
+    /// or unrepresentable, preventing sub-atomic values like `0.0000006` (6 decimals) from rounding up to `1`.
     static func fromDisplay(_ display: Double, decimals: Int) -> U256? {
         guard display.isFinite, display >= 0, decimals >= 0, decimals <= 18 else { return nil }
         if display == 0 { return .zero }
+        let minAtomic = pow(10.0, -Double(decimals))
+        if display < minAtomic * (1.0 - 1e-9) {
+            return nil
+        }
         let formatted = String(format: "%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), display)
         guard let parsed = U256(decimalString: formatted, decimals: decimals), !parsed.isZero else {
             return nil

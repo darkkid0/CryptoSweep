@@ -1305,8 +1305,10 @@ enum SelfTest {
 
         let usdtTrc20 = TransferAsset(id: "tr7", baseChain: .tron, symbol: "USDT", contract: TokenConfig.tronUsdt.contract, decimals: 6,
                                       balanceRaw: U256(5_000_000), balanceDisplay: 5.0, priceCNY: 6.7, isNative: false, isKnown: true)
-        let trc20Warn = MonitorEngine.evaluateTransferEligibility(canSweep: true, isBusy: false, hasConfigError: false, asset: usdtTrc20, nativeBalanceRaw: U256(1_000_000), tronFeeLimitSun: 0)
-        expect(trc20Warn.isAvailable && trc20Warn.warning != nil, "TRC20 with fee_limit=0 warns")
+        let trc20ZeroFee = MonitorEngine.evaluateTransferEligibility(canSweep: true, isBusy: false, hasConfigError: false, asset: usdtTrc20, nativeBalanceRaw: U256(1_000_000), tronFeeLimitSun: 0)
+        expect(!trc20ZeroFee.isAvailable, "TRC20 with fee_limit=0 is blocked (java-tron rejects fee_limit == 0)")
+        let trc20LowTrx = MonitorEngine.evaluateTransferEligibility(canSweep: true, isBusy: false, hasConfigError: false, asset: usdtTrc20, nativeBalanceRaw: .zero, tronFeeLimitSun: 65_000_000)
+        expect(trc20LowTrx.isAvailable && trc20LowTrx.warning != nil, "TRC20 with valid fee_limit and 0 TRX warns")
 
         let unknownTrc20 = TransferAsset(id: "x", baseChain: .tron, symbol: "FAKE", contract: TokenConfig.tronUsdt.contract, decimals: 6,
                                          balanceRaw: U256(100), balanceDisplay: 1, priceCNY: nil, isNative: false, isKnown: false)
@@ -3642,21 +3644,347 @@ enum SelfTest {
             if let prevPassFileEnv { setenv("CRYPTOSWEEP_PASSWORD_FILE", prevPassFileEnv, 1) } else { unsetenv("CRYPTOSWEEP_PASSWORD_FILE") }
         }
         let passFile = tmpDir.appendingPathComponent("pass-crlf.txt")
-        try! Data("VaultMaster#2026\r\n".utf8).write(to: passFile)
+        try! SecureFile.writeAtomic(Data("VaultMaster#2026\r\n".utf8), to: passFile)
         ConfigVaultSession.shared.lock()
         AppConfig.isLocked = true
         setenv("CRYPTOSWEEP_PASSWORD_FILE", passFile.path, 1)
         setenv("CRYPTOSWEEP_PASSWORD", "WrongFallbackPassword", 1)
         expect(CLI.ensureUnlockedIfNeeded() && !AppConfig.isLocked,
-               "R2-CLI: ensureUnlockedIfNeeded prioritizes CRYPTOSWEEP_PASSWORD_FILE and strips CRLF")
+               "R2-CLI: ensureUnlockedIfNeeded prioritizes 0600 CRYPTOSWEEP_PASSWORD_FILE and strips CRLF")
 
         let emptyPassFile = tmpDir.appendingPathComponent("pass-empty.txt")
-        try! Data("\r\n".utf8).write(to: emptyPassFile)
+        try! SecureFile.writeAtomic(Data("\r\n".utf8), to: emptyPassFile)
         ConfigVaultSession.shared.lock()
         AppConfig.isLocked = true
         setenv("CRYPTOSWEEP_PASSWORD_FILE", emptyPassFile.path, 1)
         setenv("CRYPTOSWEEP_PASSWORD", "VaultMaster#2026", 1)
         expect(!CLI.ensureUnlockedIfNeeded() && AppConfig.isLocked,
                "R2-CLI: empty CRYPTOSWEEP_PASSWORD_FILE fails closed without falling through to CRYPTOSWEEP_PASSWORD")
+
+        // Holistic R1 regression tests
+        // 1) Password file with group/world permissions (0644) or symlink MUST be rejected.
+        let worldReadablePass = tmpDir.appendingPathComponent("pass-0644.txt")
+        try! Data("VaultMaster#2026\n".utf8).write(to: worldReadablePass)
+        _ = chmod(worldReadablePass.path, 0o644)
+        ConfigVaultSession.shared.lock()
+        AppConfig.isLocked = true
+        setenv("CRYPTOSWEEP_PASSWORD_FILE", worldReadablePass.path, 1)
+        unsetenv("CRYPTOSWEEP_PASSWORD")
+        expect(!CLI.ensureUnlockedIfNeeded() && AppConfig.isLocked,
+               "Holistic R1: 0644 CRYPTOSWEEP_PASSWORD_FILE is rejected")
+
+        let passSymlink = tmpDir.appendingPathComponent("pass-link.txt")
+        try? FileManager.default.removeItem(at: passSymlink)
+        try! FileManager.default.createSymbolicLink(at: passSymlink, withDestinationURL: passFile)
+        ConfigVaultSession.shared.lock()
+        AppConfig.isLocked = true
+        setenv("CRYPTOSWEEP_PASSWORD_FILE", passSymlink.path, 1)
+        expect(!CLI.ensureUnlockedIfNeeded() && AppConfig.isLocked,
+               "Holistic R1: symlink CRYPTOSWEEP_PASSWORD_FILE is rejected (O_NOFOLLOW)")
+
+        // 2) Hex.decode rejects Unicode combining grapheme clusters without crashing (no Character.asciiValue!).
+        expect(Hex.decode("0\u{20e3}1") == nil, "Holistic R1: Hex.decode rejects combining keycap grapheme safely")
+        expect(Hex.decode("a\u{200d}b") == nil, "Holistic R1: Hex.decode rejects ZWJ grapheme safely")
+        expect(Hex.decode("00\u{fe0f}") == nil, "Holistic R1: Hex.decode rejects variation selector safely")
+        expect(Hex.decode("0xdeadBEEF") == [0xde, 0xad, 0xbe, 0xef], "Holistic R1: Hex.decode accepts valid ASCII hex")
+
+        // 3) Secp256k1.sign reduces hash32 >= n per RFC 6979 bits2octets and produces verifiable low-S signature.
+        let highDigest = [UInt8](repeating: 0xFF, count: 32)
+        let privKeyTest = U256(42)
+        let halfN = Secp256k1.n.shiftedRight(1)
+        if let sigHigh = Secp256k1.sign(hash32: highDigest, priv: privKeyTest),
+           let pubTest = Secp256k1.publicKey(fromPrivate: privKeyTest) {
+            expect(sigHigh.s <= halfN, "Holistic R1: Secp256k1 high-digest signature is low-S")
+            expect(Secp256k1.verify(hash32: highDigest, r: sigHigh.r, s: sigHigh.s, pub: pubTest),
+                   "Holistic R1: Secp256k1 high-digest signature verifies")
+        } else {
+            expect(false, "Holistic R1: Secp256k1.sign should succeed on digest >= n")
+        }
+
+        // 4) U256.fromDisplay rejects strictly sub-atomic positive values (including 0.6 atomic unit).
+        expect(U256.fromDisplay(0.0000006, decimals: 6) == nil,
+               "Holistic R1: U256.fromDisplay rejects 0.6 atomic unit instead of rounding up to 1")
+        expect(U256.fromDisplay(0.000001, decimals: 6) == U256(1),
+               "Holistic R1: U256.fromDisplay preserves exact 1 atomic unit")
+
+        // 5) BTC P2SH-P2WPKH output vsize = 32 vB, varint extra bytes, and <= 90_000 vB UTXO cap.
+        expect(TxService.btcVsizeConstants(for: .p2shP2wpkh, compressed: true).output == 32,
+               "Holistic R1: P2SH-P2WPKH output vsize is 32 vB")
+        expect(TxService.btcVarintExtraBytes(inputCount: 252) == 0 && TxService.btcVarintExtraBytes(inputCount: 253) == 2,
+               "Holistic R1: BTC input count varint extra bytes accurate at 252/253 boundary")
+        var hugeUtxos: [BTCUTXO] = []
+        hugeUtxos.reserveCapacity(2000)
+        for i in 0..<2000 {
+            let txid = [UInt8](repeating: UInt8(i & 0xFF), count: 32)
+            hugeUtxos.append(BTCUTXO(txidRaw: txid, vout: UInt32(i), valueSats: UInt64(10_000 + i), height: 800_000))
+        }
+        let capped = TxService.selectStandardBTCUTXOs(
+            usable: hugeUtxos, inputVsize: 68, targetOutputVsize: 31, changeOutputVsize: 31, overhead: 11
+        )
+        expect(capped.truncatedCount > 0 && capped.selected.count * 68 + 77 <= TxService.maxStandardBTCVsize,
+               "Holistic R1: selectStandardBTCUTXOs caps huge UTXO sets below 90,000 vB")
+        expect(capped.selected.first?.valueSats == 11_999,
+               "Holistic R1: selectStandardBTCUTXOs prioritizes largest UTXOs first")
+
+        // 6) BTC .excess dust floor + U256 nativeGasReserve < threshold validation.
+        var btcLowExcess = WalletConfig()
+        btcLowExcess.chain = .btc
+        btcLowExcess.privateKey = "0000000000000000000000000000000000000000000000000000000000000001"
+        btcLowExcess.targetAddress = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+        btcLowExcess.sweepEnabled = true
+        btcLowExcess.sweepMode = .excess
+        btcLowExcess.threshold = 0.00000500 // 500 sat < 546 sat dust
+        expect(WalletResolver.validate(btcLowExcess, testnet: false) != nil,
+               "Holistic R1: WalletResolver rejects BTC .excess threshold < 546 sat")
+        var tronCloseReserve = WalletConfig()
+        tronCloseReserve.chain = .tron
+        tronCloseReserve.privateKey = "0000000000000000000000000000000000000000000000000000000000000001"
+        tronCloseReserve.targetAddress = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        tronCloseReserve.sweepEnabled = true
+        tronCloseReserve.threshold = 1.0
+        tronCloseReserve.nativeGasReserve = 0.9999999 // rounds to 1_000_000 sun == thresholdRaw
+        expect(WalletResolver.validate(tronCloseReserve, testnet: false) != nil,
+               "Holistic R1: WalletResolver rejects TRON reserve that rounds to >= threshold in atomic sun")
+
+        // 7) TRON constant-contract parsers accept string enum "code": "SUCCESS".
+        let trc20SuccessJSON = Data("{\"result\":{\"result\":true,\"code\":\"SUCCESS\"},\"constant_result\":[\"00000000000000000000000000000000000000000000000000000000000f4240\"]}".utf8)
+        expect((try? TronApi.parseTRC20BalanceResponse(data: trc20SuccessJSON)) == U256(1_000_000),
+               "Holistic R1: parseTRC20BalanceResponse accepts string enum code=SUCCESS")
+        let simSuccessJSON = Data("{\"result\":{\"result\":true,\"code\":\"SUCCESS\"},\"energy_used\":65000,\"constant_result\":[\"0000000000000000000000000000000000000000000000000000000000000001\"]}".utf8)
+        let usdtContract21 = TRONAddress.parse(TokenConfig.tronUsdt.contract) ?? []
+        expect((try? TronApi.parseTRC20EnergySimulation(data: simSuccessJSON, contract21: usdtContract21)) == 65_000,
+               "Holistic R1: parseTRC20EnergySimulation accepts string enum code=SUCCESS")
+
+        // 8) CloudSyncService.validateCustomDirectoryPath rejects unsafe paths (including parent/child/equal of local config dir).
+        expect(CloudSyncService.validateCustomDirectoryPath("relative/dir").error != nil,
+               "Holistic R1: custom sync dir rejects relative path")
+        expect(CloudSyncService.validateCustomDirectoryPath("/tmp/../tmp").error != nil,
+               "Holistic R1: custom sync dir rejects path traversal")
+        expect(CloudSyncService.validateCustomDirectoryPath("/System").error != nil,
+               "Holistic R1: custom sync dir rejects /System")
+        expect(CloudSyncService.validateCustomDirectoryPath(localDir.path).error != nil,
+               "Holistic R1: custom sync dir rejects active local config dir")
+        expect(CloudSyncService.validateCustomDirectoryPath(tmpDir.path).error != nil,
+               "Holistic R1: custom sync dir rejects parent of active local config dir")
+        let goodSyncDir = tmpDir.appendingPathComponent("custom-sync-dir")
+        try! FileManager.default.createDirectory(at: goodSyncDir, withIntermediateDirectories: true)
+        expect(CloudSyncService.validateCustomDirectoryPath(goodSyncDir.path).error == nil,
+               "Holistic R1: custom sync dir accepts safe isolated directory")
+
+        // 9) AppConfig.hashOf uses full 64-hex SHA-256 and hashMatches preserves legacy 16-hex compatibility.
+        let fullHash = AppConfig.hashOf(Data("hello-cryptosweep".utf8))
+        expect(fullHash.count == 64, "Holistic R1: AppConfig.hashOf returns full 64-hex SHA-256")
+        expect(AppConfig.hashMatches(fullHash, String(fullHash.prefix(16))),
+               "Holistic R1: AppConfig.hashMatches supports legacy 16-hex prefix")
+        expect(!AppConfig.hashMatches(fullHash, String(repeating: "0", count: 64)),
+               "Holistic R1: AppConfig.hashMatches rejects mismatched hashes")
+
+        // 10) Corrupt storage.json returns .failed from loadStrict and does NOT force plaintext config locked.
+        let plainCheckDir = tmpDir.appendingPathComponent("plain-corrupt-storage")
+        try! FileManager.default.createDirectory(at: plainCheckDir, withIntermediateDirectories: true)
+        let plainCfgURL = plainCheckDir.appendingPathComponent("config.json")
+        let plainStorageURL = plainCheckDir.appendingPathComponent("storage.json")
+        try! JSONEncoder().encode(AppConfig()).write(to: plainCfgURL)
+        try! Data("{corrupt-storage".utf8).write(to: plainStorageURL)
+        if case .failed = StorageConfig.loadStrict(for: plainCfgURL) {
+            expect(true, "Holistic R1: StorageConfig.loadStrict surfaces .failed on corrupt storage.json")
+        } else {
+            expect(false, "Expected .failed for corrupt storage.json")
+        }
+        setenv("CRYPTOSWEEP_CONFIG", plainCfgURL.path, 1)
+        ConfigVaultSession.shared.lock()
+        let loadedPlain = AppConfig.loadOrCreate()
+        expect(!AppConfig.isLocked && AppConfig.lastStorageError != nil && loadedPlain.wallets.isEmpty,
+               "Holistic R1: verified plaintext config stays unlocked when storage.json is corrupt while recording lastStorageError")
+
+        // Holistic R2 regression tests
+        // 1) validateCustomDirectoryPath blocks trailing '/', '/.', intermediate symlinks, APFS case on non-existent subdirs, and /tmp vs /private/tmp.
+        let syncLink = tmpDir.appendingPathComponent("sync-link-to-local")
+        try? FileManager.default.removeItem(at: syncLink)
+        try! FileManager.default.createSymbolicLink(at: syncLink, withDestinationURL: localDir)
+        expect(CloudSyncService.validateCustomDirectoryPath(syncLink.path + "/", localConfigURL: cfgURL).error != nil,
+               "Holistic R2: custom sync dir rejects symlink with trailing slash")
+        expect(CloudSyncService.validateCustomDirectoryPath(syncLink.path + "/.", localConfigURL: cfgURL).error != nil,
+               "Holistic R2: custom sync dir rejects symlink with trailing /.")
+        expect(CloudSyncService.validateCustomDirectoryPath(syncLink.path + "/sub", localConfigURL: cfgURL).error != nil,
+               "Holistic R2: custom sync dir rejects intermediate user symlink")
+        expect(CloudSyncService.validateCustomDirectoryPath("/SYSTEM/nonexistent-subdir/child", localConfigURL: cfgURL).error != nil,
+               "Holistic R2: custom sync dir normalizes APFS case on longest existing prefix (/SYSTEM)")
+        expect(CloudSyncService.validateCustomDirectoryPath("/private/tmp", localConfigURL: URL(fileURLWithPath: "/tmp/config.json")).error != nil,
+               "Holistic R2: custom sync dir resolves leaf symlinks on localDir (/tmp vs /private/tmp)")
+
+        // 2) AppConfig.readExistingData throws ELOOP on dangling symlinks (never returns nil) and save() preserves dangling symlinks.
+        let danglingLeafCfg = tmpDir.appendingPathComponent("dangling-config.json")
+        try? FileManager.default.removeItem(at: danglingLeafCfg)
+        try! FileManager.default.createSymbolicLink(
+            atPath: danglingLeafCfg.path,
+            withDestinationPath: tmpDir.appendingPathComponent("nonexistent-volume/config.json").path
+        )
+        var danglingThrew = false
+        do { _ = try AppConfig.readExistingData(at: danglingLeafCfg) } catch { danglingThrew = true }
+        expect(danglingThrew, "Holistic R2: readExistingData throws on dangling symlink instead of returning nil")
+        setenv("CRYPTOSWEEP_CONFIG", danglingLeafCfg.path, 1)
+        ConfigVaultSession.shared.lock()
+        AppConfig.isLocked = false
+        AppConfig.lastStorageError = nil
+        var danglingSaveFailed = false
+        do { _ = try AppConfig().save() } catch { danglingSaveFailed = true }
+        var dSt = stat()
+        expect(danglingSaveFailed && lstat(danglingLeafCfg.path, &dSt) == 0 && (dSt.st_mode & S_IFMT) == S_IFLNK,
+               "Holistic R2: AppConfig.save() fails closed and preserves dangling symlink")
+
+        // 3) SecureFile.writeAtomic rejects relative '.' / '..' path segments.
+        var dotSegRejected = false
+        do {
+            try SecureFile.writeAtomic(Data("x".utf8), to: URL(fileURLWithPath: tmpDir.path + "/./dot-test.json"))
+        } catch {
+            dotSegRejected = true
+        }
+        expect(dotSegRejected, "Holistic R2: SecureFile.writeAtomic rejects '.' path segments")
+
+        // 4) Whitespace-only CRYPTOSWEEP_CONFIG does not break allowsLegacyFallback.
+        setenv("CRYPTOSWEEP_CONFIG", "   \t\n ", 1)
+        expect(AppConfig.configURL.lastPathComponent == "config.json" && AppConfig.isStandardConfigLocation == (ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] == nil),
+               "Holistic R2: whitespace-only CRYPTOSWEEP_CONFIG does not disable standard config location")
+
+        // 5) EventLog.readBoundedLogData aligns mid-file UTF-8 Chinese tail cleanly (> 1 MB).
+        let bigLogURL = tmpDir.appendingPathComponent("big-utf8-events.log")
+        let sampleLine = "[2026-12-29 22:00:00] [info] 监测引擎运行正常，中文多字节字符边界测试事件\n"
+        var bigLogData = Data()
+        bigLogData.reserveCapacity(1_200_000)
+        let sampleBytes = Data(sampleLine.utf8)
+        while bigLogData.count < 1_150_000 {
+            bigLogData.append(sampleBytes)
+        }
+        try! SecureFile.writeAtomic(bigLogData, to: bigLogURL)
+        let bigLog = EventLog(url: bigLogURL)
+        let loadedEvents = bigLog.snapshot()
+        expect(!loadedEvents.isEmpty && loadedEvents.first?.message.contains("中文多字节字符边界测试事件") == true,
+               "Holistic R2: EventLog > 1 MB Chinese UTF-8 log loads tail cleanly without UTF-8 boundary truncation")
+
+        // Holistic R3 regression tests
+        // 1) validateCustomDirectoryPath rejects /etc, /private/etc, /tmp, /private/tmp, /var, /var/tmp, and APFS case-colliding non-existent dirs.
+        expect(CloudSyncService.validateCustomDirectoryPath("/etc", localConfigURL: cfgURL).error != nil,
+               "Holistic R3: custom sync dir rejects /etc")
+        expect(CloudSyncService.validateCustomDirectoryPath("/etc/ssh", localConfigURL: cfgURL).error != nil,
+               "Holistic R3: custom sync dir rejects /etc/ssh")
+        expect(CloudSyncService.validateCustomDirectoryPath("/private/etc", localConfigURL: cfgURL).error != nil,
+               "Holistic R3: custom sync dir rejects /private/etc")
+        expect(CloudSyncService.validateCustomDirectoryPath("/tmp", localConfigURL: cfgURL).error != nil,
+               "Holistic R3: custom sync dir rejects shared /tmp root")
+        expect(CloudSyncService.validateCustomDirectoryPath("/private/tmp", localConfigURL: cfgURL).error != nil,
+               "Holistic R3: custom sync dir rejects shared /private/tmp root")
+        expect(CloudSyncService.validateCustomDirectoryPath("/var", localConfigURL: cfgURL).error != nil,
+               "Holistic R3: custom sync dir rejects /var")
+        expect(CloudSyncService.validateCustomDirectoryPath("/var/tmp", localConfigURL: cfgURL).error != nil,
+               "Holistic R3: custom sync dir rejects /var/tmp")
+        let nonexistentLowerCfg = tmpDir.appendingPathComponent("not-created-dir/config.json")
+        expect(CloudSyncService.validateCustomDirectoryPath(tmpDir.appendingPathComponent("NOT-CREATED-DIR").path, localConfigURL: nonexistentLowerCfg).error != nil,
+               "Holistic R3: custom sync dir rejects case-colliding non-existent local config dir")
+        expect(CloudSyncService.validateCustomDirectoryPath("/tmp/cryptosweep-isolated-sync-dir-test", localConfigURL: cfgURL).error == nil,
+               "Holistic R3: custom sync dir still allows isolated subdirectory under /tmp")
+
+        // 2) ENOTDIR ancestor path fails closed in loadOrCreate(createIfMissing: false).
+        setenv("CRYPTOSWEEP_CONFIG", "/dev/null/config.json", 1)
+        _ = AppConfig.loadOrCreate(createIfMissing: false)
+        expect(AppConfig.lastLoadError != nil,
+               "Holistic R3: ENOTDIR config path sets lastLoadError instead of silently returning empty config")
+
+        // 3) pathExistsOrInaccessible distinguishes dangling symlinks from genuine ENOENT.
+        expect(AppConfig.pathExistsOrInaccessible(danglingLeafCfg.path),
+               "Holistic R3: pathExistsOrInaccessible returns true for dangling symlink")
+        expect(!AppConfig.pathExistsOrInaccessible(tmpDir.appendingPathComponent("genuinely-absent.json").path),
+               "Holistic R3: pathExistsOrInaccessible returns false for genuine ENOENT")
+
+        // Holistic R4 regression tests
+        // 1) Unlocked encrypted AppConfig.save() fails closed on corrupt storage.json (never fabricates a phantom deviceID).
+        let r4EncDir = tmpDir.appendingPathComponent("r4-corrupt-storage-enc", isDirectory: true)
+        try! FileManager.default.createDirectory(at: r4EncDir, withIntermediateDirectories: true)
+        let r4EncCfg = r4EncDir.appendingPathComponent("config.json")
+        let r4EncStorage = r4EncDir.appendingPathComponent("storage.json")
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: r4EncCfg)
+        setenv("CRYPTOSWEEP_CONFIG", r4EncCfg.path, 1)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: r4EncCfg)
+        try! Data("{corrupt-enc-storage".utf8).write(to: r4EncStorage)
+        var r4EncBlocked = false
+        do { _ = try AppConfig().save() } catch { r4EncBlocked = true }
+        expect(r4EncBlocked && AppConfig.lastStorageError != nil && (try? Data(contentsOf: r4EncCfg)) == prevCfgBytesBeforeRotate,
+               "Holistic R4: unlocked AppConfig.save() fails closed on corrupt storage.json without sealing phantom deviceID")
+        try? FileManager.default.removeItem(at: r4EncStorage)
+        let r4SavedOk = (try? AppConfig().save()) != nil
+        expect(r4SavedOk && AppConfig.lastStorageError == nil && AppConfig.lastLoadError == nil,
+               "Holistic R4: repairing/removing corrupt storage.json unblocks unlocked AppConfig.save() and clears stale errors")
+        ConfigVaultSession.shared.lock()
+
+        // 2) Plaintext config.json + storage.json(encryptionEnabled: true) in read-only AppModel(createConfigIfMissing: false) fails closed.
+        let r4MismatchDir = tmpDir.appendingPathComponent("r4-mismatch-readonly", isDirectory: true)
+        try! FileManager.default.createDirectory(at: r4MismatchDir, withIntermediateDirectories: true)
+        let r4MismatchCfg = r4MismatchDir.appendingPathComponent("config.json")
+        try! SecureFile.writeAtomic(try! JSONEncoder().encode(AppConfig()), to: r4MismatchCfg)
+        var r4MismatchStorage = StorageConfig()
+        r4MismatchStorage.encryptionEnabled = true
+        try! r4MismatchStorage.save(for: r4MismatchCfg)
+        setenv("CRYPTOSWEEP_CONFIG", r4MismatchCfg.path, 1)
+        MainActor.assumeIsolated {
+            let roModel = AppModel(enableConfigWatcher: false, createConfigIfMissing: false)
+            expect(roModel.configLoadError != nil && AppConfig.lastStorageError != nil,
+                   "Holistic R4: read-only AppModel fails closed on plaintext config + encrypted storage.json mismatch")
+        }
+
+        // Holistic R5 regression tests
+        // 1) StorageConfig.existsOnDisk returns true for a dangling storage.json symlink.
+        let r5Dir = tmpDir.appendingPathComponent("r5-dangling-storage", isDirectory: true)
+        try! FileManager.default.createDirectory(at: r5Dir, withIntermediateDirectories: true)
+        let r5Cfg = r5Dir.appendingPathComponent("config.json")
+        let r5StorageLink = r5Dir.appendingPathComponent("storage.json")
+        try! FileManager.default.createSymbolicLink(
+            atPath: r5StorageLink.path,
+            withDestinationPath: r5Dir.appendingPathComponent("missing-vol/storage.json").path
+        )
+        expect(StorageConfig.existsOnDisk(for: r5Cfg),
+               "Holistic R5: StorageConfig.existsOnDisk returns true for dangling storage.json symlink")
+
+        // 2) Dangling config.json symlink alongside storage.json(encryptionEnabled: true) boots locked (no split-brain).
+        let r5DanglingEncDir = tmpDir.appendingPathComponent("r5-dangling-enc", isDirectory: true)
+        try! FileManager.default.createDirectory(at: r5DanglingEncDir, withIntermediateDirectories: true)
+        let r5DanglingCfg = r5DanglingEncDir.appendingPathComponent("config.json")
+        try! FileManager.default.createSymbolicLink(
+            atPath: r5DanglingCfg.path,
+            withDestinationPath: r5DanglingEncDir.appendingPathComponent("unmounted/config.json").path
+        )
+        var r5EncStorage = StorageConfig()
+        r5EncStorage.encryptionEnabled = true
+        try! r5EncStorage.save(for: r5DanglingCfg)
+        setenv("CRYPTOSWEEP_CONFIG", r5DanglingCfg.path, 1)
+        ConfigVaultSession.shared.lock()
+        _ = AppConfig.loadOrCreate(createIfMissing: false)
+        expect(AppConfig.isLocked && AppConfig.lastLoadError != nil,
+               "Holistic R5: dangling config.json symlink with encrypted storage.json fails closed locked")
+
+        // Holistic R7 regression tests
+        // 1) Read-only loadOrCreate(createIfMissing: false) fails closed when config.json is absent alongside encrypted storage.json.
+        let r7AbsentDir = tmpDir.appendingPathComponent("r7-absent-enc-storage", isDirectory: true)
+        try! FileManager.default.createDirectory(at: r7AbsentDir, withIntermediateDirectories: true)
+        let r7AbsentCfg = r7AbsentDir.appendingPathComponent("config.json")
+        var r7EncStorage = StorageConfig()
+        r7EncStorage.encryptionEnabled = true
+        try! r7EncStorage.save(for: r7AbsentCfg)
+        setenv("CRYPTOSWEEP_CONFIG", r7AbsentCfg.path, 1)
+        ConfigVaultSession.shared.lock()
+        _ = AppConfig.loadOrCreate(createIfMissing: false)
+        expect(AppConfig.lastStorageError != nil && AppConfig.lastLoadError != nil,
+               "Holistic R7: read-only loadOrCreate fails closed when config.json is missing alongside encrypted storage.json")
+
+        // 2) loadOrCreate on plaintext config locks any stale ConfigVaultSession bound to that URL.
+        let r7PlainDir = tmpDir.appendingPathComponent("r7-stale-session-plain", isDirectory: true)
+        try! FileManager.default.createDirectory(at: r7PlainDir, withIntermediateDirectories: true)
+        let r7PlainCfg = r7PlainDir.appendingPathComponent("config.json")
+        try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: r7PlainCfg)
+        setenv("CRYPTOSWEEP_CONFIG", r7PlainCfg.path, 1)
+        _ = try! AppConfig.unlockOnDisk(password: "VaultMaster#2026", at: r7PlainCfg)
+        try! SecureFile.writeAtomic(try! JSONEncoder().encode(AppConfig()), to: r7PlainCfg)
+        _ = AppConfig.loadOrCreate(createIfMissing: false)
+        expect(!ConfigVaultSession.shared.isUnlocked(for: r7PlainCfg),
+               "Holistic R7: loadOrCreate on plaintext config locks stale ConfigVaultSession bound to that URL")
     }
 }

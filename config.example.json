@@ -15,7 +15,7 @@
     "testnet": false,
     "soundAlertEnabled": true,
     "soundAlertName": "Ping",
-    "tronFeeLimitSun": 30000000,
+    "tronFeeLimitSun": 65000000,
     "fiatCurrency": "CNY",
     "useKeychainForSecrets": false
   },
