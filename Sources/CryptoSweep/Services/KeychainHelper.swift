@@ -130,13 +130,6 @@ enum KeychainHelper {
         backend.load(service: service(for: configURL), account: account(walletID: walletID, field: field))
     }
 
-    static func load(walletID: String, field: String, configURL: URL = AppConfig.configURL) -> String? {
-        if case .found(let v) = loadResult(walletID: walletID, field: field, configURL: configURL) {
-            return v
-        }
-        return nil
-    }
-
     @discardableResult
     static func delete(walletID: String, configURL: URL = AppConfig.configURL) -> Bool {
         let svc = service(for: configURL)
@@ -181,7 +174,7 @@ enum KeychainHelper {
                     return .failure(NSError(
                         domain: "KeychainHelper",
                         code: Int(status),
-                        userInfo: [NSLocalizedDescriptionKey: "读取 macOS 钥匙串失败（状态码 \(status)），已中止写入以避免覆盖或丢失私钥"]
+                        userInfo: [NSLocalizedDescriptionKey: L("keychain.err.snapshot_read_failed", status)]
                     ))
                 }
             }
@@ -227,10 +220,6 @@ enum KeychainHelper {
         readField("xprv", into: &copy.xprv)
         readField("privateKey", into: &copy.privateKey)
         return HydrateOutcome(wallet: copy, failedFields: failed)
-    }
-
-    static func hydrate(_ wallet: WalletConfig, configURL: URL = AppConfig.configURL) -> WalletConfig {
-        hydrateResult(wallet, configURL: configURL).wallet
     }
 
     static func stripped(_ wallet: WalletConfig) -> WalletConfig {

@@ -37,7 +37,7 @@ final class BtcApi {
 
     private func apiURL(_ path: String) throws -> URL {
         guard let url = URL(string: base + path) else {
-            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "BTC API URL 无效: \(path)"])
+            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.btc.invalid_url", path)])
         }
         return url
     }
@@ -45,7 +45,7 @@ final class BtcApi {
     func utxos(address: String) async throws -> [BTCUTXO] {
         let data = try await HTTP.getJSON(try apiURL("/address/\(address)/utxo"))
         guard let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "UTXO 响应解析失败"])
+            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.btc.utxo_parse_failed")])
         }
         var out: [BTCUTXO] = []
         for item in arr {
@@ -76,7 +76,7 @@ final class BtcApi {
               let halfHour = json["halfHourFee"] as? Int,
               let hour = json["hourFee"] as? Int,
               let minimum = json["minimumFee"] as? Int else {
-            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "手续费响应解析失败"])
+            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.btc.fee_parse_failed")])
         }
         return BtcFeeEstimates(fastest: fastest, halfHour: halfHour, hour: hour, minimum: minimum)
     }
@@ -84,7 +84,7 @@ final class BtcApi {
     func txHistory(address: String, limit: Int = 20) async throws -> [BtcHistoryItem] {
         let data = try await HTTP.getJSON(try apiURL("/address/\(address)/txs"))
         guard let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "历史响应解析失败"])
+            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.common.history_parse_failed")])
         }
         var out: [BtcHistoryItem] = []
         for item in arr.prefix(limit) {
@@ -110,7 +110,7 @@ final class BtcApi {
         let data = try await HTTP.postJSON(url, body: body, headers: ["Content-Type": "text/plain"], beforeSend: beforeSend)
         guard let txid = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !txid.isEmpty else {
-            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "广播响应为空"])
+            throw NSError(domain: "BtcApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.btc.broadcast_empty")])
         }
         return txid
     }
@@ -161,7 +161,7 @@ final class EthApi {
 
     private func resolvedURL() throws -> URL {
         guard let url = rpcURL else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH RPC URL 无效: \(rawRPC)"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.invalid_rpc_url", rawRPC)])
         }
         return url
     }
@@ -176,13 +176,13 @@ final class EthApi {
                     cacheLock.withLock { cachedChainId = override }
                     return override
                 }
-                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "chainId 解析失败"])
+                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.chain_id_parse_failed")])
             }
             if let override = chainIdOverride, override > 0, override != id {
                 throw NSError(
                     domain: "EthApi",
                     code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: "EVM Chain ID 覆盖 (\(override)) 与当前 RPC 实际返回 (\(id)) 不一致，请清空或修正设置中的 Chain ID 覆盖"]
+                    userInfo: [NSLocalizedDescriptionKey: L("api.eth.chain_id_mismatch", override, id)]
                 )
             }
             cacheLock.withLock { cachedChainId = id }
@@ -205,7 +205,7 @@ final class EthApi {
         let result = try await JsonRpc.call(try resolvedURL(), method: "eth_getBalance",
                                              params: ["0x" + Hex.encode(address), "latest"])
         guard let val = HexUtil.u256FromHex(result) else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH 余额数值解析失败"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.balance_parse_failed")])
         }
         return val
     }
@@ -227,7 +227,7 @@ final class EthApi {
         ]
         let result = try await JsonRpc.call(try resolvedURL(), method: "eth_call", params: [callObject, "latest"])
         guard let val = Self.parseERC20BalanceHex(result) else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ERC20 余额响应无效（当前网络该合约地址可能无代码或返回值格式异常）"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.erc20_balance_invalid")])
         }
         return val
     }
@@ -333,7 +333,7 @@ final class EthApi {
         let result = try await JsonRpc.call(try resolvedURL(), method: "eth_call", params: [callObject, "latest"])
         guard let hex = result as? String,
               let decoded = Self.decodeMulticall3ERC20Balances(hex: hex, count: contracts.count) else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "Multicall3 响应解析失败"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.multicall_parse_failed")])
         }
         return decoded
     }
@@ -342,7 +342,7 @@ final class EthApi {
         let result = try await JsonRpc.call(try resolvedURL(), method: "eth_getTransactionCount",
                                              params: ["0x" + Hex.encode(address), "pending"])
         guard let n = HexUtil.uintFromHex(result) else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH nonce 解析失败"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.nonce_parse_failed")])
         }
         return n
     }
@@ -351,7 +351,7 @@ final class EthApi {
         let result = try await JsonRpc.call(try resolvedURL(), method: "eth_getTransactionCount",
                                              params: ["0x" + Hex.encode(address), "latest"])
         guard let n = HexUtil.uintFromHex(result) else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ETH latest nonce 解析失败"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.latest_nonce_parse_failed")])
         }
         return n
     }
@@ -403,7 +403,7 @@ final class EthApi {
         do {
             let res = try await JsonRpc.call(url, method: "eth_call", params: [upperCall, "latest"])
             guard let parsed = Self.parseERC20BalanceHex(res) else {
-                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "OP-Stack GasPriceOracle 返回值无效"])
+                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.opstack_oracle_invalid")])
             }
             rawL1Fee = parsed
         } catch is CancellationError {
@@ -416,7 +416,7 @@ final class EthApi {
             ]
             let res = try await JsonRpc.call(url, method: "eth_call", params: [fallbackCall, "latest"])
             guard let parsed = Self.parseERC20BalanceHex(res) else {
-                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "OP-Stack L1 数据费查询失败"])
+                throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.opstack_l1_fee_failed")])
             }
             rawL1Fee = parsed
         }
@@ -424,7 +424,7 @@ final class EthApi {
         let (headroom, _) = U256.divmodBinary(hi: .zero, lo: rawL1Fee, v: U256(5))
         let (padded, carry) = rawL1Fee.addingWithCarry(headroom)
         guard !carry else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "OP-Stack L1 数据费计算溢出"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.opstack_l1_fee_overflow")])
         }
         return padded
     }
@@ -497,7 +497,7 @@ final class EthApi {
             gotPriority: gotPriority,
             gasPrice: gasPrice
         ) else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法获取链上 Gas 费率，请检查 EVM RPC 节点"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.gas_params_failed")])
         }
         return resolved
     }
@@ -511,7 +511,7 @@ final class EthApi {
         if !data.isEmpty { params["data"] = "0x" + Hex.encode(data) }
         let result = try await JsonRpc.call(try resolvedURL(), method: "eth_estimateGas", params: [params])
         guard let gas = HexUtil.uintFromHex(result), gas > 0 else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "eth_estimateGas 返回无效数值"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.estimate_gas_invalid")])
         }
         return gas
     }
@@ -525,7 +525,7 @@ final class EthApi {
             beforeSend: beforeSend
         )
         guard let hash = result as? String, !hash.isEmpty else {
-            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "发送交易响应无效"])
+            throw NSError(domain: "EthApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.eth.send_raw_invalid")])
         }
         return hash
     }
@@ -563,7 +563,7 @@ final class ExplorerApi {
             throw NSError(
                 domain: "ExplorerApi",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "当前为非以太坊主网（Chain ID \(chainId)），请在设置中配置 Etherscan API Key 以查询交易历史"]
+                userInfo: [NSLocalizedDescriptionKey: L("api.explorer.non_mainnet_key_required", chainId)]
             )
         }
         return try await blockscoutHistory(addr, limit: limit)
@@ -573,11 +573,11 @@ final class ExplorerApi {
     func ethTokenBalances(address20: [UInt8]) async throws -> [BlockscoutTokenBalance] {
         let addr = "0x" + Hex.encode(address20)
         guard let url = URL(string: "https://eth.blockscout.com/api/v2/addresses/\(addr)/token-balances") else {
-            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL 无效"])
+            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.common.invalid_url")])
         }
         let data = try await HTTP.getJSON(url)
         guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "ERC20 代币余额响应解析失败"])
+            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.explorer.erc20_balances_parse_failed")])
         }
         var out: [BlockscoutTokenBalance] = []
         for item in items {
@@ -616,12 +616,12 @@ final class ExplorerApi {
 
     private func blockscoutHistory(_ addr: String, limit: Int) async throws -> [ExplorerTx] {
         guard let url = URL(string: "https://eth.blockscout.com/api/v2/addresses/\(addr)/transactions") else {
-            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL 无效"])
+            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.common.invalid_url")])
         }
         let data = try await HTTP.getJSON(url)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = json["items"] as? [[String: Any]] else {
-            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "历史响应解析失败"])
+            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.common.history_parse_failed")])
         }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -650,15 +650,15 @@ final class ExplorerApi {
             URLQueryItem(name: "apikey", value: explorerApiKey),
         ]
         guard let url = components?.url else {
-            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL 无效"])
+            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.common.invalid_url")])
         }
         let data = try await HTTP.getJSON(url)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "历史响应解析失败"])
+            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.common.history_parse_failed")])
         }
         guard let result = json["result"] as? [[String: Any]] else {
-            let detail = (json["result"] as? String) ?? (json["message"] as? String) ?? "未知错误"
-            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "Etherscan 历史查询失败: \(detail)"])
+            let detail = (json["result"] as? String) ?? (json["message"] as? String) ?? L("net.err.unknown")
+            throw NSError(domain: "ExplorerApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.explorer.etherscan_history_failed", detail)])
         }
         var out: [ExplorerTx] = []
         for item in result.prefix(limit) {

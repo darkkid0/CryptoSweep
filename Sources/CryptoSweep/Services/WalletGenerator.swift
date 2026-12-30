@@ -130,17 +130,17 @@ enum WalletGenerator {
 
         steps.append(VerificationStep(
             id: "derive",
-            title: "助记词与私钥独立派生校验",
+            title: L("vgen.derive.title"),
             passed: derivedMatch,
             isAdvisory: false,
             detail: derivedMatch
-                ? "BIP-39 校验和有效，助记词与私钥独立推导地址均与目标一致"
-                : "派生校验失败：\(resolvedFromMnemonic.error ?? resolvedFromPriv.error ?? "地址或私钥不匹配")"
+                ? L("vgen.derive.ok")
+                : L("vgen.derive.fail", resolvedFromMnemonic.error ?? resolvedFromPriv.error ?? L("vgen.derive.mismatch"))
         ))
 
         // Step 2: Real Secp256k1 sign + verify + public-key recovery -> address re-encoding.
         var signOK = false
-        var signDetail = "私钥缺失，无法执行签名自检"
+        var signDetail = L("vgen.sign.missing_priv")
         if let priv = resolvedFromMnemonic.privateKey, let pub = resolvedFromMnemonic.publicKey {
             let testDigest = Hashing.sha256(Array("CryptoSweep-Wallet-Verify-v1:\(expectedAddress)".utf8))
             if let sig = Secp256k1.sign(hash32: testDigest, priv: priv) {
@@ -160,15 +160,15 @@ enum WalletGenerator {
                 }
                 signOK = verified && recoveredMatch
                 signDetail = signOK
-                    ? "Secp256k1 签名、验签与公钥恢复地址全部通过（确认可正常转出）"
-                    : "签名校验或公钥恢复地址不匹配"
+                    ? L("vgen.sign.ok")
+                    : L("vgen.sign.mismatch")
             } else {
-                signDetail = "Secp256k1 签名失败"
+                signDetail = L("vgen.sign.failed")
             }
         }
         steps.append(VerificationStep(
             id: "sign",
-            title: "离线签名与公钥恢复自检",
+            title: L("vgen.sign.title"),
             passed: signOK,
             isAdvisory: false,
             detail: signDetail
@@ -194,19 +194,19 @@ enum WalletGenerator {
             if expectsEncrypted && envelope == nil {
                 return VerificationStep(
                     id: "disk",
-                    title: "本地持久化回读校验",
+                    title: L("vgen.disk.title"),
                     passed: false,
                     isAdvisory: false,
-                    detail: "安全校验失败：当前处于加密模式但磁盘文件不是加密信封"
+                    detail: L("vgen.disk.err_not_encrypted")
                 )
             }
             if envelope != nil && decoded.settings.useKeychainForSecrets {
                 return VerificationStep(
                     id: "disk",
-                    title: "本地持久化回读校验",
+                    title: L("vgen.disk.title"),
                     passed: false,
                     isAdvisory: false,
-                    detail: "安全校验失败：加密配置信封不允许拆分私钥至本地钥匙串"
+                    detail: L("vgen.disk.err_enc_keychain_split")
                 )
             }
             let hydrated: AppConfig
@@ -218,10 +218,10 @@ enum WalletGenerator {
                 if let keychainErr {
                     return VerificationStep(
                         id: "disk",
-                        title: "本地持久化回读校验",
+                        title: L("vgen.disk.title"),
                         passed: false,
                         isAdvisory: false,
-                        detail: "回读钥匙串失败：\(keychainErr)"
+                        detail: L("vgen.disk.err_keychain", keychainErr.text)
                     )
                 }
                 hydrated = h
@@ -229,10 +229,10 @@ enum WalletGenerator {
             guard let persisted = hydrated.wallet(id: walletID) else {
                 return VerificationStep(
                     id: "disk",
-                    title: "本地持久化回读校验",
+                    title: L("vgen.disk.title"),
                     passed: false,
                     isAdvisory: false,
-                    detail: "回读配置文件时未找到新建钱包记录"
+                    detail: L("vgen.disk.err_not_found")
                 )
             }
             let cryptoSteps = verifyCryptographically(wallet: persisted, expectedAddress: expectedAddress, testnet: testnet)
@@ -240,20 +240,20 @@ enum WalletGenerator {
             let firstFail = cryptoSteps.first(where: { !$0.passed })?.detail
             return VerificationStep(
                 id: "disk",
-                title: "本地持久化回读校验",
+                title: L("vgen.disk.title"),
                 passed: ok,
                 isAdvisory: false,
                 detail: ok
-                    ? "已从 \(configURL.lastPathComponent) 重新读取并完整通过助记词/私钥派生与签名自检"
-                    : "回读还原校验失败：\(firstFail ?? "密钥缺失或地址不一致")"
+                    ? L("vgen.disk.ok", configURL.lastPathComponent)
+                    : L("vgen.disk.fail", firstFail ?? L("vgen.disk.missing_key"))
             )
         } catch {
             return VerificationStep(
                 id: "disk",
-                title: "本地持久化回读校验",
+                title: L("vgen.disk.title"),
                 passed: false,
                 isAdvisory: false,
-                detail: "回读配置文件失败：\(error.localizedDescription)"
+                detail: L("vgen.disk.read_failed", error.localizedDescription)
             )
         }
     }

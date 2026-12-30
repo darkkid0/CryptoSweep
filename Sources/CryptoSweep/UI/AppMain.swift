@@ -40,11 +40,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if !CLI.ensureUnlockedIfNeeded() {
                 exit(1)
             }
+        } else {
+            // Clean any orphaned staging directories or old-version backup bundles left by a crash.
+            UpdateService.cleanupStaleUpdateArtifacts()
         }
 
         model = AppModel(enableConfigWatcher: !tickMode, createConfigIfMissing: !tickMode)
         model.onSync = { [weak self] in
             self?.updateStatusTitle()
+        }
+        if !tickMode {
+            AppLocaleState.shared.onLanguageChange = { [weak self] in
+                guard let self else { return }
+                self.setupMainMenu()
+                self.updateStatusTitle()
+            }
         }
 
         setupMainMenu()
@@ -164,21 +174,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // App menu (gives Cmd+Q and standard responder structure).
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "退出 CryptoSweep", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L("menu.quit_app"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
         // Edit menu (enables Cmd+Z/X/C/V/A in TextFields inside LSUIElement popovers and sheets).
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L("menu.edit"))
+        editMenu.addItem(withTitle: L("menu.undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: L("menu.redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L("menu.cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L("menu.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L("menu.paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L("menu.select_all"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
@@ -226,11 +236,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateStatusTitle() {
         guard let button = statusItem?.button else { return }
         if model.isLocked {
-            let image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "CryptoSweep（已锁定）")
+            let lockedLabel = L("menu.status_locked")
+            let image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: lockedLabel)
             image?.isTemplate = true
             button.image = image
             button.toolTip = nil
-            button.setAccessibilityLabel("CryptoSweep（已锁定）")
+            button.setAccessibilityLabel(lockedLabel)
             if !button.attributedTitle.string.isEmpty || !button.title.isEmpty {
                 button.attributedTitle = NSAttributedString()
                 button.title = ""
@@ -242,13 +253,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let statusHint: String
         if model.hasAnyError {
             symbolName = "exclamationmark.circle"
-            statusHint = "（存在查询异常）"
+            statusHint = L("menu.status_error")
         } else if model.hasAnyPendingApproval {
             symbolName = "arrow.up.circle.fill"
-            statusHint = "（有钱包待确认转出）"
+            statusHint = L("menu.status_pending")
         } else if model.hasAnyReady {
             symbolName = "arrow.up.circle.fill"
-            statusHint = "（有钱包已达阈值）"
+            statusHint = L("menu.status_threshold")
         } else {
             symbolName = "bitcoinsign.circle"
             statusHint = ""
@@ -373,19 +384,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let model else { return .terminateNow }
         let busyReason: String? = MainActor.assumeIsolated {
             if model.isTransferBusy {
-                return "当前正在执行链上转账，强制退出可能导致交易状态未记录或后续批次中断。请等待当前转账完成后再退出。"
+                return L("menu.quit_blocked_transfer")
             }
             if model.isVaultMutationBusy {
-                return "当前正在执行加密或 iCloud 同步写盘操作，强制退出可能影响配置写入。请等待几秒完成后再退出。"
+                return L("menu.quit_blocked_vault")
+            }
+            if model.isUpdateDownloadOrInstallActive && !model.isInstallingVerifiedUpdate {
+                return L("menu.quit_blocked_update")
             }
             return nil
         }
         if let busyReason {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "暂时无法退出 CryptoSweep"
+            alert.messageText = L("menu.quit_blocked_title")
             alert.informativeText = busyReason
-            alert.addButton(withTitle: "继续等待")
+            alert.addButton(withTitle: L("menu.quit_wait"))
             alert.runModal()
             return .terminateCancel
         }

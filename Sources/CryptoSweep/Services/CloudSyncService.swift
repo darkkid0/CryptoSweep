@@ -30,8 +30,8 @@ enum CloudSyncService {
         case unchanged
         case downloadingPlaceholder
         case conflict(ConflictInfo)
-        case unavailable(String)
-        case failed(String)
+        case unavailable(LocalizedMessage)
+        case failed(LocalizedMessage)
     }
 
     enum PullResult {
@@ -41,8 +41,8 @@ enum CloudSyncService {
         case pulled(envelope: EncryptedConfigEnvelope, data: Data, hash: String, fromDifferentDevice: Bool)
         case localAhead
         case conflict(ConflictInfo)
-        case unavailable(String)
-        case failed(String)
+        case unavailable(LocalizedMessage)
+        case failed(LocalizedMessage)
     }
 
     // MARK: - Paths & Availability
@@ -65,14 +65,14 @@ enum CloudSyncService {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (nil, nil) }
         guard !trimmed.contains("\0") else {
-            return (nil, "同步目录路径包含非法控制字符")
+            return (nil, L("cloud.dir.control_chars"))
         }
         guard trimmed.hasPrefix("/") else {
-            return (nil, "同步目录必须是绝对路径")
+            return (nil, L("cloud.dir.must_absolute"))
         }
         let segments = trimmed.split(separator: "/", omittingEmptySubsequences: true)
         if segments.contains("..") || segments.contains(".") {
-            return (nil, "同步目录路径不能包含相对目录段（. / ..）")
+            return (nil, L("cloud.dir.no_relative"))
         }
         // Strip trailing slashes so `lstat` inspects the symlink itself instead of dereferencing it.
         var cleanPath = trimmed
@@ -90,10 +90,10 @@ enum CloudSyncService {
             if lstat(prefix, &prefixStat) == 0 {
                 let mode = prefixStat.st_mode & S_IFMT
                 if mode == S_IFLNK && !(isIntermediate && allowedIntermediateMacOSRootSymlinks.contains(prefix)) {
-                    return (nil, "为防止路径劫持，不允许路径中包含符号链接（\(prefix)）")
+                    return (nil, L("cloud.dir.no_symlink_prefix", prefix))
                 }
                 if mode != S_IFDIR && mode != S_IFLNK {
-                    return (nil, "所选路径不是有效文件夹")
+                    return (nil, L("cloud.dir.not_folder"))
                 }
             }
         }
@@ -101,10 +101,10 @@ enum CloudSyncService {
         if lstat(cleanPath, &st) == 0 {
             let mode = st.st_mode & S_IFMT
             if mode == S_IFLNK {
-                return (nil, "为防止路径劫持，不允许将符号链接设为同步目录")
+                return (nil, L("cloud.dir.no_symlink_target"))
             }
             if mode != S_IFDIR {
-                return (nil, "所选路径不是有效文件夹")
+                return (nil, L("cloud.dir.not_folder"))
             }
         }
         let candidateURL = URL(fileURLWithPath: cleanPath, isDirectory: true)
@@ -119,7 +119,7 @@ enum CloudSyncService {
             || candidateLower.hasPrefix("/system/")
             || candidateLower.hasPrefix("/private/etc/")
             || candidateLower.hasPrefix("/dev/") {
-            return (nil, "不能选择系统或全局共享目录作为同步目录")
+            return (nil, L("cloud.dir.no_system_dir"))
         }
         let localDir = AppConfig.canonicalDirectoryPath(for: localConfigURL.deletingLastPathComponent())
         let defaultDir = AppConfig.canonicalDirectoryPath(for: AppConfig.defaultConfigDirectory)
@@ -128,7 +128,7 @@ enum CloudSyncService {
             if candidateLower == forbiddenLower
                 || candidateLower.hasPrefix(forbiddenLower + "/")
                 || forbiddenLower.hasPrefix(candidateLower + "/") {
-                return (nil, "同步目录不能与本地配置目录（\(forbidden)）重合或嵌套，否则会引发同步循环")
+                return (nil, L("cloud.dir.no_overlap_local", forbidden))
             }
         }
         return (candidateURL, nil)
@@ -274,16 +274,16 @@ enum CloudSyncService {
         expectedRemoteHash: String? = nil
     ) -> PushResult {
         guard storage.encryptionEnabled else {
-            return .failed("必须先启用本地加密才能同步到 iCloud Drive")
+            return .failed(LocalizedMessage("cloud.svc.require_encryption"))
         }
         guard let cloudURL = syncFileURL(for: storage) else {
-            return .unavailable("未检测到 iCloud Drive 目录（请在系统设置开启 iCloud 云盘，或在下方手动选择同步目录）")
+            return .unavailable(LocalizedMessage("cloud.op.dir_not_found"))
         }
         let localEnv: EncryptedConfigEnvelope
         do {
             localEnv = try ConfigCrypto.inspectEnvelope(localEnvelopeData)
         } catch {
-            return .failed("拒绝同步未加密或格式无效的配置文件：\(error.localizedDescription)")
+            return .failed(LocalizedMessage("cloud.svc.reject_unencrypted", error.localizedDescription))
         }
 
         if isEvictedPlaceholder(at: cloudURL) {
@@ -295,11 +295,11 @@ enum CloudSyncService {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch {
-            return .failed("无法创建 iCloud 同步目录：\(error.localizedDescription)")
+            return .failed(LocalizedMessage("cloud.svc.mkdir_failed", error.localizedDescription))
         }
 
         var coordError: NSError?
-        var outcome: PushResult = .failed("协调写入未执行")
+        var outcome: PushResult = .failed(LocalizedMessage("cloud.svc.coord_not_run"))
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(writingItemAt: cloudURL, options: .forMerging, error: &coordError) { actualURL in
             if isEvictedPlaceholder(at: actualURL) {
@@ -311,7 +311,7 @@ enum CloudSyncService {
                 do {
                     remoteData = try Data(contentsOf: actualURL)
                 } catch {
-                    outcome = .failed("读取云端现有配置失败：\(error.localizedDescription)")
+                    outcome = .failed(LocalizedMessage("cloud.svc.read_remote_failed", error.localizedDescription))
                     return
                 }
                 let remoteHash = AppConfig.hashOf(remoteData)
@@ -325,7 +325,7 @@ enum CloudSyncService {
                         remoteEnv = try ConfigCrypto.inspectEnvelope(remoteData)
                     } catch {
                         // Fail closed: NEVER silently clobber a corrupted or newer-format (v2) cloud file.
-                        outcome = .failed("云端配置文件格式无效或来自更高版本，已中止覆盖以防丢失数据：\(error.localizedDescription)")
+                        outcome = .failed(LocalizedMessage("cloud.svc.remote_unsupported_abort", error.localizedDescription))
                         return
                     }
                     // Detect ANY remote divergence since last common sync point (even when deviceID matches,
@@ -362,14 +362,14 @@ enum CloudSyncService {
                                 cloudURL: cloudURL
                             ))
                         } else {
-                            outcome = .failed("覆盖前检测到云端配置文件再次变化且格式不受支持，已中止覆盖")
+                            outcome = .failed(LocalizedMessage("cloud.svc.remote_changed_unsupported"))
                         }
                         return
                     }
                     // Preserve displaced remote file as an encrypted (or .bak) conflict backup before overwriting;
                     // abort overwrite if backup fails so no displaced vault is ever silently lost.
                     guard saveConflictBackup(remoteData, in: actualURL.deletingLastPathComponent(), label: "remote") != nil else {
-                        outcome = .failed("冲突备份写入失败，已取消覆盖 iCloud 配置以防数据丢失")
+                        outcome = .failed(LocalizedMessage("cloud.svc.conflict_backup_failed"))
                         return
                     }
                 }
@@ -379,11 +379,11 @@ enum CloudSyncService {
                 let now = makeISOFormatter().string(from: Date())
                 outcome = .pushed(revision: localEnv.revision, hash: localHash, syncedAt: now)
             } catch {
-                outcome = .failed("写入 iCloud Drive 失败：\(error.localizedDescription)")
+                outcome = .failed(LocalizedMessage("cloud.svc.write_failed", error.localizedDescription))
             }
         }
         if let coordError {
-            return .failed("协调写入 iCloud Drive 失败：\(coordError.localizedDescription)")
+            return .failed(LocalizedMessage("cloud.svc.coord_write_failed", coordError.localizedDescription))
         }
         return outcome
     }
@@ -394,7 +394,7 @@ enum CloudSyncService {
         storage: StorageConfig
     ) -> PullResult {
         guard let cloudURL = syncFileURL(for: storage) else {
-            return .unavailable("未检测到 iCloud Drive 目录")
+            return .unavailable(LocalizedMessage("cloud.svc.dir_not_detected"))
         }
         if isEvictedPlaceholder(at: cloudURL) {
             return .downloadingPlaceholder
@@ -406,13 +406,13 @@ enum CloudSyncService {
             }
             remoteData = read
         } catch {
-            return .failed("读取 iCloud Drive 文件失败：\(error.localizedDescription)")
+            return .failed(LocalizedMessage("cloud.svc.read_remote_failed", error.localizedDescription))
         }
         let remoteEnv: EncryptedConfigEnvelope
         do {
             remoteEnv = try ConfigCrypto.inspectEnvelope(remoteData)
         } catch {
-            return .failed("iCloud 配置文件格式无效或非加密信封：\(error.localizedDescription)")
+            return .failed(LocalizedMessage("cloud.svc.remote_invalid_envelope", error.localizedDescription))
         }
 
         let remoteHash = AppConfig.hashOf(remoteData)
@@ -430,7 +430,7 @@ enum CloudSyncService {
             localEnv = try ConfigCrypto.inspectEnvelope(localConfigData)
         } catch {
             // Fail closed: NEVER silently overwrite an unreadable, plaintext, or future-v2 local file.
-            return .failed("本地配置文件格式无效、为明文或来自更高版本，已暂停自动拉取以防覆盖：\(error.localizedDescription)")
+            return .failed(LocalizedMessage("cloud.svc.local_invalid_pull_paused", error.localizedDescription))
         }
 
         let localHash = AppConfig.hashOf(localConfigData)

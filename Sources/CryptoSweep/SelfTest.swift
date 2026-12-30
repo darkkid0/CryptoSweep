@@ -38,6 +38,8 @@ enum SelfTest {
         testRound13ReReviewRegressions()
         testRound14ReReviewRegressions()
         testConfigEncryptionAndICloudSync()
+        testLocalization()
+        testUpdateService()
         print("")
         if failed.isEmpty {
             print("✅ 全部通过：\(passed) 项检查")
@@ -2589,7 +2591,7 @@ enum SelfTest {
         let readyUnknown = MonitorEngine.evaluateAutoTransferReadiness(
             rt: ercRT, settings: Settings(), allWallets: [ercCfg], addressBook: []
         )
-        expect(!readyUnknown.warnings.contains(where: { $0.contains("ETH 余额为 0") }),
+        expect(!readyUnknown.warnings.contains(where: { $0 == L("readiness.warn_eth_zero_gas") }),
                "R8-UI1: Readiness suppresses false 0-ETH warning when ethNativeBalanceUnknown == true")
 
         ercRT.ethNativeBalanceUnknown = false
@@ -2618,7 +2620,7 @@ enum SelfTest {
         let readiness = MonitorEngine.evaluateAutoTransferReadiness(
             rt: srcRT, settings: Settings(), allWallets: [srcWallet, brokenTarget], addressBook: []
         )
-        expect(!readiness.isReady && readiness.issues.contains(where: { $0.contains("循环转账") }),
+        expect(!readiness.isReady && readiness.issues.contains(where: { $0 == L("readiness.issue_target_loop", "BrokenLoopTarget") }),
                "R9-C2: Outgoing loop guard catches unresolved target wallet via cachedAddress")
 
         // 2. TRC-20 with extraHoldingsDiscoveryFailed does NOT falsely report 0 TRX warning.
@@ -3414,12 +3416,12 @@ enum SelfTest {
         // strictly tests configURL session binding (cannot be masked by useKeychainForSecrets == true).
         try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: badEncURL)
         let wrongPathStep = WalletGenerator.verifyPersistedOnDisk(walletID: vaultW.id, expectedAddress: gw.address, testnet: false, configURL: badEncURL)
-        expect(!wrongPathStep.passed && wrongPathStep.detail.contains("配置已锁定"),
+        expect(!wrongPathStep.passed && wrongPathStep.detail.contains(ConfigCryptoError.vaultLocked.localizedDescription),
                "R2-M4: verifyPersistedOnDisk strictly rejects encrypted file bound to a different configURL")
 
         try! SecureFile.writeAtomic(badEncSealed.encoded, to: cfgURL)
         let badKeychainFlagStep = WalletGenerator.verifyPersistedOnDisk(walletID: vaultW.id, expectedAddress: gw.address, testnet: false, configURL: cfgURL)
-        expect(!badKeychainFlagStep.passed && badKeychainFlagStep.detail.contains("不允许拆分私钥至本地钥匙串"),
+        expect(!badKeychainFlagStep.passed && badKeychainFlagStep.detail == L("vgen.disk.err_enc_keychain_split"),
                "R3-CLI1: verifyPersistedOnDisk independently rejects encrypted envelope with useKeychainForSecrets == true")
         try! SecureFile.writeAtomic(prevCfgBytesBeforeRotate, to: cfgURL)
 
@@ -3986,5 +3988,587 @@ enum SelfTest {
         _ = AppConfig.loadOrCreate(createIfMissing: false)
         expect(!ConfigVaultSession.shared.isUnlocked(for: r7PlainCfg),
                "Holistic R7: loadOrCreate on plaintext config locks stale ConfigVaultSession bound to that URL")
+    }
+
+    // MARK: - v1.3.0 Localization (14 mainstream standalone locale packs)
+
+    private static func testLocalization() {
+        let mgr = LocalizationManager.shared
+        let prevSelected = mgr.selectedLanguageCode
+        defer { mgr.setLanguage(prevSelected, persistToDefaults: false) }
+
+        let packs = mgr.allPacks
+        let expectedCodes = [
+            "zh-Hans", "zh-Hant", "en", "ja", "ko", "es",
+            "fr", "de", "pt-BR", "ru", "it", "vi", "tr", "id"
+        ]
+        expect(packs.count >= expectedCodes.count, "i18n: at least \(expectedCodes.count) standalone locale JSON packs loaded")
+        for code in expectedCodes {
+            expect(packs[code] != nil, "i18n: standalone locale pack '\(code)' loaded")
+        }
+        expect(Array(mgr.availableLocales.prefix(expectedCodes.count).map(\.code)) == expectedCodes,
+               "i18n: canonical display order matches all 14 mainstream languages")
+
+        if let zhPack = packs["zh-Hans"] {
+            let baseKeys = Set(zhPack.strings.keys)
+            expect(baseKeys.count >= 1330, "i18n: zh-Hans contains comprehensive UI & service keyset (1339+ keys)")
+            func extractPlaceholders(_ s: String) -> Set<String> {
+                var out: Set<String> = []
+                var idx = s.startIndex
+                while idx < s.endIndex {
+                    if s[idx] == "{" {
+                        let after = s.index(after: idx)
+                        if let close = s[after...].firstIndex(of: "}") {
+                            let tok = s[after..<close]
+                            if !tok.isEmpty && tok.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                                out.insert(String(tok))
+                                idx = s.index(after: close)
+                                continue
+                            }
+                        }
+                    }
+                    idx = s.index(after: idx)
+                }
+                return out
+            }
+            for code in packs.keys.sorted() {
+                guard let pack = packs[code] else { continue }
+                let keys = Set(pack.strings.keys)
+                expect(keys == baseKeys, "i18n: '\(code)' has 100% key parity with zh-Hans")
+                let anyEmpty = pack.strings.values.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                expect(!anyEmpty, "i18n: '\(code)' has zero empty translations")
+                var placeholderMismatch = false
+                for (k, baseVal) in zhPack.strings {
+                    if let otherVal = pack.strings[k], extractPlaceholders(baseVal) != extractPlaceholders(otherVal) {
+                        placeholderMismatch = true
+                        break
+                    }
+                }
+                expect(!placeholderMismatch, "i18n: '\(code)' placeholder indices match zh-Hans")
+            }
+        }
+
+        // Canonical language normalization (case-insensitive & fallback on deleted/invalid codes)
+        expect(mgr.canonicalLanguageChoice("zh-hans") == "zh-Hans", "i18n: canonicalLanguageChoice normalizes zh-hans -> zh-Hans")
+        expect(mgr.canonicalLanguageChoice("zh-hant") == "zh-Hant", "i18n: canonicalLanguageChoice normalizes zh-hant -> zh-Hant")
+        expect(mgr.canonicalLanguageChoice("pt-br") == "pt-BR", "i18n: canonicalLanguageChoice normalizes pt-br -> pt-BR")
+        expect(mgr.canonicalLanguageChoice("EN") == "en", "i18n: canonicalLanguageChoice normalizes EN -> en")
+        expect(mgr.canonicalLanguageChoice("  SYSTEM  ") == "system", "i18n: canonicalLanguageChoice normalizes SYSTEM -> system")
+        expect(mgr.canonicalLanguageChoice("deleted-lang") == "system", "i18n: canonicalLanguageChoice falls back to system for unknown codes")
+
+        // Single-pass safe formatting (never re-expands substituted `{1}` and never crashes on C printf tokens)
+        let safeFmt = LocalizationManager.format("A={0}, B={1}, OOB={9}", args: ["{1}%@%s", "real"])
+        expect(safeFmt == "A={1}%@%s, B=real, OOB={9}",
+               "i18n: single-pass format does not re-expand argument placeholders or crash on format tokens")
+
+        // System language resolution across macOS preferredLanguages variants + dynamic custom packs
+        let avail = Set(expectedCodes)
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["zh-Hans-CN"], availableCodes: avail) == "zh-Hans",
+               "i18n: zh-Hans-CN resolves to zh-Hans")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["zh-Hant-TW"], availableCodes: avail) == "zh-Hant",
+               "i18n: zh-Hant-TW resolves to zh-Hant")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["zh-HK"], availableCodes: avail) == "zh-Hant",
+               "i18n: zh-HK resolves to zh-Hant")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["ja-JP"], availableCodes: avail) == "ja",
+               "i18n: ja-JP resolves to ja")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["ko-KR"], availableCodes: avail) == "ko",
+               "i18n: ko-KR resolves to ko")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["es-MX"], availableCodes: avail) == "es",
+               "i18n: es-MX resolves to es")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["fr-FR"], availableCodes: avail) == "fr",
+               "i18n: fr-FR resolves to fr")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["de-DE"], availableCodes: avail) == "de",
+               "i18n: de-DE resolves to de")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["pt-BR"], availableCodes: avail) == "pt-BR",
+               "i18n: pt-BR resolves to pt-BR")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["pt-PT"], availableCodes: avail) == "pt-BR",
+               "i18n: pt-PT falls back cleanly to pt-BR")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["ru-RU"], availableCodes: avail) == "ru",
+               "i18n: ru-RU resolves to ru")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["it-IT"], availableCodes: avail) == "it",
+               "i18n: it-IT resolves to it")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["vi-VN"], availableCodes: avail) == "vi",
+               "i18n: vi-VN resolves to vi")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["tr-TR"], availableCodes: avail) == "tr",
+               "i18n: tr-TR resolves to tr")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["id-ID"], availableCodes: avail) == "id",
+               "i18n: id-ID resolves to id")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["en-US"], availableCodes: avail) == "en",
+               "i18n: en-US resolves to en")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["sv-SE"], availableCodes: avail) == "en",
+               "i18n: unknown system language falls back to en")
+        expect(LocalizationManager.resolveSystemLanguage(preferredLanguages: ["pl-PL"], availableCodes: avail.union(["pl"])) == "pl",
+               "i18n: newly added standalone locale pack 'pl' is automatically matched")
+
+        // Runtime switching across all 14 languages without touching UserDefaults
+        for code in expectedCodes {
+            mgr.setLanguage(code, persistToDefaults: false)
+            expect(mgr.activeLanguageCode == code && !L("settings.title").isEmpty,
+                   "i18n: runtime switch to '\(code)' activates pack and resolves strings")
+        }
+        mgr.setLanguage("en", persistToDefaults: false)
+        let badEnv = EncryptedConfigEnvelope(
+            cryptosweepEncrypted: 99, kdf: "pbkdf2-hmac-sha512", iterations: 600_000,
+            salt: "", cipher: "aes-256-gcm", nonce: "", tag: "", ciphertext: "",
+            revision: 1, deviceID: "dev", updatedAt: "2026-01-01T00:00:00Z"
+        )
+        var localizedHeaderErr = ""
+        do { try ConfigCrypto.validateHeader(badEnv) } catch { localizedHeaderErr = error.localizedDescription }
+        expect(mgr.activeLanguageCode == "en" && L("settings.title") == "Settings"
+               && ConfigCrypto.PasswordStrength.strong.label == "Strong"
+               && ConfigCrypto.BiometryKind.touchID.displayName == "Touch ID"
+               && (ConfigCryptoError.emptyPassword.errorDescription ?? "").contains("empty")
+               && localizedHeaderErr.contains("version 99")
+               && Format.fiatCompact(12_000, currency: .cny) == "¥12.0k",
+               "i18n: switching to en updates L(), PasswordStrength, BiometryKind, ConfigCryptoError detail & fiatCompact")
+        mgr.setLanguage("zh-Hant", persistToDefaults: false)
+        expect(Format.fiatCompact(12_000, currency: .cny) == "¥1.2萬" && Format.fiatCompact(120_000_000, currency: .cny) == "¥1.2億",
+               "i18n: zh-Hant fiatCompact uses Traditional Chinese 萬/億")
+        mgr.setLanguage("zh-Hans", persistToDefaults: false)
+        expect(Format.fiatCompact(12_000, currency: .cny) == "¥1.2万" && Format.fiatCompact(120_000_000, currency: .cny) == "¥1.2亿",
+               "i18n: zh-Hans fiatCompact uses Simplified Chinese 万/亿")
+
+        // Structural LocalizedMessage equality & hot-reload across language switches
+        let prevLoadMsg = AppConfig.lastLoadErrorMessage
+        let prevStorageMsg = AppConfig.lastStorageErrorMessage
+        defer {
+            AppConfig.lastLoadErrorMessage = prevLoadMsg
+            AppConfig.lastStorageErrorMessage = prevStorageMsg
+        }
+        let sampleStorageMsg = LocalizedMessage("vault.op.storage_mode_mismatch_save")
+        AppConfig.lastStorageErrorMessage = sampleStorageMsg
+        AppConfig.lastLoadErrorMessage = sampleStorageMsg
+        let zhRendered = AppConfig.lastStorageError ?? ""
+        mgr.setLanguage("en", persistToDefaults: false)
+        let enRendered = AppConfig.lastStorageError ?? ""
+        expect(AppConfig.lastStorageErrorMessage == AppConfig.lastLoadErrorMessage && zhRendered != enRendered && enRendered.contains("storage.json"),
+               "i18n: lastStorageErrorMessage & lastLoadErrorMessage stay structurally equal and hot-reload across language switch")
+        let failedUpdateMsg = UpdateService.localizedMessage(for: UpdateService.UpdateError.missingInstallAssets)
+        expect(failedUpdateMsg.text == L("update.error.missing_assets"),
+               "i18n: UpdateService.UpdateError.localizedMessage hot-reloads cleanly")
+        mgr.setLanguage("zh-Hans", persistToDefaults: false)
+        mgr.setLanguage("nonexistent-xx", persistToDefaults: false)
+        expect(mgr.selectedLanguageCode == LocalizationManager.systemLanguageCode,
+               "i18n: unknown language code safely normalizes to system")
+
+        // Settings Codable backward compatibility & invalid language sanitization
+        let legacyJSON = Data("{}".utf8)
+        let decodedLegacy = try! JSONDecoder().decode(Settings.self, from: legacyJSON)
+        expect(decodedLegacy.language == "system" && decodedLegacy.autoCheckUpdates == true,
+               "i18n/updater: legacy Settings JSON defaults language=system & autoCheckUpdates=true")
+        let badLangDecoded = try! JSONDecoder().decode(Settings.self, from: Data("{\"language\":\"zh-hans\"}".utf8))
+        expect(badLangDecoded.language == "zh-Hans",
+               "i18n: Settings decode canonicalizes case-mismatched language")
+        let deletedLangDecoded = try! JSONDecoder().decode(Settings.self, from: Data("{\"language\":\"nonexistent-pack\"}".utf8))
+        expect(deletedLangDecoded.language == "system",
+               "i18n: Settings decode normalizes deleted/invalid language to system")
+        var customSettings = Settings()
+        customSettings.language = "ja"
+        customSettings.autoCheckUpdates = false
+        let rtData = try! JSONEncoder().encode(customSettings)
+        let rtDecoded = try! JSONDecoder().decode(Settings.self, from: rtData)
+        expect(rtDecoded.language == "ja" && rtDecoded.autoCheckUpdates == false,
+               "i18n/updater: Settings round-trip preserves language & autoCheckUpdates")
+    }
+
+    // MARK: - v1.3.0 GitHub Auto-Update & Zero-Garbage Cleanup
+
+    private static func testUpdateService() {
+        // 1. SemVer 2.0.0 parsing & ordering
+        let v120 = SemVer(string: "v1.2.0")
+        let v130 = SemVer(string: "1.3.0")
+        let v130Beta1 = SemVer(string: "v1.3.0-beta.1")
+        let v130Beta2 = SemVer(string: "1.3.0-beta.2")
+        let v130AlphaBeta = SemVer(string: "1.3.0-beta.alpha")
+        let v130Build = SemVer(string: "1.3.0+build.42")
+        expect(v120 != nil && v130 != nil && v120! < v130!, "SemVer: v1.2.0 < 1.3.0")
+        expect(v130Beta1 != nil && v130Beta1! < v130!, "SemVer: 1.3.0-beta.1 < 1.3.0")
+        expect(v130Beta1! < v130Beta2!, "SemVer: numeric prerelease ordering beta.1 < beta.2")
+        expect(v130Beta2! < v130AlphaBeta!, "SemVer: numeric prerelease < alphanumeric prerelease")
+        expect(v130Build == v130, "SemVer: +build metadata ignored for equality")
+        expect(SemVer(string: "1.2") == nil && SemVer(string: "abc") == nil && SemVer(string: "1.2.3-") == nil,
+               "SemVer: rejects malformed version strings")
+
+        // 2. Strict GitHub host allowlist
+        expect(UpdateService.isAllowedGitHubURL(URL(string: "https://api.github.com/repos/darkkid0/CryptoSweep/releases/latest")!),
+               "UpdateService: allows api.github.com HTTPS")
+        expect(UpdateService.isAllowedGitHubURL(URL(string: "https://github.com/darkkid0/CryptoSweep/releases/download/v1.3.0/CryptoSweep-v1.3.0-macos-arm64.zip")!),
+               "UpdateService: allows github.com HTTPS")
+        expect(UpdateService.isAllowedGitHubURL(URL(string: "https://objects.githubusercontent.com/github-production-release-asset/123")!),
+               "UpdateService: allows objects.githubusercontent.com HTTPS")
+        expect(UpdateService.isAllowedGitHubURL(URL(string: "https://release-assets.githubusercontent.com/asset.zip")!),
+               "UpdateService: allows release-assets.githubusercontent.com HTTPS")
+        expect(!UpdateService.isAllowedGitHubURL(URL(string: "http://github.com/darkkid0/CryptoSweep")!),
+               "UpdateService: rejects cleartext HTTP")
+        expect(!UpdateService.isAllowedGitHubURL(URL(string: "https://evil.example.com/CryptoSweep.zip")!),
+               "UpdateService: rejects arbitrary third-party host")
+        expect(!UpdateService.isAllowedGitHubURL(URL(string: "https://github.com.evil.com/CryptoSweep.zip")!),
+               "UpdateService: rejects subdomain spoofing")
+        expect(!UpdateService.isAllowedGitHubURL(URL(string: "https://user:pass@github.com/CryptoSweep.zip")!),
+               "UpdateService: rejects embedded userinfo")
+        expect(!UpdateService.isAllowedGitHubURL(URL(string: "https://github.com:8443/CryptoSweep.zip")!),
+               "UpdateService: rejects non-443 port")
+
+        // 3. SHA256SUMS.txt parser
+        let validHex = String(repeating: "a1", count: 32)
+        let sumsDoc = """
+        # release checksums
+        \(validHex)  CryptoSweep-v1.4.0-macos-arm64.zip
+        \(String(repeating: "b2", count: 32)) *./CryptoSweep-v1.4.0-macos-arm64.dmg
+        not-a-hash  CryptoSweep-v1.4.0-macos-arm64.zip
+        """
+        expect(UpdateService.parseSHA256Sums(sumsDoc, expectedFilename: "CryptoSweep-v1.4.0-macos-arm64.zip") == validHex,
+               "UpdateService: parses standard shasum line")
+        expect(UpdateService.parseSHA256Sums(sumsDoc, expectedFilename: "CryptoSweep-v1.4.0-macos-arm64.dmg") == String(repeating: "b2", count: 32),
+               "UpdateService: parses binary-mode *./ shasum line")
+        expect(UpdateService.parseSHA256Sums(sumsDoc, expectedFilename: "../evil.zip") == nil,
+               "UpdateService: rejects path traversal filename in SHA256SUMS")
+        expect(UpdateService.parseSHA256Sums(sumsDoc, expectedFilename: "missing.zip") == nil,
+               "UpdateService: returns nil for missing asset checksum")
+
+        // 4. Release payload evaluation
+        let newerPayload = """
+        {
+          "tag_name": "v1.4.0",
+          "name": "CryptoSweep v1.4.0",
+          "body": "Bug fixes and improvements",
+          "draft": false,
+          "prerelease": false,
+          "published_at": "2026-12-30T00:00:00Z",
+          "html_url": "https://github.com/darkkid0/CryptoSweep/releases/tag/v1.4.0",
+          "assets": [
+            {
+              "name": "CryptoSweep-v1.4.0-macos-arm64.zip",
+              "browser_download_url": "https://github.com/darkkid0/CryptoSweep/releases/download/v1.4.0/CryptoSweep-v1.4.0-macos-arm64.zip",
+              "size": 4500000
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "https://github.com/darkkid0/CryptoSweep/releases/download/v1.4.0/SHA256SUMS.txt",
+              "size": 256
+            }
+          ]
+        }
+        """
+        let newerOutcome = try? UpdateService.evaluateReleasePayload(Data(newerPayload.utf8), currentVersionString: "1.3.0")
+        if case .updateAvailable(let rel) = newerOutcome {
+            expect(rel.tagName == "v1.4.0" && rel.canOneClickInstall && rel.zipSizeBytes == 4500000,
+                   "UpdateService: parses newer GitHub release with arm64 zip + SHA256SUMS")
+        } else {
+            expect(false, "UpdateService: expected updateAvailable for v1.4.0 over 1.3.0")
+        }
+
+        let sameOutcome = try? UpdateService.evaluateReleasePayload(Data(newerPayload.utf8), currentVersionString: "1.4.0")
+        if case .upToDate = sameOutcome {
+            expect(true, "UpdateService: same version returns upToDate")
+        } else {
+            expect(false, "UpdateService: same version should return upToDate")
+        }
+
+        let olderOutcome = try? UpdateService.evaluateReleasePayload(Data(newerPayload.utf8), currentVersionString: "1.5.0")
+        if case .upToDate = olderOutcome {
+            expect(true, "UpdateService: older remote release returns upToDate (anti-downgrade)")
+        } else {
+            expect(false, "UpdateService: older remote release should return upToDate")
+        }
+
+        let spoofedSumsPayload = newerPayload.replacingOccurrences(
+            of: "https://github.com/darkkid0/CryptoSweep/releases/download/v1.4.0/SHA256SUMS.txt",
+            with: "https://evil.example.com/SHA256SUMS.txt"
+        )
+        let spoofedSumsOutcome = try? UpdateService.evaluateReleasePayload(Data(spoofedSumsPayload.utf8), currentVersionString: "1.3.0")
+        if case .updateAvailable(let rel) = spoofedSumsOutcome {
+            expect(!rel.canOneClickInstall && rel.checksumsDownloadURL == nil,
+                   "UpdateService: strips non-GitHub SHA256SUMS.txt URL and disables one-click install")
+        } else {
+            expect(false, "UpdateService: expected updateAvailable with canOneClickInstall=false when SHA256SUMS URL is disallowed")
+        }
+
+        let prereleasePayload = newerPayload.replacingOccurrences(of: "\"prerelease\": false", with: "\"prerelease\": true")
+        let preOutcome = try? UpdateService.evaluateReleasePayload(Data(prereleasePayload.utf8), currentVersionString: "1.3.0")
+        if case .upToDate = preOutcome {
+            expect(true, "UpdateService: ignores prerelease when running stable version")
+        } else {
+            expect(false, "UpdateService: prerelease should be ignored on stable channel")
+        }
+
+        let draftPayload = newerPayload.replacingOccurrences(of: "\"draft\": false", with: "\"draft\": true")
+        let draftOutcome = try? UpdateService.evaluateReleasePayload(Data(draftPayload.utf8), currentVersionString: "1.3.0")
+        if case .upToDate = draftOutcome {
+            expect(true, "UpdateService: ignores draft release")
+        } else {
+            expect(false, "UpdateService: draft release should be ignored")
+        }
+
+        let spoofedHTMLPayload = newerPayload.replacingOccurrences(of: "https://github.com/darkkid0/CryptoSweep/releases/tag/v1.4.0", with: "https://evil.example.com/phish")
+        var spoofThrew = false
+        do { _ = try UpdateService.evaluateReleasePayload(Data(spoofedHTMLPayload.utf8), currentVersionString: "1.3.0") } catch { spoofThrew = true }
+        expect(spoofThrew, "UpdateService: rejects release with non-GitHub html_url")
+
+        let spoofedAssetPayload = newerPayload.replacingOccurrences(
+            of: "https://github.com/darkkid0/CryptoSweep/releases/download/v1.4.0/CryptoSweep-v1.4.0-macos-arm64.zip",
+            with: "https://evil.example.com/trojan.zip"
+        )
+        let spoofedAssetOutcome = try? UpdateService.evaluateReleasePayload(Data(spoofedAssetPayload.utf8), currentVersionString: "1.3.0")
+        if case .updateAvailable(let rel) = spoofedAssetOutcome {
+            expect(!rel.canOneClickInstall && rel.zipDownloadURL == nil,
+                   "UpdateService: strips non-GitHub asset download URL and disables one-click install")
+        } else {
+            expect(false, "UpdateService: expected updateAvailable with canOneClickInstall=false when asset URL is disallowed")
+        }
+
+        // 5. Install target eligibility & zero-garbage stale artifact cleanup (isolated temp dir)
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("cryptosweep-updater-selftest-\(UUID().uuidString)", isDirectory: true)
+        try! fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        if case .ineligible = UpdateService.evaluateInstallTarget(bundleURL: URL(fileURLWithPath: "/usr/local/bin/cryptosweep")) {
+            expect(true, "UpdateService: non-.app target is ineligible")
+        } else {
+            expect(false, "UpdateService: non-.app target should be ineligible")
+        }
+        if case .ineligible = UpdateService.evaluateInstallTarget(bundleURL: URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/abc/d/CryptoSweep.app")) {
+            expect(true, "UpdateService: AppTranslocation target is ineligible")
+        } else {
+            expect(false, "UpdateService: AppTranslocation target should be ineligible")
+        }
+        if case .ineligible = UpdateService.evaluateInstallTarget(bundleURL: URL(fileURLWithPath: "/Volumes/CryptoSweep/CryptoSweep.app")) {
+            expect(true, "UpdateService: /Volumes DMG target is ineligible")
+        } else {
+            expect(false, "UpdateService: /Volumes DMG target should be ineligible")
+        }
+        if case .ineligible = UpdateService.evaluateInstallTarget(bundleURL: tmpRoot.appendingPathComponent(".build/release/CryptoSweep.app")) {
+            expect(true, "UpdateService: /.build/ dev target is ineligible")
+        } else {
+            expect(false, "UpdateService: /.build/ dev target should be ineligible")
+        }
+
+        let fakeApp = tmpRoot.appendingPathComponent("CryptoSweep.app", isDirectory: true)
+        let fakeExecDir = fakeApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try! fm.createDirectory(at: fakeExecDir, withIntermediateDirectories: true)
+        let fakeExec = fakeExecDir.appendingPathComponent("cryptosweep")
+        try! Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeExec)
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeExec.path)
+        if case .eligible(let appURL) = UpdateService.evaluateInstallTarget(bundleURL: fakeApp) {
+            expect(appURL == fakeApp, "UpdateService: real writable .app with executable is eligible")
+        } else {
+            expect(false, "UpdateService: real writable .app should be eligible")
+        }
+
+        let symApp = tmpRoot.appendingPathComponent("Link.app")
+        try! fm.createSymbolicLink(at: symApp, withDestinationURL: fakeApp)
+        if case .ineligible = UpdateService.evaluateInstallTarget(bundleURL: symApp) {
+            expect(true, "UpdateService: symlink .app target is ineligible")
+        } else {
+            expect(false, "UpdateService: symlink .app target should be ineligible")
+        }
+
+        // Unwritable parent directory check
+        let roParent = tmpRoot.appendingPathComponent("ro-parent", isDirectory: true)
+        let roApp = roParent.appendingPathComponent("CryptoSweep.app", isDirectory: true)
+        let roExecDir = roApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try! fm.createDirectory(at: roExecDir, withIntermediateDirectories: true)
+        let roExec = roExecDir.appendingPathComponent("cryptosweep")
+        try! Data("#!/bin/sh\nexit 0\n".utf8).write(to: roExec)
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roExec.path)
+        try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roParent.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roParent.path) }
+        if case .ineligible = UpdateService.evaluateInstallTarget(bundleURL: roApp) {
+            expect(true, "UpdateService: unwritable parent directory (0555) is ineligible")
+        } else {
+            expect(false, "UpdateService: unwritable parent directory should be ineligible")
+        }
+
+        // Unwritable inner Contents/MacOS directory check
+        let roInnerApp = tmpRoot.appendingPathComponent("InnerRO.app", isDirectory: true)
+        let roInnerMacOS = roInnerApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try! fm.createDirectory(at: roInnerMacOS, withIntermediateDirectories: true)
+        let roInnerExec = roInnerMacOS.appendingPathComponent("cryptosweep")
+        try! Data("#!/bin/sh\nexit 0\n".utf8).write(to: roInnerExec)
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roInnerExec.path)
+        try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roInnerMacOS.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roInnerMacOS.path) }
+        if case .ineligible = UpdateService.evaluateInstallTarget(bundleURL: roInnerApp) {
+            expect(true, "UpdateService: unwritable inner Contents/MacOS (0555) is ineligible")
+        } else {
+            expect(false, "UpdateService: unwritable inner Contents/MacOS should be ineligible")
+        }
+
+        // Symlink containment audit: internal relative symlink allowed; absolute, multi-hop escape & loops rejected
+        let extractCheckRoot = tmpRoot.appendingPathComponent("extract-check", isDirectory: true)
+        let extractApp = extractCheckRoot.appendingPathComponent("CryptoSweep.app", isDirectory: true)
+        let extractRes = extractApp.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try! fm.createDirectory(at: extractRes, withIntermediateDirectories: true)
+        try! Data("ok".utf8).write(to: extractRes.appendingPathComponent("hello.txt"))
+        try! fm.createSymbolicLink(atPath: extractRes.appendingPathComponent("internal-link").path, withDestinationPath: "hello.txt")
+        expect((try? UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp)) != nil,
+               "UpdateService: validateBundleSymlinkContainment allows intra-bundle relative symlink")
+
+        // Multi-hop relative symlink escape (defeats lexical URL.standardizedFileURL!)
+        let hopDir = extractRes.appendingPathComponent("a/b/c", isDirectory: true)
+        try! fm.createDirectory(at: hopDir, withIntermediateDirectories: true)
+        try! fm.createSymbolicLink(atPath: hopDir.appendingPathComponent("up").path, withDestinationPath: "../../../../..")
+        try! fm.createSymbolicLink(atPath: hopDir.appendingPathComponent("escape").path, withDestinationPath: "up/../../../etc/hosts")
+        var multiHopRejected = false
+        do { try UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp) } catch { multiHopRejected = true }
+        expect(multiHopRejected, "UpdateService: validateBundleSymlinkContainment rejects multi-hop relative symlink escape")
+        try? fm.removeItem(at: hopDir)
+
+        // Symlink loop rejection
+        let loopDir = extractRes.appendingPathComponent("loop", isDirectory: true)
+        try! fm.createDirectory(at: loopDir, withIntermediateDirectories: true)
+        try! fm.createSymbolicLink(atPath: loopDir.appendingPathComponent("loopA").path, withDestinationPath: "loopB")
+        try! fm.createSymbolicLink(atPath: loopDir.appendingPathComponent("loopB").path, withDestinationPath: "loopA")
+        var loopRejected = false
+        do { try UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp) } catch { loopRejected = true }
+        expect(loopRejected, "UpdateService: validateBundleSymlinkContainment rejects symlink loops")
+        try? fm.removeItem(at: loopDir)
+
+        // Unicode grapheme-cluster vs POSIX byte-level `/` bypass regressions (Round 3):
+        // 1) Absolute target disguised as "/\u{0301}/etc/hosts" where Swift String.hasPrefix("/") == false
+        let unicodeDir = extractRes.appendingPathComponent("u", isDirectory: true)
+        try! fm.createDirectory(at: unicodeDir, withIntermediateDirectories: true)
+        try! fm.createSymbolicLink(atPath: unicodeDir.appendingPathComponent("abs-combining").path, withDestinationPath: "/\u{0301}/etc/hosts")
+        var unicodeAbsRejected = false
+        do { try UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp) } catch { unicodeAbsRejected = true }
+        expect(unicodeAbsRejected, "UpdateService: validateBundleSymlinkContainment rejects Unicode combining-slash absolute symlink")
+        try? fm.removeItem(at: unicodeDir)
+
+        // 2) Relative escape using "./\u{0301}/../\u{0301}/.../../../../../../../etc/hosts" where Swift String.split(separator: "/") misses "/\u{0301}"
+        let combDir = extractRes.appendingPathComponent("\u{0301}", isDirectory: true)
+        try! fm.createDirectory(at: combDir, withIntermediateDirectories: true)
+        let combTarget = "./\u{0301}/../\u{0301}/../\u{0301}/../\u{0301}/../\u{0301}/../../../../../../etc/hosts"
+        try! fm.createSymbolicLink(atPath: extractRes.appendingPathComponent("comb-escape").path, withDestinationPath: combTarget)
+        var unicodeRelRejected = false
+        do { try UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp) } catch { unicodeRelRejected = true }
+        expect(unicodeRelRejected, "UpdateService: validateBundleSymlinkContainment rejects Unicode combining-slash relative escape")
+        try? fm.removeItem(at: extractRes.appendingPathComponent("comb-escape"))
+        try? fm.removeItem(at: combDir)
+
+        // 3) >255-byte UTF-8 APFS symlink prefix-collision: regular file P (255 UTF-8 bytes) +
+        //    escaping symlink Q = P + "X" (256 UTF-8 bytes). Truncating d_namlen to MAXNAMLEN (255)
+        //    would collide Q onto P (S_IFREG) and bypass symlink containment completely!
+        let prefix255 = String(repeating: "中", count: 85) // 85 * 3 = 255 UTF-8 bytes
+        let colliding256 = prefix255 + "X"                // 256 UTF-8 bytes (valid APFS name: 86 UTF-16 units)
+        let longNameDir = extractRes.appendingPathComponent("longnames", isDirectory: true)
+        try! fm.createDirectory(at: longNameDir, withIntermediateDirectories: true)
+        try! Data("benign".utf8).write(to: longNameDir.appendingPathComponent(prefix255))
+        try! fm.createSymbolicLink(atPath: longNameDir.appendingPathComponent(colliding256).path, withDestinationPath: "/etc/hosts")
+        var longNameCollisionRejected = false
+        do { try UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp) } catch { longNameCollisionRejected = true }
+        expect(longNameCollisionRejected, "UpdateService: validateBundleSymlinkContainment rejects >255-byte UTF-8 symlink colliding with 255-byte regular file")
+        try? fm.removeItem(at: longNameDir)
+
+        // 4) APFS NFC->NFD ENAMETOOLONG multi-hop symlink containment bypass:
+        //    Create the NFC directory chain via POSIX `mkdir` (raw UTF-8 NFC, avoiding Foundation URL's
+        //    NFD `fileSystemRepresentation`) so the NFC path stays < PATH_MAX (1024) while an NFD symlink
+        //    target expands candidate path >= 1024 and triggers `lstat(candidate) == -1 (ENAMETOOLONG)`.
+        let nfcRootPath = extractRes.path + "/" + String(repeating: "a", count: 160)
+        _ = nfcRootPath.withCString { Darwin.mkdir($0, 0o755) }
+        var createdNFCDirs: [String] = [nfcRootPath]
+        var curNFCPath = nfcRootPath
+        var nfdChain: [String] = []
+        for idx in 1...6 {
+            let nfcComp = String(repeating: "\u{30AE}", count: 24) + "\(idx)"          // NFC 'ギ' (73 UTF-8 bytes)
+            let nfdComp = String(repeating: "\u{30AD}\u{3099}", count: 24) + "\(idx)"  // NFD 'キ'+'゙' (145 UTF-8 bytes)
+            curNFCPath += "/" + nfcComp
+            let mkRC = curNFCPath.withCString { Darwin.mkdir($0, 0o755) }
+            precondition(mkRC == 0, "mkdir NFC dir failed with errno \(errno)")
+            createdNFCDirs.append(curNFCPath)
+            nfdChain.append(nfdComp)
+        }
+        // Depth from extractApp to curNFCPath: Contents(1)/Resources(2)/d0(3)/d1..d6(9) -> 9 `..` lands inside extractApp
+        let innerUpPath = curNFCPath + "/up"
+        let upRC = "../../../../../../../../..".withCString { t in innerUpPath.withCString { p in Darwin.symlink(t, p) } }
+        precondition(upRC == 0, "symlink inner up failed with errno \(errno)")
+        let nfdEscapeTarget = nfdChain.joined(separator: "/") + "/up/../../../../../../../../../../etc/hosts"
+        let nfdEscapeLinkPath = nfcRootPath + "/escape"
+        let escRC = nfdEscapeTarget.withCString { t in nfdEscapeLinkPath.withCString { p in Darwin.symlink(t, p) } }
+        precondition(escRC == 0, "symlink nfd escape failed with errno \(errno)")
+        defer {
+            _ = nfdEscapeLinkPath.withCString { Darwin.unlink($0) }
+            _ = innerUpPath.withCString { Darwin.unlink($0) }
+            for d in createdNFCDirs.reversed() {
+                _ = d.withCString { Darwin.rmdir($0) }
+            }
+        }
+        var nfdEscapeRejected = false
+        do { try UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp) } catch { nfdEscapeRejected = true }
+        expect(nfdEscapeRejected, "UpdateService: validateBundleSymlinkContainment fails closed on APFS NFC->NFD ENAMETOOLONG multi-hop escape")
+        _ = nfdEscapeLinkPath.withCString { Darwin.unlink($0) }
+        _ = innerUpPath.withCString { Darwin.unlink($0) }
+        for d in createdNFCDirs.reversed() {
+            _ = d.withCString { Darwin.rmdir($0) }
+        }
+
+        // Absolute symlink rejection
+        try! fm.createSymbolicLink(atPath: extractRes.appendingPathComponent("escape-link").path, withDestinationPath: "/etc/hosts")
+        var escapeRejected = false
+        do { try UpdateService.validateBundleSymlinkContainment(rootDir: extractCheckRoot, allowedRoot: extractApp) } catch { escapeRejected = true }
+        expect(escapeRejected, "UpdateService: validateBundleSymlinkContainment rejects absolute symlink")
+
+        // Cleanup stale artifacts test: removes owned staging + sibling staging (even with 0500 read-only subdirs
+        // or recycled non-cryptosweep PIDs) + old backup bundles, protects live cryptosweep staging dirs & fresh artifacts,
+        // and skips unrelated dirs & symlinks.
+        let fakeTmp = tmpRoot.appendingPathComponent("tmp-stage-root", isDirectory: true)
+        try! fm.createDirectory(at: fakeTmp, withIntermediateDirectories: true)
+        let staleStage = fakeTmp.appendingPathComponent("\(UpdateService.stageDirPrefix)old-run", isDirectory: true)
+        let activeStage = tmpRoot.appendingPathComponent("\(UpdateService.siblingStagePrefix)active-run", isDirectory: true)
+        let deadSiblingStage = tmpRoot.appendingPathComponent("\(UpdateService.siblingStagePrefix)dead-run", isDirectory: true)
+        let roSubdirStage = tmpRoot.appendingPathComponent("\(UpdateService.siblingStagePrefix)ro-subdir", isDirectory: true)
+        let roSubdirInner = roSubdirStage.appendingPathComponent("locked-dir", isDirectory: true)
+        let roLongUTF8Stage = tmpRoot.appendingPathComponent("\(UpdateService.siblingStagePrefix)ro-long-utf8", isDirectory: true)
+        let roLongUTF8Inner = roLongUTF8Stage.appendingPathComponent(String(repeating: "中", count: 86), isDirectory: true) // 258 UTF-8 bytes
+        let recycledPIDStage = tmpRoot.appendingPathComponent("\(UpdateService.siblingStagePrefix)recycled-pid", isDirectory: true)
+        let unrelatedDir = fakeTmp.appendingPathComponent("keep-me", isDirectory: true)
+        let symlinkStage = fakeTmp.appendingPathComponent("\(UpdateService.stageDirPrefix)symlink")
+        let staleBackup = tmpRoot.appendingPathComponent("\(UpdateService.backupAppPrefix)deadbeef.app", isDirectory: true)
+        let symlinkBackup = tmpRoot.appendingPathComponent("\(UpdateService.backupAppPrefix)sym.app")
+        try! fm.createDirectory(at: staleStage, withIntermediateDirectories: true)
+        try! fm.createDirectory(at: activeStage, withIntermediateDirectories: true)
+        try! Data("\(ProcessInfo.processInfo.processIdentifier)\n".utf8).write(to: activeStage.appendingPathComponent(UpdateService.ownerPIDFilename))
+        try! fm.createDirectory(at: deadSiblingStage, withIntermediateDirectories: true)
+        try! Data("999999\n".utf8).write(to: deadSiblingStage.appendingPathComponent(UpdateService.ownerPIDFilename))
+        try! fm.createDirectory(at: roSubdirInner, withIntermediateDirectories: true)
+        try! Data("junk".utf8).write(to: roSubdirInner.appendingPathComponent("file.bin"))
+        try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: roSubdirInner.path)
+        try! fm.createDirectory(at: roLongUTF8Inner, withIntermediateDirectories: true)
+        try! Data("junk".utf8).write(to: roLongUTF8Inner.appendingPathComponent("file.bin"))
+        try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: roLongUTF8Inner.path)
+        try! fm.createDirectory(at: recycledPIDStage, withIntermediateDirectories: true)
+        let decoyProc = Process()
+        decoyProc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        decoyProc.arguments = ["5"]
+        try! decoyProc.run()
+        defer {
+            if decoyProc.isRunning { decoyProc.terminate() }
+            decoyProc.waitUntilExit()
+        }
+        try! Data("\(decoyProc.processIdentifier)\n".utf8).write(to: recycledPIDStage.appendingPathComponent(UpdateService.ownerPIDFilename))
+        try! fm.createDirectory(at: unrelatedDir, withIntermediateDirectories: true)
+        try! fm.createSymbolicLink(at: symlinkStage, withDestinationURL: unrelatedDir)
+        try! fm.createDirectory(at: staleBackup, withIntermediateDirectories: true)
+        try! fm.createSymbolicLink(at: symlinkBackup, withDestinationURL: unrelatedDir)
+
+        // Fresh backup is protected when minAgeSeconds > 0
+        UpdateService.cleanupStaleUpdateArtifacts(currentAppURL: fakeApp, tempDirectory: fakeTmp, cleanCaches: false, minAgeSeconds: 60)
+        expect(fm.fileExists(atPath: staleBackup.path), "UpdateService: cleanup protects freshly moved backup within minAgeSeconds")
+        expect(fm.fileExists(atPath: activeStage.path), "UpdateService: cleanup protects active staging dir with live owner PID")
+
+        // Stale artifacts removed when minAgeSeconds == 0, while live cryptosweep staging dir stays protected
+        UpdateService.cleanupStaleUpdateArtifacts(currentAppURL: fakeApp, tempDirectory: fakeTmp, cleanCaches: false, minAgeSeconds: 0)
+        expect(!fm.fileExists(atPath: staleStage.path), "UpdateService: cleanup removes stale tmp staging dir")
+        expect(!fm.fileExists(atPath: deadSiblingStage.path), "UpdateService: cleanup removes dead sibling staging dir")
+        expect(!fm.fileExists(atPath: roSubdirStage.path), "UpdateService: cleanup removes staging dir containing 0500 read-only subdirectory")
+        expect(!fm.fileExists(atPath: roLongUTF8Stage.path), "UpdateService: cleanup removes staging dir containing >255-byte UTF-8 0500 read-only subdirectory")
+        expect(!fm.fileExists(atPath: recycledPIDStage.path), "UpdateService: cleanup removes staging dir whose PID belongs to a non-cryptosweep process")
+        expect(fm.fileExists(atPath: activeStage.path), "UpdateService: cleanup still protects live cryptosweep staging dir even at minAgeSeconds=0")
+        expect(!fm.fileExists(atPath: staleBackup.path), "UpdateService: cleanup removes orphaned .CryptoSweep.old-*.app")
+        expect(fm.fileExists(atPath: unrelatedDir.path), "UpdateService: cleanup never deletes unrelated directories")
+        expect(AppConfig.pathExistsOrInaccessible(symlinkStage.path) && fm.fileExists(atPath: unrelatedDir.path),
+               "UpdateService: cleanup refuses to follow staging symlinks")
+        expect(AppConfig.pathExistsOrInaccessible(symlinkBackup.path) && fm.fileExists(atPath: unrelatedDir.path),
+               "UpdateService: cleanup refuses to follow backup bundle symlinks")
     }
 }

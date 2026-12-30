@@ -20,14 +20,19 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/cryptosweep"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+chmod 644 "$APP/Contents/Info.plist"
 if [ -f "Resources/AppIcon.icns" ]; then
     cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
 
-# SPM generates a resource bundle (BIP39 wordlist) next to the binary — fail loudly if missing.
+# SPM generates a resource bundle (BIP39 wordlist + standalone locale files) next to the binary — fail loudly if missing.
 RES="${BIN_DIR}/CryptoSweep_cryptosweep.bundle"
-if [ ! -d "$RES" ] || { [ ! -f "$RES/Contents/Resources/bip39-english.txt" ] && [ ! -f "$RES/bip39-english.txt" ]; }; then
-    echo "error: expected SPM resource bundle with bip39-english.txt not found at ${RES}" >&2
+RES_DIR="$RES/Contents/Resources"
+if [ ! -d "$RES_DIR" ]; then
+    RES_DIR="$RES"
+fi
+if [ ! -d "$RES" ] || [ ! -f "$RES_DIR/bip39-english.txt" ] || [ ! -f "$RES_DIR/Locales/zh-Hans.json" ] || [ ! -f "$RES_DIR/Locales/en.json" ]; then
+    echo "error: expected SPM resource bundle with bip39-english.txt and Locales/*.json not found at ${RES}" >&2
     exit 1
 fi
 cp -R "$RES" "$APP/Contents/Resources/"

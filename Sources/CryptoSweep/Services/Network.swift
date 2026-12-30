@@ -206,7 +206,7 @@ enum HTTP {
                 throw formatNetworkError(error, url: url)
             }
             guard let http = response as? HTTPURLResponse else {
-                throw NSError(domain: "HTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "[\(host)] 无效响应"])
+                throw NSError(domain: "HTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: L("net.err.invalid_response", host)])
             }
             if (200..<300).contains(http.statusCode) {
                 return data
@@ -230,7 +230,7 @@ enum HTTP {
             let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
             let message: String
             if http.statusCode == 429 {
-                message = "[\(host)] HTTP 429: 请求过于频繁（已自动重试），请调大检查频率或配置 API Key"
+                message = L("net.err.http_429", host)
             } else {
                 message = "[\(host)] HTTP \(http.statusCode): \(snippet)"
             }
@@ -266,16 +266,16 @@ struct JsonRpc {
             beforeSend: beforeSend
         )
         guard let json = try JSONSerialization.jsonObject(with: response) as? [String: Any] else {
-            throw NSError(domain: "JsonRpc", code: -1, userInfo: [NSLocalizedDescriptionKey: "RPC 响应解析失败"])
+            throw NSError(domain: "JsonRpc", code: -1, userInfo: [NSLocalizedDescriptionKey: L("net.err.rpc_parse_failed")])
         }
         if let error = json["error"] as? [String: Any] {
-            let message = error["message"] as? String ?? "未知错误"
+            let message = error["message"] as? String ?? L("net.err.unknown")
             throw NSError(domain: "JsonRpc", code: error["code"] as? Int ?? -1,
-                          userInfo: [NSLocalizedDescriptionKey: "RPC 错误: \(message)"])
+                          userInfo: [NSLocalizedDescriptionKey: L("net.err.rpc_error", message)])
         }
         guard let result = json["result"], !(result is NSNull) else {
             throw NSError(domain: "JsonRpc", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "RPC 响应缺少有效 result 字段"])
+                          userInfo: [NSLocalizedDescriptionKey: L("net.err.rpc_missing_result")])
         }
         return result
     }

@@ -91,14 +91,6 @@ enum TronTx {
         trc20TransferData(toTvm20: toTvm20, amount: U256(amount))
     }
 
-    /// `balanceOf(address)` call data.
-    static func balanceOfData(ownerTvm20: [UInt8]) -> [UInt8] {
-        precondition(ownerTvm20.count == 20, "TRC20 owner must be 20-byte TVM address")
-        var data = Hex.decode("70a08231")!
-        data += [UInt8](repeating: 0, count: 12) + ownerTvm20
-        return data
-    }
-
     /// Serialize `Transaction.raw`.
     static func rawData(contract: Contract,
                         ref: RefBlock,

@@ -331,7 +331,7 @@ enum CLI {
                     case .conflict(let info):
                         printError("⚠️ 检测到 iCloud 同步冲突（本地 rev #\(info.localRevision) vs 云端 rev #\(info.remoteRevision)），已保留本地保存，请在应用中处理冲突。")
                     case .unavailable(let msg), .failed(let msg):
-                        printError("⚠️ 已保存至本地，但 iCloud Drive 同步未完成：\(msg)")
+                        printError("⚠️ 已保存至本地，但 iCloud Drive 同步未完成：\(msg.text)")
                     }
                 }
             }

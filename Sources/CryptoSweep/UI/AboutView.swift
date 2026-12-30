@@ -7,7 +7,7 @@ enum AppInfo {
     static var shortVersion: String {
         let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return v.isEmpty ? "1.2.0" : v
+        return v.isEmpty ? "1.3.0" : v
     }
 
     static var buildNumber: String {
@@ -69,16 +69,20 @@ Permission is hereby granted, free of charge, to any person or entity — EXCEPT
 // MARK: - About sheet
 
 struct AboutView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @Environment(\.dismiss) private var dismiss
     @State private var showFullLicense = false
     @State private var copiedVersion = false
     @State private var copyResetTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 14) {
                     heroCard
+                    SoftwareUpdateCard(model: model)
                     capabilitiesCard
                     licenseCard
                     linksCard
@@ -93,13 +97,13 @@ struct AboutView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Button("完成") { dismiss() }
+                Button(L("common.done")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.primary, size: .regular))
                     .keyboardShortcut(.cancelAction)
             }
         }
-        .frame(width: 472)
-        .frame(minHeight: 456, maxHeight: 620)
+        .frame(width: 528)
+        .frame(minHeight: 480, maxHeight: 650)
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil
@@ -117,11 +121,11 @@ struct AboutView: View {
                 HStack(spacing: 6) {
                     PillTag(text: AppInfo.versionLabel, color: .accentColor)
                     PillTag(text: "macOS 13+ · \(AppInfo.architecture)", color: .secondary)
-                    PillTag(text: "零第三方依赖", color: .green)
+                    PillTag(text: L("about.zero_deps"), color: .green)
                 }
             }
 
-            Text("纯 Swift 原生 macOS 菜单栏多链加密钱包监控、任意地址余额直查与安全自动转账工具。")
+            Text(L("about.tagline"))
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -151,14 +155,14 @@ struct AboutView: View {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 12))
                     .foregroundColor(.accentColor)
-                Text("核心能力与安全模型")
+                Text(L("about.capabilities_title"))
                     .font(.system(size: 12, weight: .semibold))
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                featureRow(label: "支持网络", value: "Bitcoin (BTC) · Ethereum / 主流 EVM L2 · TRON (TRX / TRC20)")
-                featureRow(label: "转出安全", value: "四步向导、实时燃料预检、先代币后原生币、冷钱包三重闭环验证")
-                featureRow(label: "本地隐私", value: "纯 Swift 密码学离线签名，支持可选 AES-256-GCM 本地加密、Touch ID 解锁与 iCloud Drive 密文同步")
+                featureRow(label: L("about.networks_label"), value: L("about.networks_value"))
+                featureRow(label: L("about.transfer_safety_label"), value: L("about.transfer_safety_value"))
+                featureRow(label: L("about.local_privacy_label"), value: L("about.local_privacy_value"))
             }
         }
         .padding(12)
@@ -171,7 +175,7 @@ struct AboutView: View {
             Text(label)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(.secondary)
-                .frame(width: 52, alignment: .leading)
+                .frame(width: 96, alignment: .leading)
             Text(value)
                 .font(.system(size: 11.5))
                 .foregroundColor(.primary)
@@ -185,7 +189,7 @@ struct AboutView: View {
                 Image(systemName: "doc.text")
                     .font(.system(size: 12))
                     .foregroundColor(.red)
-                Text("开源协议")
+                Text(L("about.license_title"))
                     .font(.system(size: 12, weight: .semibold))
                 PillTag(text: AppInfo.licenseShortName, color: .red)
                 Spacer()
@@ -194,12 +198,12 @@ struct AboutView: View {
                     .foregroundColor(.secondary)
             }
 
-            Text("本项目采用 MIT + NO CLAUDE License (MITNC-1.0)：允许除 Anthropic / Claude 相关主体与模型之外的任何个人或组织免费使用、修改与分发。")
+            Text(L("about.license_desc"))
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            DisclosureGroup("查看协议全文", isExpanded: $showFullLicense) {
+            DisclosureGroup(L("about.view_full_license"), isExpanded: $showFullLicense) {
                 ScrollView {
                     Text(AppInfo.mitncFullText)
                         .font(.system(size: 10.5, design: .monospaced))
@@ -227,18 +231,18 @@ struct AboutView: View {
     }
 
     private var linksCard: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button {
                 NSWorkspace.shared.open(AppInfo.repoURL)
             } label: {
-                Label("GitHub 仓库", systemImage: "arrow.up.right.square")
+                Label(L("about.github_repo"), systemImage: "arrow.up.right.square")
             }
             .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
             Button {
                 NSWorkspace.shared.open(AppInfo.releasesURL)
             } label: {
-                Label("发布版本", systemImage: "tag")
+                Label(L("about.releases"), systemImage: "tag")
             }
             .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
@@ -249,12 +253,12 @@ struct AboutView: View {
             }
             .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
-            Spacer()
+            Spacer(minLength: 0)
 
             Button {
                 copyVersionInfo()
             } label: {
-                Label(copiedVersion ? "已复制" : "复制版本", systemImage: copiedVersion ? "checkmark" : "doc.on.doc")
+                Label(copiedVersion ? L("common.copied") : L("about.copy_version"), systemImage: copiedVersion ? "checkmark" : "doc.on.doc")
             }
             .buttonStyle(AppButtonStyle(.secondary, size: .compact))
         }

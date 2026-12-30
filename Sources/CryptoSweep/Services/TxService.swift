@@ -80,26 +80,26 @@ enum TxService {
         availableTrxSun: UInt64
     ) throws -> (requiredFeeLimitSun: UInt64, liquidBurnSun: UInt64) {
         guard let requiredFeeLimitSun = safeTronEnergyCostSun(energy: energyNeeded, priceSun: energyPriceSun, marginPercent: 10) else {
-            throw txError("TRC20 能量费用计算溢出，已中止转出")
+            throw txError(L("tx.err.trc20_energy_overflow"))
         }
         guard feeLimitSun >= requiredFeeLimitSun else {
             let needCapTRX = String(format: "%.2f", Double(requiredFeeLimitSun) / 1e6)
             let curCapTRX = String(format: "%.2f", Double(feeLimitSun) / 1e6)
-            throw txError("TRON fee_limit 需覆盖总能量上限（预计 \(energyNeeded) 能量，需 fee_limit ≥ \(needCapTRX) TRX），当前仅设 \(curCapTRX) TRX，已中止以防链上 OUT_OF_ENERGY")
+            throw txError(L("tx.err.tron_fee_limit_too_low", energyNeeded, needCapTRX, curCapTRX))
         }
         let energyShortfall = max(Int64(0), energyNeeded - max(Int64(0), energyAvailable))
         guard let energyBurnSun = safeTronEnergyCostSun(energy: energyShortfall, priceSun: energyPriceSun, marginPercent: 10) else {
-            throw txError("TRC20 TRX 燃烧费用计算溢出，已中止转出")
+            throw txError(L("tx.err.trc20_burn_overflow"))
         }
         let bwSun: UInt64 = bandwidthAvailable < 350 ? Self.tronBandwidthBufferSun : 0
         guard let liquidBurnSun = safeAddUInt64(energyBurnSun, bwSun) else {
-            throw txError("TRC20 TRX 总燃烧费用计算溢出，已中止转出")
+            throw txError(L("tx.err.trc20_total_burn_overflow"))
         }
         if liquidBurnSun > 0 {
             guard availableTrxSun >= liquidBurnSun else {
                 let haveTRX = String(format: "%.4g", Double(availableTrxSun) / 1e6)
                 let needTRX = String(format: "%.2f", Double(liquidBurnSun) / 1e6)
-                throw txError("可用 TRX 余额不足支付 TRC20 能量/带宽费（可用 \(haveTRX) TRX，预计需 \(needTRX) TRX），已中止以防烧费失败")
+                throw txError(L("tx.err.trx_insufficient_trc20_fee", haveTRX, needTRX))
             }
         }
         return (requiredFeeLimitSun, liquidBurnSun)
@@ -176,7 +176,7 @@ enum TxService {
         feeSafetyFactor: Double,
         logTag: String
     ) throws -> (sendSats: UInt64, outputs: [TxOut], expectedFeeSats: UInt64) {
-        guard !utxos.isEmpty else { throw txError("没有可用的 UTXO") }
+        guard !utxos.isEmpty else { throw txError(L("tx.err.no_utxo")) }
         let dims = btcVsizeConstants(for: source.type, compressed: sourceCompressed)
         let safeFactor = feeSafetyFactor.isFinite ? max(1.0, feeSafetyFactor) : 1.0
         let safeRate = max(1, rateSatPerVByte)
@@ -204,15 +204,15 @@ enum TxService {
                   plan.reserveThresholdSats.w[0] == 0,
                   plan.reserveThresholdSats.w[1] == 0,
                   plan.reserveThresholdSats.w[2] == 0 else {
-                throw txError("BTC 超额转出保留阈值必须 ≥ \(btcDustSats) sat（粉尘下限），否则无法构造找零输出")
+                throw txError(L("tx.err.btc_excess_dust", btcDustSats))
             }
             let (needed, ov) = plan.reserveThresholdSats.addingWithCarry(feeForTwoOutputs)
             guard !ov, total > needed else {
-                throw txError("余额不足以保留阈值并支付 2 输出手续费（约需 \(feeForTwoOutputs.decimalString) sat）")
+                throw txError(L("tx.err.btc_insufficient_reserve_2out", feeForTwoOutputs.decimalString))
             }
             let d = total.subtracting(needed)
             guard !d.isZero, d >= U256(btcDustSats), d.w[0] == 0, d.w[1] == 0, d.w[2] == 0 else {
-                throw txError("扣除手续费与保留额后可转金额低于粉尘下限 (\(btcDustSats) sat)，跳过\(logTag)")
+                throw txError(L("tx.err.btc_excess_below_dust", btcDustSats, logTag))
             }
             sendU256 = d
             outputs = [
@@ -223,20 +223,20 @@ enum TxService {
             switch plan.mode {
             case .all:
                 guard total > feeForOneOutput else {
-                    throw txError("余额不足以支付手续费（约需 \(feeForOneOutput.decimalString) sat）")
+                    throw txError(L("tx.err.btc_insufficient_fee", feeForOneOutput.decimalString))
                 }
                 sendU256 = total.subtracting(feeForOneOutput)
                 guard sendU256 >= U256(btcDustSats), sendU256.w[0] == 0, sendU256.w[1] == 0, sendU256.w[2] == 0 else {
-                    throw txError("扣除手续费后余额低于粉尘下限 (\(btcDustSats) sat)")
+                    throw txError(L("tx.err.btc_after_fee_dust", btcDustSats))
                 }
                 outputs = [TxOut(valueSats: sendU256.w[3], scriptPubKey: target.scriptPubKey)]
             case .exact(let requested):
                 guard requested >= U256(btcDustSats), requested.w[0] == 0, requested.w[1] == 0, requested.w[2] == 0 else {
-                    throw txError("BTC 转账金额不能低于粉尘下限 (\(btcDustSats) sat)")
+                    throw txError(L("tx.err.btc_amount_below_dust", btcDustSats))
                 }
                 let (needed1, ov1) = requested.addingWithCarry(feeForOneOutput)
                 guard !ov1, total >= needed1 else {
-                    throw txError("余额不足以支付转账金额与手续费（约需 \(needed1.decimalString) sat）")
+                    throw txError(L("tx.err.btc_insufficient_amount_fee", needed1.decimalString))
                 }
                 sendU256 = requested
                 outputs = [TxOut(valueSats: requested.w[3], scriptPubKey: target.scriptPubKey)]
@@ -255,7 +255,7 @@ enum TxService {
         var outputSum: U256 = .zero
         for out in outputs { outputSum = outputSum.adding(U256(out.valueSats)) }
         guard total >= outputSum else {
-            throw txError("BTC 交易输出总额大于输入总额，已中止构造")
+            throw txError(L("tx.err.btc_outputs_exceed_inputs"))
         }
         let actualFee = total.subtracting(outputSum)
         let expectedFee = outputs.count >= 2 ? feeForTwoOutputs : feeForOneOutput
@@ -264,7 +264,7 @@ enum TxService {
         let changeOutputOverhead = feeForTwoOutputs >= feeForOneOutput ? feeForTwoOutputs.subtracting(feeForOneOutput) : .zero
         let maxAllowedFee = expectedFee.adding(changeOutputOverhead).adding(U256(btcDustSats))
         guard actualFee <= maxAllowedFee else {
-            throw txError("BTC 交易手续费安全校验失败（实际矿工费 \(actualFee.decimalString) sat 超出预期上限 \(maxAllowedFee.decimalString) sat），已中止以避免烧毁资产")
+            throw txError(L("tx.err.btc_fee_safety_failed", actualFee.decimalString, maxAllowedFee.decimalString))
         }
         return (sendU256.w[3], outputs, actualFee.w[3])
     }
@@ -332,25 +332,26 @@ enum TxService {
                         if sendU256 >= U256(Self.btcDustSats) {
                             netText = String(format: "%.8g BTC", sendU256.toDouble(decimals: 8))
                         } else {
-                            extraNote = "警告：扣除保留阈值与矿工费后可转金额低于粉尘下限 (546 sat)，执行时将被拦截"
+                            extraNote = L("fee.btc.warn_excess_dust")
                         }
                     } else {
-                        extraNote = "警告：可用余额不足以保留设定阈值并支付双输出矿工费，执行时将被拦截"
+                        extraNote = L("fee.btc.warn_excess_insufficient")
                     }
                 } else if totalSats > feeSats {
                     let sendSats = totalSats - feeSats
                     if sendSats >= Self.btcDustSats {
                         netText = String(format: "%.8g BTC", Double(sendSats) / 1e8)
                     } else {
-                        extraNote = "警告：扣除矿工费后可转金额低于粉尘下限 (546 sat)"
+                        extraNote = L("fee.btc.warn_after_fee_dust")
                     }
                 }
             } else if case .exact(let raw) = amountMode {
                 netText = String(format: "%.8g BTC", raw.toDouble(decimals: 8))
             }
+            let factorStr = String(format: "%.4g", locale: Locale(identifier: "en_US_POSIX"), factor)
             let baseNote = selection.truncatedCount > 0
-                ? "费率约 \(rate) sat/vB（安全系数 \(String(format: "%.4g", locale: Locale(identifier: "en_US_POSIX"), factor))×）· 单笔仅选最大 \(usable.count) 个 UTXO（受 100 kvB 标准上限限制，另有 \(selection.truncatedCount) 个待下次合并）"
-                : "费率约 \(rate) sat/vB（安全系数 \(String(format: "%.4g", locale: Locale(identifier: "en_US_POSIX"), factor))×）· 共 \(usable.count) 个可用 UTXO"
+                ? L("fee.btc.note_truncated", rate, factorStr, usable.count, selection.truncatedCount)
+                : L("fee.btc.note_usable", rate, factorStr, usable.count)
             return TransferFeeEstimate(
                 feeText: String(format: "≈ %llu sat (%.8g BTC)", feeSats, feeBTC),
                 feeFiat: feeFiat,
@@ -381,11 +382,11 @@ enum TxService {
                     let (padded, ov) = est.addingReportingOverflow(est / 5)
                     gasLimit = ov ? est : padded
                     if gasLimit > Self.maxERC20GasLimit {
-                        estimateWarning = "警告：预估 Gas (\(gasLimit)) 超出安全上限 (\(Self.maxERC20GasLimit))，实际执行时将被拦截"
+                        estimateWarning = L("fee.eth.warn_gas_cap", gasLimit, Self.maxERC20GasLimit)
                     }
                 } catch {
                     gasLimit = 0
-                    estimateWarning = "合约模拟失败（可能回滚/无转出权限）：\(error.localizedDescription)"
+                    estimateWarning = L("fee.eth.warn_contract_sim_failed", error.localizedDescription)
                 }
             } else if asset.isNative,
                       let owner = rt.resolved.ethAddress,
@@ -404,11 +405,11 @@ enum TxService {
                         gasLimit = ov ? est : padded
                     }
                     if gasLimit > Self.maxNativeEVMGasLimit {
-                        estimateWarning = "警告：预估 Gas (\(gasLimit)) 超出安全上限 (\(Self.maxNativeEVMGasLimit))，实际执行时将被拦截"
+                        estimateWarning = L("fee.eth.warn_gas_cap", gasLimit, Self.maxNativeEVMGasLimit)
                     }
                 } catch {
                     gasLimit = 0
-                    estimateWarning = "原生转账 Gas 模拟失败（收款合约可能回滚或余额不足）：\(error.localizedDescription)"
+                    estimateWarning = L("fee.eth.warn_native_sim_failed", error.localizedDescription)
                 }
             } else {
                 gasLimit = asset.isNative ? 21_000 : 65_000
@@ -422,14 +423,14 @@ enum TxService {
                     includesOPStackL1 = true
                 } catch {
                     if estimateWarning == nil {
-                        estimateWarning = "警告：OP-Stack L1 数据费预估失败（实际执行前将再次校验）：\(error.localizedDescription)"
+                        estimateWarning = L("fee.eth.warn_opstack_l1_failed", error.localizedDescription)
                     }
                 }
             }
             let (sumCostWei, sumOv) = l2CostWei.addingWithCarry(l1FeeWei)
             let maxCostWei = sumOv ? l2CostWei : sumCostWei
             if sumOv && estimateWarning == nil {
-                estimateWarning = "警告：总 Gas 费用计算溢出，实际执行将被拦截"
+                estimateWarning = L("fee.eth.warn_gas_overflow")
             }
             let maxCostNative = maxCostWei.toDouble(decimals: 18)
             let isResolvedTestnet = resolvedChainId.map {
@@ -451,15 +452,18 @@ enum TxService {
             }
             let feeNote: String = {
                 if let estimateWarning { return estimateWarning }
+                let gweiStr = String(format: "%.2f", gwei)
                 if includesOPStackL1 {
-                    return String(format: "maxFee %.2f gwei · 已含 OP-Stack L1 数据费约 %.6g %@", gwei, l1FeeWei.toDouble(decimals: 18), nativeSym)
+                    let l1Str = String(format: "%.6g", l1FeeWei.toDouble(decimals: 18))
+                    return L("fee.eth.note_opstack", gweiStr, l1Str, nativeSym)
                 }
-                return String(format: "maxFee %.2f gwei（实际按链上 baseFee 结算，通常更低）", gwei)
+                return L("fee.eth.note_eip1559", gweiStr)
             }()
+            let maxCostStr = String(format: "%.6g", maxCostNative)
             return TransferFeeEstimate(
                 feeText: gasLimit == 0
-                    ? "无法估算（合约模拟未通过）"
-                    : String(format: "上限 ≈ %.6g %@ (%llu gas%@)", maxCostNative, nativeSym, gasLimit, includesOPStackL1 ? " + L1费" : ""),
+                    ? L("fee.eth.cannot_estimate")
+                    : L("fee.eth.cap_text", maxCostStr, nativeSym, gasLimit, includesOPStackL1 ? L("fee.eth.l1_suffix") : ""),
                 feeFiat: feeFiat,
                 fiatCurrency: settings.fiatCurrency,
                 netReceiveText: netText,
@@ -488,18 +492,20 @@ enum TxService {
                 + (nativeBwShort ? Self.tronBandwidthBufferSun : 0)
             if asset.isNative {
                 if nativeUnactivated {
-                    let unknownNote = recipientOverview == nil ? "（未获取到目标激活状态，按未激活保守估算）" : ""
-                    feeText = String(format: "目标地址未激活，约需 %.2f TRX 激活与带宽费%@", Double(nativeEstBurnSun) / 1e6, unknownNote)
+                    let unknownNote = recipientOverview == nil ? L("fee.tron.unknown_activation_note") : ""
+                    let trxStr = String(format: "%.2f", Double(nativeEstBurnSun) / 1e6)
+                    feeText = L("fee.tron.unactivated_fee", trxStr, unknownNote)
                     feeFiat = nativePriceFiat.map { (Double(nativeEstBurnSun) / 1e6) * $0 }
                 } else if nativeBwShort {
-                    let unknownNote = resource == nil ? "（未获取到带宽，按保守缓冲估算）" : ""
-                    feeText = String(format: "带宽不足，约需 %.2f TRX 带宽费%@", Double(nativeEstBurnSun) / 1e6, unknownNote)
+                    let unknownNote = resource == nil ? L("fee.tron.unknown_bw_note") : ""
+                    let trxStr = String(format: "%.2f", Double(nativeEstBurnSun) / 1e6)
+                    feeText = L("fee.tron.low_bw_fee", trxStr, unknownNote)
                     feeFiat = nativePriceFiat.map { (Double(nativeEstBurnSun) / 1e6) * $0 }
                 } else {
-                    feeText = "消耗免费带宽（约 270 字节，≈ 0 TRX）"
+                    feeText = L("fee.tron.free_bw")
                 }
-                note = resource.map { "单笔可用带宽 \($0.singleTxBandwidthAvailable) · 可用能量 \($0.energyAvailable)" }
-                    ?? "TRX 原生转账通常优先消耗每日免费带宽（当前未能拉取链上带宽，执行前将保守预留缓冲）"
+                note = resource.map { L("fee.tron.resource_summary", $0.singleTxBandwidthAvailable, $0.energyAvailable) }
+                    ?? L("fee.tron.free_bw_fallback_note")
             } else {
                 let feeLimitTRX = Double(max(0, settings.tronFeeLimitSun)) / 1e6
                 var simulatedEnergy: Int64?
@@ -527,7 +533,7 @@ enum TxService {
                 }
                 if let simulationError {
                     trc20SimulationFailed = true
-                    feeText = "TRC20 合约模拟未通过（实际执行将被拦截）"
+                    feeText = L("fee.tron.trc20_sim_failed")
                     note = simulationError
                 } else if let r = resource {
                     let energyNeed = simulatedEnergy ?? (recipientOverview?.isActivated == false ? 131_000 : 65_000)
@@ -537,20 +543,21 @@ enum TxService {
                     let burnSun = safeTronEnergyCostSun(energy: shortfall, priceSun: energyPrice, marginPercent: 0) ?? UInt64.max
                     let reqCapTRX = Double(reqFeeLimitSun) / 1e6
                     let burnTRX = Double(burnSun) / 1e6
+                    let feeLimitStr = String(format: "%.4g", feeLimitTRX)
                     if UInt64(max(0, settings.tronFeeLimitSun)) < reqFeeLimitSun {
-                        feeText = String(format: "需 fee_limit ≥ %.2f TRX（当前 %.4g TRX 将被拦截）", reqCapTRX, feeLimitTRX)
+                        feeText = L("fee.tron.need_fee_limit", String(format: "%.2f", reqCapTRX), feeLimitStr)
                     } else if shortfall == 0 {
-                        feeText = "预计可由质押能量抵扣（需约 \(energyNeed) 能量，≈ 0 TRX）"
+                        feeText = L("fee.tron.staked_energy_covered", energyNeed)
                     } else {
                         feeFiat = nativePriceFiat.map { burnTRX * $0 }
-                        feeText = String(format: "需约 %lld 能量，预计燃烧 ≈ %.2f TRX（上限 %.4g TRX）", energyNeed, burnTRX, feeLimitTRX)
+                        feeText = L("fee.tron.energy_burn", energyNeed, String(format: "%.2f", burnTRX), feeLimitStr)
                     }
-                    note = "当前可用能量 \(r.energyAvailable) / \(r.energyLimit) · 单笔可用带宽 \(r.singleTxBandwidthAvailable)"
+                    note = L("fee.tron.energy_bw_detail", r.energyAvailable, r.energyLimit, r.singleTxBandwidthAvailable)
                 } else {
                     feeText = settings.tronFeeLimitSun == 0
-                        ? "fee_limit 为 0，TRC20 合约调用将被链上拒绝"
-                        : String(format: "手续费上限 %.4g TRX（优先消耗能量）", feeLimitTRX)
-                    note = "常规 USDT-TRC20 转账通常消耗 65,000–131,000 能量（新地址或零余额地址翻倍）"
+                        ? L("fee.tron.fee_limit_zero")
+                        : L("fee.tron.fee_limit_cap", String(format: "%.4g", feeLimitTRX))
+                    note = L("fee.tron.trc20_typical_note")
                 }
             }
             let netText: String? = {
@@ -564,7 +571,7 @@ enum TxService {
                         }
                         if !reserve.isZero {
                             guard asset.balanceRaw > reserve else {
-                                note = String(format: "警告：TRX 余额不足以覆盖保底留存与链上激活/带宽费（约需 %.2f TRX），实际执行将被拦截", reserve.toDouble(decimals: 6))
+                                note = L("fee.tron.warn_trx_reserve", String(format: "%.2f", reserve.toDouble(decimals: 6)))
                                 return nil
                             }
                             return String(format: "%.8g %@", asset.balanceRaw.subtracting(reserve).toDouble(decimals: asset.decimals), asset.symbol)
@@ -576,7 +583,7 @@ enum TxService {
                     if asset.isNative && nativeEstBurnSun > 0 {
                         let (needed, ov) = raw.addingWithCarry(U256(nativeEstBurnSun))
                         if ov || needed > asset.balanceRaw {
-                            note = String(format: "警告：TRX 余额不足以支付转账金额及链上激活/带宽费（共需约 %.6g TRX），实际执行将被拦截", (ov ? asset.balanceRaw : needed).toDouble(decimals: 6))
+                            note = L("fee.tron.warn_trx_amount", String(format: "%.6g", (ov ? asset.balanceRaw : needed).toDouble(decimals: 6)))
                             return nil
                         }
                     }
@@ -621,12 +628,12 @@ enum TxService {
         guard let btcType = rt.resolved.btcType,
               let priv = rt.resolved.privateKey,
               let pub = rt.resolved.publicKey else {
-            throw txError("钱包密钥不完整")
+            throw txError(L("tx.err.incomplete_keys"))
         }
         let testnet = settings.testnet
         guard let parsedTarget = BTCAddress.parseRecipient(target, testnet: testnet),
               let parsedSource = BTCAddress.parse(rt.resolved.address, testnet: testnet) else {
-            throw txError("目标地址无效或与当前网络（\(testnet ? "测试网" : "主网")）不匹配")
+            throw txError(L("tx.err.target_network_mismatch", testnet ? L("common.testnet") : L("common.mainnet")))
         }
 
         let allUtxos = try await btcApi.utxos(address: rt.resolved.address)
@@ -635,10 +642,10 @@ enum TxService {
             for u in allUtxos { liveTotal = liveTotal.adding(U256(u.valueSats)) }
             let below = minThresholdStrict ? (liveTotal <= minThresholdRaw) : (liveTotal < minThresholdRaw)
             if below {
-                throw TxBelowThresholdError(message: "\(symbol) 实时余额已回落至触发阈值以下，取消\(logTag)")
+                throw TxBelowThresholdError(message: L("tx.err.below_threshold", symbol, logTag))
             }
         }
-        guard !allUtxos.isEmpty else { throw txError("没有可用的 UTXO") }
+        guard !allUtxos.isEmpty else { throw txError(L("tx.err.no_utxo")) }
 
         var rate = max(1, settings.feeRateSatPerVByte)
         if let fees = try? await btcApi.recommendedFees(), max(fees.halfHour, fees.minimum) > 0 {
@@ -646,14 +653,14 @@ enum TxService {
         }
         let effectiveFeeRateCap = maxFeeRateSatPerVByte ?? max(Self.maxManualBTCFeeRateSatPerVByte, settings.feeRateSatPerVByte)
         if rate > effectiveFeeRateCap {
-            throw txError("当前网络 BTC 推荐费率 \(rate) sat/vB 超出安全上限 \(effectiveFeeRateCap) sat/vB，已中止\(logTag)以避免高额矿工费")
+            throw txError(L("tx.err.btc_fee_rate_cap", rate, effectiveFeeRateCap, logTag))
         }
         let factor = max(1.0, settings.feeSafetyFactor)
         let dims = btcVsizeConstants(for: btcType, compressed: rt.resolved.btcCompressed)
         let perInputFee = safeFeeSats(vsize: dims.input, rate: rate, factor: factor, addOne: false)
         let usableUtxos = allUtxos.filter { $0.valueSats > perInputFee }
         guard !usableUtxos.isEmpty else {
-            throw txError("所有 UTXO 面额均低于其自身输入手续费（约 \(perInputFee) sat）")
+            throw txError(L("tx.err.btc_all_utxos_dust", perInputFee))
         }
         if usableUtxos.count < allUtxos.count {
             eventLog.log("info", "[\(rt.displayName)] 已跳过 \(allUtxos.count - usableUtxos.count) 个粉尘 UTXO")
@@ -692,7 +699,7 @@ enum TxService {
         guard let signed = BitcoinTx.signInputs(tx: tx, privateKey: priv, publicKey: pub,
                                                  utxos: utxos, addressType: btcType,
                                                  compressed: rt.resolved.btcCompressed) else {
-            throw txError("BTC 交易签名失败")
+            throw txError(L("tx.err.btc_sign_failed"))
         }
         let sentText = String(format: "%.8g %@", Double(planned.sendSats) / 1e8, symbol)
         if dryRun {
@@ -724,10 +731,10 @@ enum TxService {
         beforeBroadcast: (@MainActor () throws -> Void)? = nil
     ) async throws -> TransferOutcome {
         guard let addr = rt.resolved.ethAddress, let priv = rt.resolved.privateKey else {
-            throw txError("钱包密钥不完整")
+            throw txError(L("tx.err.incomplete_keys"))
         }
         guard let targetAddr = ETHAddress.parse(target) else {
-            throw txError("目标 ETH 地址无效")
+            throw txError(L("tx.err.invalid_eth_target"))
         }
         let canonicalTarget = ETHAddress.toChecksumHex(targetAddr)
 
@@ -742,7 +749,7 @@ enum TxService {
             let confirmedNonce = try await ethApi.latestNonce(address: addr)
             let pendingNonce = try await ethApi.nonce(address: addr)
             guard pendingNonce == confirmedNonce else {
-                throw txError("该以太坊地址存在未确认的在途交易（pending nonce \(pendingNonce) ≠ latest nonce \(confirmedNonce)），请等待上链确认后再发起转出，避免双花或回滚烧费")
+                throw txError(L("tx.err.eth_pending_nonce", pendingNonce, confirmedNonce))
             }
             nonce = pendingNonce
         }
@@ -762,7 +769,7 @@ enum TxService {
         var tokenContract: [UInt8]?
         if isToken {
             guard let contract = ETHAddress.parse(contractAddress) else {
-                throw txError("ERC20 合约地址无效")
+                throw txError(L("tx.err.invalid_erc20_contract"))
             }
             tokenContract = contract
             liveRaw = try await ethApi.erc20Balance(contract: contract, owner: addr)
@@ -784,7 +791,7 @@ enum TxService {
             }
             let below = minThresholdStrict ? (thresholdCheckRaw <= minThresholdRaw) : (thresholdCheckRaw < minThresholdRaw)
             if below {
-                throw TxBelowThresholdError(message: "\(symbol) 实时余额已回落至触发阈值以下，取消\(logTag)")
+                throw TxBelowThresholdError(message: L("tx.err.below_threshold", symbol, logTag))
             }
         }
 
@@ -794,22 +801,22 @@ enum TxService {
         let sendAmount: U256
 
         if isToken, let contract = tokenContract {
-            guard !liveRaw.isZero else { throw TxEmptyBalanceError(message: "\(symbol) 余额为 0") }
+            guard !liveRaw.isZero else { throw TxEmptyBalanceError(message: L("tx.err.zero_balance", symbol)) }
             if let reserve = excessReserveRaw, !reserve.isZero {
-                guard liveRaw > reserve else { throw txError("余额低于保留阈值") }
+                guard liveRaw > reserve else { throw txError(L("tx.err.below_reserve")) }
                 let (d, borrow) = liveRaw.subtractingWithBorrow(reserve)
-                guard !borrow, !d.isZero else { throw txError("可转数量为零") }
+                guard !borrow, !d.isZero else { throw txError(L("tx.err.transferable_zero")) }
                 sendAmount = d
             } else {
                 switch amountMode {
                 case .all:
                     sendAmount = liveRaw
                 case .exact(let req):
-                    guard req <= liveRaw else { throw txError("\(symbol) 余额不足") }
+                    guard req <= liveRaw else { throw txError(L("tx.err.insufficient_balance", symbol)) }
                     sendAmount = req
                 }
             }
-            guard !sendAmount.isZero else { throw txError("转账金额必须大于 0") }
+            guard !sendAmount.isZero else { throw txError(L("tx.err.amount_must_be_positive")) }
             let callData = ERC20.transferData(to: targetAddr, amount: sendAmount)
             // Fail closed on eth_estimateGas so reverting/honeypot contracts never burn ETH gas.
             let estimate: UInt64
@@ -818,12 +825,12 @@ enum TxService {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                throw txError("ERC20 合约 Gas 模拟失败（合约可能回滚或限制转出），已中止：\(error.localizedDescription)")
+                throw txError(L("tx.err.erc20_gas_sim_failed", error.localizedDescription))
             }
             let (padded, overflow) = estimate.addingReportingOverflow(estimate / 5)
             let gasLimit = overflow ? estimate : padded
             guard gasLimit <= Self.maxERC20GasLimit else {
-                throw txError("ERC20 预估 Gas (\(gasLimit)) 超出安全上限 (\(Self.maxERC20GasLimit))，疑似异常合约，已中止转出")
+                throw txError(L("tx.err.erc20_gas_cap", gasLimit, Self.maxERC20GasLimit))
             }
             let l2GasCost = U256(gasLimit).multipliedFull(U256(gas.maxFeePerGas)).1
             let l1FeeWei: U256
@@ -834,10 +841,10 @@ enum TxService {
             }
             let (gasCost, gasOv) = l2GasCost.addingWithCarry(l1FeeWei)
             guard !gasOv else {
-                throw txError("ERC20 Gas 费用计算溢出，已中止转出")
+                throw txError(L("tx.err.erc20_gas_overflow"))
             }
             guard availableEthBalance >= gasCost else {
-                throw txError("可用 ETH 余额不足支付 gas（约需 \(String(format: "%.6g", gasCost.toDouble(decimals: 18))) ETH）")
+                throw txError(L("tx.err.eth_insufficient_gas", String(format: "%.6g", gasCost.toDouble(decimals: 18))))
             }
             to = contract
             data = callData
@@ -848,7 +855,7 @@ enum TxService {
                                 maxFeePerGas: gas.maxFeePerGas,
                                 gasLimit: gasLimit, to: to, value: value, data: data)
             guard let rawTx = tx.signedRaw(privateKey: priv) else {
-                throw txError("ERC20 交易签名失败")
+                throw txError(L("tx.err.erc20_sign_failed"))
             }
             let sentText = String(format: "%.8g %@", sendAmount.toDouble(decimals: decimals), symbol)
             if dryRun {
@@ -863,7 +870,7 @@ enum TxService {
                                    liveEthBalanceWei: ethBalance)
         } else {
             guard !availableEthBalance.isZero else {
-                throw txError("可用 ETH 余额为 0")
+                throw txError(L("tx.err.eth_available_zero"))
             }
             // Dynamically estimate native gas so Arbitrum One (L2+L1 poster gas > 21k) and smart-contract
             // recipients (Safe / AA / deposit proxies) succeed, while reverting receivers fail closed.
@@ -877,7 +884,7 @@ enum TxService {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                throw txError("原生币转账 Gas 模拟失败（收款地址为合约且可能回滚，或余额不足）：\(error.localizedDescription)")
+                throw txError(L("tx.err.eth_native_gas_sim_failed", error.localizedDescription))
             }
             let gasLimit: UInt64
             if rawGasEstimate <= 21_000 {
@@ -887,7 +894,7 @@ enum TxService {
                 gasLimit = ov ? rawGasEstimate : padded
             }
             guard gasLimit <= Self.maxNativeEVMGasLimit else {
-                throw txError("原生币转账预估 Gas (\(gasLimit)) 超出安全上限 (\(Self.maxNativeEVMGasLimit))，已中止转出")
+                throw txError(L("tx.err.eth_native_gas_cap", gasLimit, Self.maxNativeEVMGasLimit))
             }
             let l2GasCost = U256(gasLimit).multipliedFull(U256(gas.maxFeePerGas)).1
             let l1FeeWei: U256
@@ -898,32 +905,32 @@ enum TxService {
             }
             let (gasCost, gasOv) = l2GasCost.addingWithCarry(l1FeeWei)
             guard !gasOv else {
-                throw txError("原生币 Gas 费用计算溢出，已中止转出")
+                throw txError(L("tx.err.eth_native_gas_overflow"))
             }
             if let reserve = excessReserveRaw, !reserve.isZero {
                 let (thresholdPlusGas, overflow) = reserve.addingWithCarry(gasCost)
                 guard !overflow, availableEthBalance > thresholdPlusGas else {
-                    throw txError("可用 ETH 余额不足以保留设定额度并支付 gas")
+                    throw txError(L("tx.err.eth_insufficient_reserve_gas"))
                 }
                 let (d1, borrow1) = availableEthBalance.subtractingWithBorrow(reserve)
-                guard !borrow1 else { throw txError("金额计算错误") }
+                guard !borrow1 else { throw txError(L("tx.err.amount_calc_error")) }
                 sendAmount = d1.subtracting(gasCost)
             } else {
                 switch amountMode {
                 case .all:
                     guard availableEthBalance > gasCost else {
-                        throw txError("可用 ETH 余额不足以支付 gas（约需 \(String(format: "%.6g", gasCost.toDouble(decimals: 18))) ETH）")
+                        throw txError(L("tx.err.eth_insufficient_gas", String(format: "%.6g", gasCost.toDouble(decimals: 18))))
                     }
                     sendAmount = availableEthBalance.subtracting(gasCost)
                 case .exact(let req):
                     let (needed, overflow) = req.addingWithCarry(gasCost)
                     guard !overflow, availableEthBalance >= needed else {
-                        throw txError("可用 ETH 余额不足以支付转账金额 + gas（约需 \(String(format: "%.6g", gasCost.toDouble(decimals: 18))) ETH）")
+                        throw txError(L("tx.err.eth_insufficient_amount_gas", String(format: "%.6g", gasCost.toDouble(decimals: 18))))
                     }
                     sendAmount = req
                 }
             }
-            guard !sendAmount.isZero else { throw txError("扣除 gas 后余额过小") }
+            guard !sendAmount.isZero else { throw txError(L("tx.err.eth_after_gas_too_small")) }
             value = sendAmount
 
             let tx = EthereumTx(chainId: chainId, nonce: nonce,
@@ -931,7 +938,7 @@ enum TxService {
                                 maxFeePerGas: gas.maxFeePerGas,
                                 gasLimit: gasLimit, to: to, value: value, data: data)
             guard let rawTx = tx.signedRaw(privateKey: priv) else {
-                throw txError("ETH 交易签名失败")
+                throw txError(L("tx.err.eth_sign_failed"))
             }
             let sentText = String(format: "%.8g %@", sendAmount.toDouble(decimals: 18), symbol)
             if dryRun {
@@ -972,18 +979,18 @@ enum TxService {
         beforeBroadcast: (@MainActor () throws -> Void)? = nil
     ) async throws -> TransferOutcome {
         guard let priv = rt.resolved.privateKey, let ownerRaw = rt.resolved.tronRaw else {
-            throw txError("钱包密钥不完整")
+            throw txError(L("tx.err.incomplete_keys"))
         }
         guard let parsedTarget = TRONAddress.parse(target),
               let canonicalTarget = TRONAddress.toBase58Check(parsedTarget) else {
-            throw txError("目标 TRON 地址无效")
+            throw txError(L("tx.err.invalid_tron_target"))
         }
 
         let liveRaw: U256
         var contract21: [UInt8]?
         if isToken {
             guard let c = TRONAddress.parse(contractAddress) else {
-                throw txError("TRC20 合约地址无效")
+                throw txError(L("tx.err.invalid_trc20_contract"))
             }
             contract21 = c
             liveRaw = try await tronApi.trc20Balance(contract21: c, ownerTvm20: Array(ownerRaw[1...]))
@@ -1006,11 +1013,12 @@ enum TxService {
             }
             let below = minThresholdStrict ? (thresholdCheckRaw <= minThresholdRaw) : (thresholdCheckRaw < minThresholdRaw)
             if below {
-                throw TxBelowThresholdError(message: "\(symbol) 实时余额已回落至触发阈值以下，取消\(logTag)")
+                throw TxBelowThresholdError(message: L("tx.err.below_threshold", symbol, logTag))
             }
         }
         guard !liveRaw.isZero else {
-            throw isToken ? TxEmptyBalanceError(message: "\(symbol) 余额为 0") : txError("\(symbol) 余额为 0")
+            let zeroMsg = L("tx.err.zero_balance", symbol)
+            throw isToken ? TxEmptyBalanceError(message: zeroMsg) : txError(zeroMsg)
         }
 
         let sendAmount: U256
@@ -1040,20 +1048,20 @@ enum TxService {
 
         if isToken, let c = contract21 {
             if let reserve = excessReserveRaw, !reserve.isZero {
-                guard liveRaw > reserve else { throw txError("\(symbol) 余额不足以保留设定额度") }
+                guard liveRaw > reserve else { throw txError(L("tx.err.insufficient_reserve", symbol)) }
                 let (d, borrow) = liveRaw.subtractingWithBorrow(reserve)
-                guard !borrow, !d.isZero else { throw txError("可转数量为零") }
+                guard !borrow, !d.isZero else { throw txError(L("tx.err.transferable_zero")) }
                 sendAmount = d
             } else {
                 switch amountMode {
                 case .all:
                     sendAmount = liveRaw
                 case .exact(let req):
-                    guard req <= liveRaw else { throw txError("\(symbol) 余额不足") }
+                    guard req <= liveRaw else { throw txError(L("tx.err.insufficient_balance", symbol)) }
                     sendAmount = req
                 }
             }
-            guard !sendAmount.isZero else { throw txError("转账金额必须大于 0") }
+            guard !sendAmount.isZero else { throw txError(L("tx.err.amount_must_be_positive")) }
 
             // Fail-closed TRC-20 simulation & energy/fee_limit/TRX affordability check.
             // Per java-tron VMActuator, fee_limit caps TOTAL caller energy (staked + burned),
@@ -1094,14 +1102,14 @@ enum TxService {
             estimatedTrxCostSun = liquidBurnSun
         } else {
             guard liveRaw.w[0] == 0, liveRaw.w[1] == 0, liveRaw.w[2] == 0 else {
-                throw txError("TRX 余额数值过大")
+                throw txError(L("tx.err.trx_balance_too_large"))
             }
             observedTrxBalanceSun = liveRaw.w[3]
             // Native TRX: subtract pending prior-batch TRX burns (without double-deducting settled txs)
             // and check recipient activation + sender bandwidth buffer for BOTH `.all` and `.exact`.
             let availableSun = U256(computeAvailableTrxSun(liveSun: observedTrxBalanceSun))
             guard !availableSun.isZero else {
-                throw txError("扣除同批前置代币燃烧费后无可用 TRX 余额")
+                throw txError(L("tx.err.trx_none_after_token_burn"))
             }
             let recipientActive = (try? await tronApi.accountOverview(address: canonicalTarget).isActivated) ?? false
             let senderRes = try? await tronApi.accountResource(address: rt.resolved.address)
@@ -1123,28 +1131,28 @@ enum TxService {
             if let reserve = excessReserveRaw, !reserve.isZero {
                 let (effectiveReserve, ov) = reserve.addingWithCarry(U256(networkBufferSun))
                 guard !ov, availableSun > effectiveReserve else {
-                    throw txError("TRX 余额不足以覆盖保留额度及链上激活/带宽费（约需 \(String(format: "%.4g", (ov ? availableSun : effectiveReserve).toDouble(decimals: 6))) TRX）")
+                    throw txError(L("tx.err.trx_insufficient_reserve_fee", String(format: "%.4g", (ov ? availableSun : effectiveReserve).toDouble(decimals: 6))))
                 }
                 let (d, borrow) = availableSun.subtractingWithBorrow(effectiveReserve)
-                guard !borrow, !d.isZero else { throw txError("可转数量为零") }
+                guard !borrow, !d.isZero else { throw txError(L("tx.err.transferable_zero")) }
                 sendAmount = d
             } else {
                 switch amountMode {
                 case .all:
                     let bufU256 = U256(networkBufferSun)
                     guard availableSun > bufU256 else {
-                        throw txError("TRX 余额不足以覆盖链上激活/带宽费（约需 \(String(format: "%.4g", bufU256.toDouble(decimals: 6))) TRX）")
+                        throw txError(L("tx.err.trx_insufficient_net_fee", String(format: "%.4g", bufU256.toDouble(decimals: 6))))
                     }
                     sendAmount = availableSun.subtracting(bufU256)
                 case .exact(let req):
                     let (needed, ov) = req.addingWithCarry(U256(networkBufferSun))
                     guard !ov, needed <= availableSun else {
-                        throw txError("TRX 余额不足以支付转账金额及链上激活/带宽费（约需 \(String(format: "%.4g", needed.toDouble(decimals: 6))) TRX）")
+                        throw txError(L("tx.err.trx_insufficient_amount_fee", String(format: "%.4g", needed.toDouble(decimals: 6))))
                     }
                     sendAmount = req
                 }
             }
-            guard !sendAmount.isZero else { throw txError("转账金额必须大于 0") }
+            guard !sendAmount.isZero else { throw txError(L("tx.err.amount_must_be_positive")) }
         }
 
         let ref = try await tronApi.latestBlockRef()
@@ -1158,7 +1166,7 @@ enum TxService {
             contract = .trc20Transfer(owner: ownerRaw, contract: c, data: data)
         } else {
             guard sendAmount.w[0] == 0, sendAmount.w[1] == 0, sendAmount.w[2] == 0 else {
-                throw txError("TRX 余额数值过大")
+                throw txError(L("tx.err.trx_balance_too_large"))
             }
             contract = .trxTransfer(owner: ownerRaw, to: parsedTarget, amountSun: sendAmount.w[3])
         }
@@ -1167,7 +1175,7 @@ enum TxService {
                                      timestampMs: nowMs, feeLimitSun: feeLimit)
         let txid = TronTx.txid(rawData: rawData)
         guard let signature = TronTx.sign(txidDigest: txid, priv: priv) else {
-            throw txError("TRON 交易签名失败")
+            throw txError(L("tx.err.tron_sign_failed"))
         }
 
         let sentText = String(format: "%.8g %@", sendAmount.toDouble(decimals: decimals), symbol)

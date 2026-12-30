@@ -10,15 +10,32 @@ extension WalletRuntime: Identifiable {
 /// Main-actor view model bridging the monitor engine and the SwiftUI UI.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var config: AppConfig
+    @Published var config: AppConfig {
+        didSet {
+            if !isLocked {
+                LocalizationManager.shared.setLanguage(
+                    config.settings.language,
+                    persistToDefaults: configWatcherEnabled
+                )
+            }
+        }
+    }
     @Published var runtimes: [WalletRuntime] = []
     @Published var events: [EventLog.Event] = []
     @Published var isRefreshing = false
     @Published var refreshNotice: String?
     @Published var lastUpdated: Date?
     @Published var totalCNY: Double = 0
-    @Published var configLoadError: String?
-    @Published var lastSaveError: String?
+    @Published private var configLoadErrorBanner: LocalizedBanner?
+    var configLoadError: String? {
+        get { configLoadErrorBanner?.text }
+        set { configLoadErrorBanner = newValue.map { .raw($0) } }
+    }
+    @Published private var lastSaveErrorBanner: LocalizedBanner?
+    var lastSaveError: String? {
+        get { lastSaveErrorBanner?.text }
+        set { lastSaveErrorBanner = newValue.map { .raw($0) } }
+    }
     @Published var isExportPanelOpen = false
     @Published var recentLookupAddresses: [String] = []
 
@@ -26,16 +43,54 @@ final class AppModel: ObservableObject {
     @Published var isLocked = false
     @Published var lockedEnvelope: EncryptedConfigEnvelope?
     @Published var storageConfig: StorageConfig
-    @Published var cloudSyncStatusText: String?
-    @Published var cloudSyncError: String?
+    enum LocalizedBanner: Equatable {
+        case key(String, [String] = [])
+        case message(LocalizedMessage)
+        case raw(String)
+
+        var text: String {
+            switch self {
+            case .key(let k, let args): return LocalizationManager.shared.string(k, args: args)
+            case .message(let m): return m.text
+            case .raw(let s): return s
+            }
+        }
+    }
+
+    @Published private var cloudSyncStatusBanner: LocalizedBanner?
+    @Published private var cloudSyncErrorBanner: LocalizedBanner?
+    var cloudSyncStatusText: String? { cloudSyncStatusBanner?.text }
+    var cloudSyncError: String? { cloudSyncErrorBanner?.text }
     @Published var isSyncingCloud = false
     @Published var pendingCloudConflict: CloudSyncService.ConflictInfo?
     @Published var localAutoSweepGuardActive = false
     @Published var isAuthenticatingBiometrics = false
     @Published var isUnlockingVault = false
     @Published var cloudPullEpoch: UInt64 = 0
-    @Published private(set) var biometryDisplayName = "系统密码"
-    @Published private(set) var biometrySystemImage = "key.fill"
+    @Published private(set) var biometryKind: ConfigCrypto.BiometryKind = .passcode
+    var biometryDisplayName: String { biometryKind.displayName }
+    var biometrySystemImage: String { biometryKind.systemImage }
+
+    // GitHub release update state
+    private static let ignoredUpdateTagDefaultsKey = "cryptosweep.updater.ignoredTag"
+    private static let lastUpdateCheckDefaultsKey = "cryptosweep.updater.lastCheckAt"
+    @Published var updateState: UpdateService.UpdateState = .idle
+    @Published var availableUpdate: UpdateService.ReleaseInfo?
+    @Published var ignoredUpdateTag: String = ""
+    @Published var lastUpdateCheckAt: Date?
+    @Published var isInstallingVerifiedUpdate = false
+
+    var isUpdatingApp: Bool { updateState.isBusy }
+    var isUpdateDownloadOrInstallActive: Bool {
+        switch updateState {
+        case .downloading, .verifying, .installing: return true
+        default: return false
+        }
+    }
+    var hasVisibleUpdateBadge: Bool {
+        guard let rel = availableUpdate else { return false }
+        return rel.tagName != ignoredUpdateTag
+    }
 
     /// Pure metadata check — NEVER reads secret key bytes from Keychain on render/keystroke while locked.
     /// Requires a valid parsed `lockedEnvelope` so corrupt/future-v2 envelopes never offer Touch ID.
@@ -114,6 +169,9 @@ final class AppModel: ObservableObject {
     private var idleAutoLockTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var refreshGeneration: UInt64 = 0
+    private var updateTask: Task<Void, Never>?
+    private var autoUpdateCheckTask: Task<Void, Never>?
+    private var updateTaskGeneration: UInt64 = 0
     private var lastUserActivityAt = Date()
     private var lastManualRefreshAt: Date?
     private var noticeResetTask: Task<Void, Never>?
@@ -139,10 +197,10 @@ final class AppModel: ObservableObject {
                     if !AppConfig.isLocked && ConfigVaultSession.shared.isUnlocked {
                         // Already unlocked at init (e.g. headless `--tick` / `--sweep`): surface corrupt storage.json
                         // explicitly so headless runs fail closed just like plaintext mode instead of silently exiting 0.
-                        let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已中止操作以防破坏安全配置。"
-                        AppConfig.lastStorageError = sMsg
-                        if AppConfig.lastLoadError == nil {
-                            AppConfig.lastLoadError = sMsg
+                        let msg = LocalizedMessage("vault.op.storage_corrupt_abort", storageErr.localizedDescription)
+                        AppConfig.lastStorageErrorMessage = msg
+                        if AppConfig.lastLoadErrorMessage == nil {
+                            AppConfig.lastLoadErrorMessage = msg
                         }
                     }
                 }
@@ -160,22 +218,22 @@ final class AppModel: ObservableObject {
             loadedStorage.rememberedIterations = 0
             loadedStorage.autoLockMinutes = 0
             loadedStorage.localAutoSweepGuardActive = false
-            if AppConfig.lastLoadError == nil && AppConfig.lastStorageError == nil {
+            if AppConfig.lastLoadErrorMessage == nil && AppConfig.lastStorageErrorMessage == nil {
                 if createConfigIfMissing {
                     _ = ConfigCrypto.clearRememberedUnlockKey()
                     do {
                         try loadedStorage.save()
                     } catch {
-                        let sMsg = "未能将 storage.json 同步为明文模式（\(error.localizedDescription)），已暂停保存以防状态不一致。"
-                        AppConfig.lastStorageError = sMsg
-                        AppConfig.lastLoadError = sMsg
+                        let msg = LocalizedMessage("config.err.sync_storage_plaintext_failed", error.localizedDescription)
+                        AppConfig.lastStorageErrorMessage = msg
+                        AppConfig.lastLoadErrorMessage = msg
                     }
                 } else if AppConfig.pathExistsOrInaccessible(AppConfig.effectiveReadURL().path) {
                     // Read-only headless mode (--tick/--sweep) must NOT mutate Keychain or silently run
                     // against a mismatched storage.json (encryptionEnabled=true alongside plaintext config.json).
-                    let sMsg = "检测到 storage.json 标记为加密模式，但配置文件为明文。请在图形界面中点击「从磁盘重载」同步存储状态。"
-                    AppConfig.lastStorageError = sMsg
-                    AppConfig.lastLoadError = sMsg
+                    let msg = LocalizedMessage("vault.op.storage_mode_mismatch_save")
+                    AppConfig.lastStorageErrorMessage = msg
+                    AppConfig.lastLoadErrorMessage = msg
                 }
             }
         }
@@ -183,11 +241,22 @@ final class AppModel: ObservableObject {
         self.isLocked = AppConfig.isLocked
         self.lockedEnvelope = AppConfig.lockedEnvelopeInfo
         self.localAutoSweepGuardActive = loadedStorage.localAutoSweepGuardActive
-        let bio = ConfigCrypto.queryBiometryPresentation()
-        self.biometryDisplayName = bio.displayName
-        self.biometrySystemImage = bio.systemImage
+        self.biometryKind = ConfigCrypto.queryBiometryKind()
         self.config = config
-        self.configLoadError = AppConfig.lastLoadError
+        if !AppConfig.isLocked && AppConfig.lastLoadError == nil {
+            LocalizationManager.shared.setLanguage(
+                config.settings.language,
+                persistToDefaults: enableConfigWatcher
+            )
+        }
+        if enableConfigWatcher {
+            self.ignoredUpdateTag = UserDefaults.standard.string(forKey: Self.ignoredUpdateTagDefaultsKey) ?? ""
+            let ts = UserDefaults.standard.double(forKey: Self.lastUpdateCheckDefaultsKey)
+            if ts > 0 {
+                self.lastUpdateCheckAt = Date(timeIntervalSince1970: ts)
+            }
+        }
+        self.configLoadErrorBanner = AppConfig.lastLoadErrorMessage.map { .message($0) }
         self.eventLog = EventLog()
         if let err = AppConfig.lastLoadError {
             self.eventLog.log("error", err)
@@ -214,6 +283,7 @@ final class AppModel: ObservableObject {
     }
 
     func syncFromEngine() {
+        guard !isInstallingVerifiedUpdate else { return }
         runtimes = engine.runtimes
         totalCNY = engine.totalCNY
         events = eventLog.snapshot()
@@ -267,6 +337,7 @@ final class AppModel: ObservableObject {
             startCloudWatcher()
             enqueueCloudSync(.pullOrPush)
         }
+        scheduleAutoUpdateCheckIfEnabled()
     }
 
     /// Dismisses any active `NSSavePanel` / `NSOpenPanel` so plaintext backups/logs or storage
@@ -296,7 +367,7 @@ final class AppModel: ObservableObject {
     func enforceIdleAutoLockIfExpired(reason: String? = nil) -> Bool {
         if isLocked { return true }
         let url = AppConfig.configURL
-        if let prevStorageErr = AppConfig.lastStorageError,
+        if let prevStorageErr = AppConfig.lastStorageErrorMessage,
            ConfigVaultSession.shared.isUnlocked(for: url),
            case .loaded(let diskStorage) = StorageConfig.loadStrict(for: url) {
             adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: prevStorageErr, lockReason: reason)
@@ -324,7 +395,7 @@ final class AppModel: ObservableObject {
     func handleSystemWillSleep() {
         let url = AppConfig.configURL
         if !isLocked,
-           let prevStorageErr = AppConfig.lastStorageError,
+           let prevStorageErr = AppConfig.lastStorageErrorMessage,
            ConfigVaultSession.shared.isUnlocked(for: url),
            case .loaded(let diskStorage) = StorageConfig.loadStrict(for: url) {
             adoptRecoveredStorage(
@@ -382,7 +453,7 @@ final class AppModel: ObservableObject {
             let cooldown = Settings.manualRefreshCooldownSeconds
             if elapsed < cooldown {
                 let wait = Int(ceil(cooldown - elapsed))
-                let msg = "刷新过快，请在 \(wait) 秒后再试（避免触发限流）"
+                let msg = L("notice.refresh_too_fast", wait)
                 showRefreshNotice(msg)
                 eventLog.log("info", msg)
                 events = eventLog.snapshot()
@@ -438,24 +509,12 @@ final class AppModel: ObservableObject {
         return writeConfig(newConfig)
     }
 
-    func moveWallet(fromID: String, toID: String) {
-        var newConfig = config
-        newConfig.moveWallet(fromID: fromID, toID: toID)
-        writeConfig(newConfig)
-    }
-
     func saveContact(_ entry: AddressBookEntry) {
         var newConfig = config
         newConfig.upsertContact(entry)
         if writeConfig(newConfig) {
             eventLog.log("info", "保存常用地址「\(entry.label.isEmpty ? Format.shortAddress(entry.address) : entry.label)」")
         }
-    }
-
-    func deleteContact(id: String) {
-        var newConfig = config
-        newConfig.removeContact(id: id)
-        writeConfig(newConfig)
     }
 
     // MARK: - Logs
@@ -513,8 +572,8 @@ final class AppModel: ObservableObject {
     /// so picking a directory and clicking Cancel or picking while locked has zero side effects).
     func chooseDirectoryPanel(completion: @escaping @MainActor (URL?) -> Void) {
         let panel = NSOpenPanel()
-        panel.title = "选择 iCloud Drive 同步目录"
-        panel.prompt = "选择目录"
+        panel.title = L("panel.choose_icloud_title")
+        panel.prompt = L("panel.choose_dir_prompt")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
@@ -548,7 +607,7 @@ final class AppModel: ObservableObject {
         guard !isLocked, pendingRelockReason == nil else { return }
         let text = eventLog.exportText()
         let panel = NSSavePanel()
-        panel.title = "导出事件日志"
+        panel.title = L("panel.export_events_title")
         panel.nameFieldStringValue = "cryptosweep-events.log"
         panel.canCreateDirectories = true
         presentSavePanel(panel) { [weak self] response, url in
@@ -562,11 +621,11 @@ final class AppModel: ObservableObject {
                 try SecureFile.writeAtomic(Data(text.utf8), to: url)
                 self.eventLog.log("info", "已导出事件日志: \(url.path)")
                 self.events = self.eventLog.snapshot()
-                self.showRefreshNotice("已导出事件日志")
+                self.showRefreshNotice(L("notice.events_exported"))
             } catch {
                 self.eventLog.log("error", "导出事件日志失败: \(error.localizedDescription)")
                 self.events = self.eventLog.snapshot()
-                self.showRefreshNotice("导出失败: \(error.localizedDescription)")
+                self.showRefreshNotice(L("notice.export_failed", error.localizedDescription))
             }
         }
     }
@@ -599,9 +658,9 @@ final class AppModel: ObservableObject {
             }
             eventLog.log("info", "删除钱包「\(name)」")
             if !affected.isEmpty {
-                let joined = affected.joined(separator: "、")
+                let joined = affected.joined(separator: ", ")
                 eventLog.log("warn", "因收款钱包「\(name)」被删除，已自动暂停并清空以下钱包的自动转账目标：\(joined)")
-                showRefreshNotice("已自动暂停「\(joined)」的自动转账（原收款钱包已删除）")
+                showRefreshNotice(L("notice.auto_paused_target_deleted", joined))
             }
         }
     }
@@ -609,17 +668,17 @@ final class AppModel: ObservableObject {
     @discardableResult
     func setWalletSweep(id: String, enabled: Bool) -> (allowed: Bool, reason: String?) {
         var newConfig = config
-        guard let idx = newConfig.wallets.firstIndex(where: { $0.id == id }) else { return (false, "未找到钱包") }
+        guard let idx = newConfig.wallets.firstIndex(where: { $0.id == id }) else { return (false, L("notice.wallet_not_found")) }
         if enabled {
             if let rt = runtimes.first(where: { $0.id == id }) {
                 let readiness = autoTransferReadiness(for: rt)
                 if !readiness.isReady {
-                    let reason = readiness.issues.first ?? "请先完善自动转账配置（阈值与收款钱包）"
-                    showRefreshNotice("无法开启自动转账：\(reason)")
+                    let reason = readiness.issues.first ?? L("notice.auto_need_config")
+                    showRefreshNotice(L("notice.auto_enable_failed", reason))
                     return (false, reason)
                 }
             } else if newConfig.wallets[idx].isVault {
-                let reason = "收款冷钱包默认禁止自动转出（可在编辑页取消勾选）"
+                let reason = L("notice.vault_auto_disabled")
                 showRefreshNotice(reason)
                 return (false, reason)
             }
@@ -634,7 +693,7 @@ final class AppModel: ObservableObject {
             }
             return (true, nil)
         }
-        return (false, "配置保存失败")
+        return (false, L("notice.config_save_failed"))
     }
 
     func setWalletTarget(walletID: String, targetAddress: String) {
@@ -681,10 +740,10 @@ final class AppModel: ObservableObject {
                 steps: [
                     WalletGenerator.VerificationStep(
                         id: "guard",
-                        title: "配置安全检查",
+                        title: L("vault.guard.config_security_title"),
                         passed: false,
                         isAdvisory: false,
-                        detail: "当前配置已锁定或正在执行安全存储变更，已中止新建钱包"
+                        detail: L("vault.guard.locked_or_busy_abort")
                     )
                 ],
                 warning: nil
@@ -697,7 +756,7 @@ final class AppModel: ObservableObject {
                 steps: [
                     WalletGenerator.VerificationStep(
                         id: "guard",
-                        title: "存储元数据检查",
+                        title: L("vault.guard.storage_metadata_title"),
                         passed: false,
                         isAdvisory: false,
                         detail: storageErr
@@ -796,6 +855,12 @@ final class AppModel: ObservableObject {
                 engine.refreshConfig(config, triggerRefresh: false)
             }
             applyLaunchAtLogin(settings.launchAtLogin)
+            if settings.autoCheckUpdates {
+                scheduleAutoUpdateCheckIfEnabled()
+            } else {
+                autoUpdateCheckTask?.cancel()
+                autoUpdateCheckTask = nil
+            }
             return true
         }
         return false
@@ -816,6 +881,12 @@ final class AppModel: ObservableObject {
         }
         if writeConfig(newConfig) {
             applyLaunchAtLogin(settings.launchAtLogin)
+            if settings.autoCheckUpdates {
+                scheduleAutoUpdateCheckIfEnabled()
+            } else {
+                autoUpdateCheckTask?.cancel()
+                autoUpdateCheckTask = nil
+            }
             return true
         }
         return false
@@ -827,7 +898,7 @@ final class AppModel: ObservableObject {
     private func adoptRecoveredStorage(
         _ diskStorage: StorageConfig,
         at url: URL,
-        prevStorageErr: String?,
+        prevStorageErr: LocalizedMessage?,
         lockReason: String? = nil,
         startWatchers: Bool = true
     ) {
@@ -842,10 +913,10 @@ final class AppModel: ObservableObject {
         storageConfig = adopted
         localAutoSweepGuardActive = adopted.localAutoSweepGuardActive
         engine.setSuppressAutoSweepLocally(localAutoSweepGuardActive, recordPendingReset: false)
-        AppConfig.lastStorageError = nil
+        AppConfig.lastStorageErrorMessage = nil
         if let prevStorageErr {
-            if AppConfig.lastLoadError == prevStorageErr { AppConfig.lastLoadError = nil }
-            if configLoadError == prevStorageErr { configLoadError = nil }
+            if AppConfig.lastLoadErrorMessage == prevStorageErr { AppConfig.lastLoadErrorMessage = nil }
+            if configLoadErrorBanner == .message(prevStorageErr) { configLoadErrorBanner = nil }
         }
         if !isLocked && ConfigVaultSession.shared.isUnlocked(for: url) {
             if prevAutoLockMinutes != adopted.autoLockMinutes || (adopted.autoLockMinutes > 0 && idleAutoLockTask == nil) {
@@ -872,46 +943,46 @@ final class AppModel: ObservableObject {
         let url = AppConfig.configURL
         switch StorageConfig.loadStrict(for: url) {
         case .failed(let storageErr):
-            let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已锁定保存。"
-            if let prevStorageErr = AppConfig.lastStorageError {
-                if AppConfig.lastLoadError == prevStorageErr { AppConfig.lastLoadError = sMsg }
-                if configLoadError == prevStorageErr { configLoadError = sMsg }
+            let sMsg = LocalizedMessage("vault.op.storage_corrupt_save", storageErr.localizedDescription)
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
+                if AppConfig.lastLoadErrorMessage == prevStorageErr { AppConfig.lastLoadErrorMessage = sMsg }
+                if configLoadErrorBanner == .message(prevStorageErr) { configLoadErrorBanner = .message(sMsg) }
             }
-            AppConfig.lastStorageError = sMsg
-            lastSaveError = sMsg
-            eventLog.log("error", "已拦截保存：\(sMsg)")
-            if showNotice { showRefreshNotice("storage.json 元数据异常，已锁定保存") }
-            return sMsg
+            AppConfig.lastStorageErrorMessage = sMsg
+            lastSaveErrorBanner = .message(sMsg)
+            eventLog.log("error", "已拦截保存：\(sMsg.text)")
+            if showNotice { showRefreshNotice(L("notice.storage_error_save_locked")) }
+            return sMsg.text
         case .loaded(let diskStorage) where diskStorage.encryptionEnabled && !storageConfig.encryptionEnabled && !ConfigVaultSession.shared.isUnlocked(for: url):
-            let sMsg = "检测到 storage.json 标记为加密模式，但当前配置文件为明文。请在设置中点击「从磁盘重载」同步存储状态后再保存。"
-            let prevStorageErr = AppConfig.lastStorageError
-            if AppConfig.lastLoadError == nil || AppConfig.lastLoadError == prevStorageErr {
-                AppConfig.lastLoadError = sMsg
+            let sMsg = LocalizedMessage("vault.op.storage_mode_mismatch_save")
+            let prevStorageErr = AppConfig.lastStorageErrorMessage
+            if AppConfig.lastLoadErrorMessage == nil || AppConfig.lastLoadErrorMessage == prevStorageErr {
+                AppConfig.lastLoadErrorMessage = sMsg
             }
-            if configLoadError == nil || configLoadError == prevStorageErr {
-                configLoadError = sMsg
+            if configLoadErrorBanner == nil || (prevStorageErr != nil && configLoadErrorBanner == .message(prevStorageErr!)) {
+                configLoadErrorBanner = .message(sMsg)
             }
-            AppConfig.lastStorageError = sMsg
-            lastSaveError = sMsg
-            eventLog.log("error", "已拦截保存：\(sMsg)")
-            if showNotice { showRefreshNotice("存储状态不一致，请先点击「从磁盘重载」") }
-            return sMsg
+            AppConfig.lastStorageErrorMessage = sMsg
+            lastSaveErrorBanner = .message(sMsg)
+            eventLog.log("error", "已拦截保存：\(sMsg.text)")
+            if showNotice { showRefreshNotice(L("notice.storage_mismatch_reload")) }
+            return sMsg.text
         case .loaded(let diskStorage):
-            if let prevStorageErr = AppConfig.lastStorageError {
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
                 adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: prevStorageErr)
             }
             if isLocked || pendingRelockReason != nil {
-                let msg = ConfigCryptoError.vaultLocked.localizedDescription
-                lastSaveError = msg
-                if showNotice { showRefreshNotice("配置已锁定，请解锁后再保存") }
-                return msg
+                let msg = LocalizedMessage("vault.err.vault_locked")
+                lastSaveErrorBanner = .message(msg)
+                if showNotice { showRefreshNotice(L("notice.config_locked_save")) }
+                return msg.text
             }
             return nil
         case .notFound:
-            if let prevStorageErr = AppConfig.lastStorageError {
-                AppConfig.lastStorageError = nil
-                if AppConfig.lastLoadError == prevStorageErr { AppConfig.lastLoadError = nil }
-                if configLoadError == prevStorageErr { configLoadError = nil }
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
+                AppConfig.lastStorageErrorMessage = nil
+                if AppConfig.lastLoadErrorMessage == prevStorageErr { AppConfig.lastLoadErrorMessage = nil }
+                if configLoadErrorBanner == .message(prevStorageErr) { configLoadErrorBanner = nil }
             }
             return nil
         }
@@ -921,15 +992,15 @@ final class AppModel: ObservableObject {
     private func writeConfig(_ newConfig: AppConfig) -> Bool {
         recordUserActivity()
         if isLocked || AppConfig.isLocked || pendingRelockReason != nil || isVaultMutationInProgress {
-            let msg = ConfigCryptoError.vaultLocked.localizedDescription
-            lastSaveError = msg
-            showRefreshNotice("配置已锁定或正在变更，请稍后再保存")
+            let msg = LocalizedMessage("vault.err.vault_locked")
+            lastSaveErrorBanner = .message(msg)
+            showRefreshNotice(L("notice.config_locked_or_busy"))
             return false
         }
-        if let keychainErr = AppConfig.lastKeychainError {
-            lastSaveError = keychainErr
-            eventLog.log("error", "已拦截保存：\(keychainErr)")
-            showRefreshNotice("钥匙串读取异常，已锁定保存（请在设置中从磁盘重载）")
+        if let keychainErr = AppConfig.lastKeychainErrorMessage {
+            lastSaveErrorBanner = .message(keychainErr)
+            eventLog.log("error", "已拦截保存：\(keychainErr.text)")
+            showRefreshNotice(L("notice.keychain_error_save_locked"))
             return false
         }
         if validateLiveStorageBeforeWrite(showNotice: true) != nil {
@@ -964,7 +1035,7 @@ final class AppModel: ObservableObject {
         } catch {
             lastSaveError = error.localizedDescription
             eventLog.log("error", "配置保存失败: \(error.localizedDescription)")
-            showRefreshNotice("保存失败：\(error.localizedDescription)")
+            showRefreshNotice(L("notice.save_failed", error.localizedDescription))
             // If fail-closed save() locked the underlying vault (e.g. external password rotation or v2 envelope),
             // synchronize AppModel + MonitorEngine immediately so UI & engine never stay split-brain unlocked!
             if AppConfig.isLocked || (error as? ConfigCryptoError) == .vaultLocked {
@@ -977,8 +1048,8 @@ final class AppModel: ObservableObject {
     // MARK: - Vault Encryption, Locking & Biometric Unlock
 
     func unlock(password: String) async -> String? {
-        guard !password.isEmpty else { return "请输入主密码" }
-        guard !isVaultMutationInProgress else { return "正在执行安全存储操作，请稍候" }
+        guard !password.isEmpty else { return L("vault.op.enter_master_password") }
+        guard !isVaultMutationInProgress else { return L("vault.op.storage_busy") }
         isVaultMutationInProgress = true
         isUnlockingVault = true
         let startEpoch = vaultLifecycleEpoch
@@ -1002,13 +1073,13 @@ final class AppModel: ObservableObject {
         case .success(let (unlockedConfig, envelope, keyBox, salt, rawData, readURL)):
             defer { keyBox.wipe() }
             guard vaultLifecycleEpoch == startEpoch else {
-                return "系统在解锁期间已休眠或锁定，请重新输入主密码解锁"
+                return L("vault.op.unlock_interrupted_sleep")
             }
             let expectedHash = AppConfig.hashOf(rawData)
             guard AppConfig.effectiveReadURL(for: url) == readURL,
                   (try? Data(contentsOf: readURL)).map(AppConfig.hashOf) == expectedHash else {
                 pendingExternalConfigReload = true
-                return "配置文件在解锁期间已被外部修改，请重新输入主密码解锁"
+                return L("vault.op.unlock_external_changed")
             }
             ConfigVaultSession.shared.activate(
                 keyBox: keyBox,
@@ -1036,9 +1107,9 @@ final class AppModel: ObservableObject {
     }
 
     func unlockWithBiometrics() async -> String? {
-        guard !isVaultMutationInProgress else { return "正在执行安全存储操作，请稍候" }
+        guard !isVaultMutationInProgress else { return L("vault.op.storage_busy") }
         guard storageConfig.rememberUnlockInKeychain, lockedEnvelope != nil else {
-            return "未启用生物识别记住解锁密钥"
+            return L("vault.bio_err.not_enabled")
         }
         isVaultMutationInProgress = true
         isAuthenticatingBiometrics = true
@@ -1049,7 +1120,7 @@ final class AppModel: ObservableObject {
         }
 
         // Authenticate the Mac owner FIRST — NEVER load raw 256-bit key bytes from Keychain before Touch ID passes!
-        let authOutcome = await ConfigCrypto.authenticateOwner(reason: "解锁 CryptoSweep 加密钱包配置")
+        let authOutcome = await ConfigCrypto.authenticateOwner(reason: L("vault.bio_unlock_reason"))
         switch authOutcome {
         case .cancelled:
             // Silent fallback to password input; re-activate popover window so master password never types into a background app.
@@ -1063,7 +1134,7 @@ final class AppModel: ObservableObject {
         }
         guard vaultLifecycleEpoch == startEpoch else {
             reactivatePopoverForPasswordInput()
-            return "系统在验证期间已休眠或锁定，请重新验证"
+            return L("vault.op.bio_interrupted_sleep")
         }
 
         let url = AppConfig.configURL
@@ -1074,11 +1145,11 @@ final class AppModel: ObservableObject {
         case .error(let status):
             // Transient Keychain lock / ACL cancel: DO NOT wipe storage.json metadata!
             reactivatePopoverForPasswordInput()
-            return "读取 macOS 钥匙串失败（错误码 \(status)），请确认系统钥匙串已解锁或改用主密码解锁"
+            return L("vault.op.keychain_read_failed", status)
         case .notFound:
             clearRememberedSaltMetadataOnDisk(at: url)
             reactivatePopoverForPasswordInput()
-            return "本机钥匙串中未找到已记住的解锁密钥，请使用主密码解锁"
+            return L("vault.op.keychain_not_found")
         }
         do {
             let (unlockedConfig, envelope) = try AppConfig.unlockWithRememberedRecord(record, at: url)
@@ -1099,13 +1170,13 @@ final class AppModel: ObservableObject {
                 _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
                 clearRememberedSaltMetadataOnDisk(at: url)
                 pendingExternalConfigReload = true
-                return "已记住的解锁密钥已失效（可能在其他设备修改了主密码），请输入新主密码解锁"
+                return L("vault.op.keychain_stale_rekey")
             }
-            return "加密配置文件认证校验失败（疑似文件损坏或被篡改），已保留钥匙串记录，请检查备份或使用主密码重试"
+            return L("vault.op.auth_failed_tampered")
         } catch {
             pendingExternalConfigReload = true
             reactivatePopoverForPasswordInput()
-            return "解锁失败：\(error.localizedDescription)"
+            return L("vault.op.unlock_failed", error.localizedDescription)
         }
     }
 
@@ -1158,11 +1229,11 @@ final class AppModel: ObservableObject {
             updatedStorage = storageConfig
             updatedStorage.encryptionEnabled = true
             updatedStorage.localAutoSweepGuardActive = true
-            let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已保留原文件未覆盖，并保持本机自动转账保护暂停状态。"
-            AppConfig.lastStorageError = sMsg
-            AppConfig.lastLoadError = sMsg
-            configLoadError = sMsg
-            eventLog.log("error", sMsg)
+            let msg = LocalizedMessage("config.err.storage_corrupt_guard_paused", storageErr.localizedDescription)
+            AppConfig.lastStorageErrorMessage = msg
+            AppConfig.lastLoadErrorMessage = msg
+            configLoadErrorBanner = .message(msg)
+            eventLog.log("error", msg.text)
         }
         if !storageLoadFailed {
             mergeDiskCloudBaseline(into: &updatedStorage, matchingHash: AppConfig.lastSavedHash, at: url)
@@ -1188,9 +1259,7 @@ final class AppModel: ObservableObject {
         storageConfig = updatedStorage
         localAutoSweepGuardActive = updatedStorage.localAutoSweepGuardActive
 
-        let bio = ConfigCrypto.queryBiometryPresentation()
-        biometryDisplayName = bio.displayName
-        biometrySystemImage = bio.systemImage
+        biometryKind = ConfigCrypto.queryBiometryKind()
 
         engine.setSuppressAutoSweepLocally(localAutoSweepGuardActive, recordPendingReset: false)
         // Pass triggerRefresh: false because engine.start() runs one immediate tick (avoiding double-tick on unlock),
@@ -1206,14 +1275,23 @@ final class AppModel: ObservableObject {
             startCloudWatcher()
             enqueueCloudSync(.pullOrPush)
         }
+        scheduleAutoUpdateCheckIfEnabled()
     }
 
     func lockVault(reason: String = "用户手动锁定", speculativePlaintext: Bool = false) {
         guard storageConfig.encryptionEnabled, !isLocked else { return }
         if isTransferBusy {
-            showRefreshNotice("正在执行转账，完成后才可锁定")
+            showRefreshNotice(L("notice.lock_blocked_transfer"))
             return
         }
+        if isInstallingVerifiedUpdate {
+            return
+        }
+        if isUpdatingApp {
+            cancelUpdate()
+        }
+        autoUpdateCheckTask?.cancel()
+        autoUpdateCheckTask = nil
         vaultLifecycleEpoch &+= 1
         cloudSyncGeneration &+= 1
         pendingCloudRequest = nil
@@ -1269,9 +1347,7 @@ final class AppModel: ObservableObject {
         lockedEnvelope = env
         pendingCloudConflict = nil
         engine.stop()
-        let bio = ConfigCrypto.queryBiometryPresentation()
-        biometryDisplayName = bio.displayName
-        biometrySystemImage = bio.systemImage
+        biometryKind = ConfigCrypto.queryBiometryKind()
         eventLog.log("info", "已锁定配置文件（\(reason)）")
         events = eventLog.snapshot()
         onSync?()
@@ -1285,28 +1361,28 @@ final class AppModel: ObservableObject {
     func enableEncryption(password: String, rememberInKeychain: Bool, autoLockMinutes: Int) async -> String? {
         recordUserActivity()
         guard !isLocked, pendingRelockReason == nil else { return ConfigCryptoError.vaultLocked.localizedDescription }
-        guard !isVaultMutationInProgress else { return "正在执行安全存储操作，请稍候" }
-        guard !isTransferBusy else { return "正在执行转账，请稍后再启用加密" }
+        guard !isVaultMutationInProgress else { return L("vault.op.storage_busy") }
+        guard !isTransferBusy else { return L("vault.op.transfer_busy_enable_enc") }
         // Re-check live storage.json BEFORE reading cached storage errors so repairing/removing a corrupt
         // storage.json immediately unblocks enabling encryption and reloads real deviceID/customDir.
         let url = AppConfig.configURL
         switch StorageConfig.loadStrict(for: url) {
         case .failed(let storageErr):
-            return "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），请先修复或移除后再启用加密"
+            return L("vault.op.storage_corrupt_enable_enc", storageErr.localizedDescription)
         case .loaded(let diskStorage) where diskStorage.encryptionEnabled && !storageConfig.encryptionEnabled && !ConfigVaultSession.shared.isUnlocked(for: url):
-            return "检测到 storage.json 标记为加密模式，但当前配置文件为明文。请在设置中点击「从磁盘重载」同步存储状态后再启用加密"
+            return L("vault.op.storage_mode_mismatch_enable_enc")
         case .loaded(let diskStorage):
-            if let prevStorageErr = AppConfig.lastStorageError {
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
                 adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: prevStorageErr)
             }
             if isLocked || pendingRelockReason != nil {
                 return ConfigCryptoError.vaultLocked.localizedDescription
             }
         case .notFound:
-            if let prevStorageErr = AppConfig.lastStorageError {
-                AppConfig.lastStorageError = nil
-                if AppConfig.lastLoadError == prevStorageErr { AppConfig.lastLoadError = nil }
-                if configLoadError == prevStorageErr { configLoadError = nil }
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
+                AppConfig.lastStorageErrorMessage = nil
+                if AppConfig.lastLoadErrorMessage == prevStorageErr { AppConfig.lastLoadErrorMessage = nil }
+                if configLoadErrorBanner == .message(prevStorageErr) { configLoadErrorBanner = nil }
             }
         }
         if let err = AppConfig.lastKeychainError ?? AppConfig.lastLoadError {
@@ -1324,19 +1400,19 @@ final class AppModel: ObservableObject {
         do {
             prevRawData = try AppConfig.readExistingData(at: readURL)
         } catch {
-            return "无法读取现有配置文件，已中止启用加密以防覆盖：\(error.localizedDescription)"
+            return L("vault.op.read_existing_failed_abort", error.localizedDescription)
         }
         if let prevRawData, ConfigCrypto.isEncryptedEnvelope(prevRawData) {
-            return "检测到配置文件在磁盘上已处于加密状态，已中止操作以防覆盖"
+            return L("vault.op.already_encrypted_on_disk")
         }
         let prevHash = prevRawData.map(AppConfig.hashOf)
         if let prevRawData, !prevRawData.isEmpty, let prevHash {
             if let savedHash = AppConfig.lastSavedHash {
                 guard AppConfig.hashMatches(prevHash, savedHash) else {
-                    return "检测到配置文件已在外部修改，已中止启用加密以防覆盖新数据，请先在设置中点击「从磁盘重载」"
+                    return L("vault.op.external_changed_reload")
                 }
             } else {
-                return "检测到磁盘上存在尚未加载的配置文件，已中止启用加密以防覆盖，请先在设置中点击「从磁盘重载」"
+                return L("vault.op.unloaded_file_reload")
             }
         }
         let primaryPrevData: Data? = (readURL == url) ? prevRawData : nil
@@ -1375,33 +1451,33 @@ final class AppModel: ObservableObject {
             defer { keyBox.wipe() }
             // Post-await state validation: abort cleanly if state or disk file mutated during PBKDF2.
             guard !isLocked, pendingRelockReason == nil, !isTransferBusy, !storageConfig.encryptionEnabled else {
-                return "配置状态在加密期间发生变化，已中止启用加密"
+                return L("vault.op.state_changed_abort")
             }
             let currentDiskHash: String?
             do {
                 currentDiskHash = try AppConfig.readExistingData(at: readURL).map(AppConfig.hashOf)
             } catch {
-                return "加密期间无法读取配置文件，已中止启用加密以防覆盖：\(error.localizedDescription)"
+                return L("vault.op.read_during_op_failed", error.localizedDescription)
             }
             guard currentDiskHash == prevHash else {
-                return "配置文件在加密期间已被外部修改，已中止操作以防覆盖"
+                return L("vault.op.external_changed_during_op")
             }
             if readURL != url {
                 let primaryCurrent: Data?
                 do {
                     primaryCurrent = try AppConfig.readExistingData(at: url)
                 } catch {
-                    return "加密期间目标配置路径变为不可读，已中止启用加密以防覆盖：\(error.localizedDescription)"
+                    return L("vault.op.target_unreadable_during_op", error.localizedDescription)
                 }
                 guard primaryCurrent == nil else {
-                    return "加密期间目标路径已出现新的配置文件，已中止启用加密以防覆盖"
+                    return L("vault.op.target_appeared_during_op")
                 }
             }
             switch StorageConfig.loadStrict(for: url) {
             case .failed(let storageErr):
-                return "存储元数据 storage.json 在加密期间变为不可读（\(storageErr.localizedDescription)），已中止启用加密以防覆盖"
+                return L("vault.op.storage_unreadable_during_op", storageErr.localizedDescription)
             case .loaded(let diskStorage) where diskStorage.encryptionEnabled:
-                return "检测到 storage.json 在加密期间已变为加密模式，已中止操作以防冲突"
+                return L("vault.op.storage_became_encrypted")
             case .loaded, .notFound:
                 break
             }
@@ -1420,8 +1496,8 @@ final class AppModel: ObservableObject {
                         AppConfig.lastSavedHash = prevHash
                     }
                     return rolledBack
-                        ? "加密写入回读自检未通过，已自动回滚原明文配置文件"
-                        : "加密写入回读自检未通过，且回滚原明文文件失败，请立即手动检查 \(url.path)"
+                        ? L("vault.op.enc_readback_rolled_back")
+                        : L("vault.op.enc_readback_rollback_failed", url.path)
                 }
 
                 var newStorage = storageConfig
@@ -1487,7 +1563,7 @@ final class AppModel: ObservableObject {
                 engine.refreshConfig(toWrite)
                 restartIdleAutoLockTimer()
                 eventLog.log("info", "已启用本地配置文件 AES-256-GCM 整文件加密（PBKDF2 600,000 轮）")
-                showRefreshNotice("已启用本地加密")
+                showRefreshNotice(L("notice.encryption_enabled"))
                 return nil
             } catch {
                 let rolledBack = AppConfig.restoreRawConfigFile(primaryPrevData, at: url)
@@ -1495,8 +1571,8 @@ final class AppModel: ObservableObject {
                     AppConfig.lastSavedHash = prevHash
                 }
                 return rolledBack
-                    ? "启用加密保存失败，已回滚原文件：\(error.localizedDescription)"
-                    : "启用加密保存失败，且回滚原文件失败（请检查 \(url.path)）：\(error.localizedDescription)"
+                    ? L("vault.op.save_failed_rolled_back", error.localizedDescription)
+                    : L("vault.op.save_failed_rollback_failed", url.path, error.localizedDescription)
             }
         }
     }
@@ -1510,8 +1586,8 @@ final class AppModel: ObservableObject {
               ConfigVaultSession.shared.isUnlocked(for: url) else {
             return ConfigCryptoError.vaultLocked.localizedDescription
         }
-        guard !isVaultMutationInProgress else { return "正在执行安全存储操作，请稍候" }
-        guard !isTransferBusy else { return "正在执行转账，请稍后再修改主密码" }
+        guard !isVaultMutationInProgress else { return L("vault.op.storage_busy") }
+        guard !isTransferBusy else { return L("vault.op.transfer_busy_change_pwd") }
         guard newPassword.count >= ConfigCrypto.minimumPasswordLength else {
             return ConfigCryptoError.weakPassword(minLength: ConfigCrypto.minimumPasswordLength).localizedDescription
         }
@@ -1522,7 +1598,7 @@ final class AppModel: ObservableObject {
         let prevRawData: Data
         do {
             guard let existing = try AppConfig.readExistingData(at: readURL), !existing.isEmpty else {
-                return "无法读取当前配置文件"
+                return L("vault.op.read_current_failed")
             }
             prevRawData = existing
         } catch {
@@ -1550,15 +1626,15 @@ final class AppModel: ObservableObject {
             return ConfigCryptoError.vaultLocked.localizedDescription
         }
         if existingEnv.revision > ConfigVaultSession.shared.revision {
-            return "检测到磁盘上的加密配置已被外部更新（rev #\(existingEnv.revision)），已中止更换主密码以防丢失钱包，请稍候或在设置中点击「从磁盘重载」"
+            return L("vault.op.external_newer_rev_reload", existingEnv.revision)
         }
         let prevHash = AppConfig.hashOf(prevRawData)
         if let savedHash = AppConfig.lastSavedHash {
             guard AppConfig.hashMatches(prevHash, savedHash) else {
-                return "检测到配置文件已在外部修改，已中止更换主密码以防丢失数据，请先在设置中点击「从磁盘重载」"
+                return L("vault.op.external_changed_reload")
             }
         } else {
-            return "检测到配置文件尚未完成重载校验，已中止更换主密码以防覆盖，请先在设置中点击「从磁盘重载」"
+            return L("vault.op.unverified_reload_first")
         }
 
         isVaultMutationInProgress = true
@@ -1575,7 +1651,7 @@ final class AppModel: ObservableObject {
         }
         let baseRevision = ConfigVaultSession.shared.revision
         guard baseRevision < EncryptedConfigEnvelope.maxRevision else {
-            return "配置修订号已达上限，请先关闭并重新启用本地加密以重置修订号"
+            return L("vault.err.detail.revision_max")
         }
         let nextRevision = baseRevision + 1
         let deviceID = ConfigCrypto.sanitizeDeviceID(storageConfig.deviceID)
@@ -1608,30 +1684,30 @@ final class AppModel: ObservableObject {
         case .success(let (envelope, encodedData, keyBox, salt)):
             defer { keyBox.wipe() }
             guard !isLocked, pendingRelockReason == nil, !isTransferBusy, storageConfig.encryptionEnabled else {
-                return "配置状态在改密期间发生变化，已中止操作"
+                return L("vault.op.state_changed_abort")
             }
             let currentDiskHash: String?
             do {
                 currentDiskHash = try AppConfig.readExistingData(at: readURL).map(AppConfig.hashOf)
             } catch {
-                return "改密期间无法读取配置文件，已中止操作以防覆盖：\(error.localizedDescription)"
+                return L("vault.op.read_during_op_failed", error.localizedDescription)
             }
             guard currentDiskHash == prevHash else {
-                return "配置文件在改密期间已被外部修改，请重试"
+                return L("vault.op.external_changed_during_op")
             }
             if readURL != url {
                 let primaryCurrent: Data?
                 do {
                     primaryCurrent = try AppConfig.readExistingData(at: url)
                 } catch {
-                    return "改密期间目标配置路径变为不可读，已中止操作以防覆盖：\(error.localizedDescription)"
+                    return L("vault.op.target_unreadable_during_op", error.localizedDescription)
                 }
                 guard primaryCurrent == nil else {
-                    return "改密期间目标路径已出现新的配置文件，已中止操作以防覆盖"
+                    return L("vault.op.target_appeared_during_op")
                 }
             }
             if case .failed(let storageErr) = StorageConfig.loadStrict(for: url) {
-                return "存储元数据 storage.json 在改密期间变为不可读（\(storageErr.localizedDescription)），已中止操作以防覆盖"
+                return L("vault.op.storage_unreadable_during_op", storageErr.localizedDescription)
             }
             let primaryStorageURL = StorageConfig.fileURL(for: url)
             let effectiveStorageURL = StorageConfig.effectiveReadURL(for: url)
@@ -1653,8 +1729,8 @@ final class AppModel: ObservableObject {
                         AppConfig.lastSavedHash = prevHash
                     }
                     return rolledBack
-                        ? "新密码回读自检失败，已回滚原文件"
-                        : "新密码回读自检失败，且回滚原文件失败，请立即检查 \(url.path)"
+                        ? L("vault.op.rekey_readback_rolled_back")
+                        : L("vault.op.rekey_readback_rollback_failed", url.path)
                 }
                 if let legacyStorageData {
                     try SecureFile.writeAtomic(legacyStorageData, to: primaryStorageURL)
@@ -1700,7 +1776,7 @@ final class AppModel: ObservableObject {
                 isSyncingCloud = false
 
                 eventLog.log("info", "已更换配置文件主密码（rev #\(envelope.revision)）")
-                showRefreshNotice("主密码已更换")
+                showRefreshNotice(L("notice.password_changed"))
                 // Release mutation flag BEFORE scheduling iCloud push so the re-keyed ciphertext is actually pushed!
                 isVaultMutationInProgress = false
                 scheduleCloudPushIfEnabled()
@@ -1711,8 +1787,8 @@ final class AppModel: ObservableObject {
                     AppConfig.lastSavedHash = prevHash
                 }
                 return rolledBack
-                    ? "更换主密码写入失败，已回滚原文件：\(error.localizedDescription)"
-                    : "更换主密码写入失败，且回滚原文件失败（请检查 \(url.path)）：\(error.localizedDescription)"
+                    ? L("vault.op.save_failed_rolled_back", error.localizedDescription)
+                    : L("vault.op.save_failed_rollback_failed", url.path, error.localizedDescription)
             }
         }
     }
@@ -1726,8 +1802,8 @@ final class AppModel: ObservableObject {
               ConfigVaultSession.shared.isUnlocked(for: url) else {
             return ConfigCryptoError.vaultLocked.localizedDescription
         }
-        guard !isVaultMutationInProgress else { return "正在执行安全存储操作，请稍候" }
-        guard !isTransferBusy else { return "正在执行转账，请稍后再关闭加密" }
+        guard !isVaultMutationInProgress else { return L("vault.op.storage_busy") }
+        guard !isTransferBusy else { return L("vault.op.transfer_busy_disable_enc") }
         if let storageErr = guardStorageWritableForMutation(at: url) {
             return storageErr
         }
@@ -1735,7 +1811,7 @@ final class AppModel: ObservableObject {
         let prevRawData: Data
         do {
             guard let existing = try AppConfig.readExistingData(at: readURL), !existing.isEmpty else {
-                return "无法读取当前配置文件"
+                return L("vault.op.read_current_failed")
             }
             prevRawData = existing
         } catch {
@@ -1763,15 +1839,15 @@ final class AppModel: ObservableObject {
             return ConfigCryptoError.vaultLocked.localizedDescription
         }
         if existingEnv.revision > ConfigVaultSession.shared.revision {
-            return "检测到磁盘上的加密配置已被外部更新（rev #\(existingEnv.revision)），已中止关闭加密以防丢失钱包，请稍候或在设置中点击「从磁盘重载」"
+            return L("vault.op.external_newer_rev_reload", existingEnv.revision)
         }
         let prevHash = AppConfig.hashOf(prevRawData)
         if let savedHash = AppConfig.lastSavedHash {
             guard AppConfig.hashMatches(prevHash, savedHash) else {
-                return "检测到配置文件已在外部修改，已中止关闭加密以防丢失数据，请先在设置中点击「从磁盘重载」"
+                return L("vault.op.external_changed_reload")
             }
         } else {
-            return "检测到配置文件尚未完成重载校验，已中止关闭加密以防覆盖，请先在设置中点击「从磁盘重载」"
+            return L("vault.op.unverified_reload_first")
         }
 
         isVaultMutationInProgress = true
@@ -1803,30 +1879,30 @@ final class AppModel: ObservableObject {
             return err.localizedDescription
         }
         guard !isLocked, pendingRelockReason == nil, !isTransferBusy, storageConfig.encryptionEnabled else {
-            return "配置状态在验证期间发生变化，已中止关闭加密"
+            return L("vault.op.state_changed_abort")
         }
         let currentDiskHash: String?
         do {
             currentDiskHash = try AppConfig.readExistingData(at: readURL).map(AppConfig.hashOf)
         } catch {
-            return "验证期间无法读取配置文件，已中止关闭加密以防覆盖：\(error.localizedDescription)"
+            return L("vault.op.read_during_op_failed", error.localizedDescription)
         }
         guard currentDiskHash == prevHash else {
-            return "配置文件在验证期间已被外部修改，已中止关闭加密以防覆盖"
+            return L("vault.op.external_changed_during_op")
         }
         if readURL != url {
             let primaryCurrent: Data?
             do {
                 primaryCurrent = try AppConfig.readExistingData(at: url)
             } catch {
-                return "验证期间目标配置路径变为不可读，已中止关闭加密以防覆盖：\(error.localizedDescription)"
+                return L("vault.op.target_unreadable_during_op", error.localizedDescription)
             }
             guard primaryCurrent == nil else {
-                return "验证期间目标路径已出现新的配置文件，已中止关闭加密以防覆盖"
+                return L("vault.op.target_appeared_during_op")
             }
         }
         if case .failed(let storageErr) = StorageConfig.loadStrict(for: url) {
-            return "存储元数据 storage.json 在验证期间变为不可读（\(storageErr.localizedDescription)），已中止关闭加密以防覆盖"
+            return L("vault.op.storage_unreadable_during_op", storageErr.localizedDescription)
         }
 
         let prevStorage = storageConfig
@@ -1842,8 +1918,8 @@ final class AppModel: ObservableObject {
                     AppConfig.lastSavedHash = prevHash
                 }
                 return rolledBack
-                    ? "明文回读自检未通过，已保留加密配置"
-                    : "明文回读自检未通过，且回滚原加密文件失败，请立即检查 \(url.path)"
+                    ? L("vault.op.plain_readback_rolled_back")
+                    : L("vault.op.plain_readback_rollback_failed", url.path)
             }
 
             var newStorage = storageConfig
@@ -1876,14 +1952,14 @@ final class AppModel: ObservableObject {
             if !ConfigCrypto.clearRememberedUnlockKey(configURL: url) {
                 eventLog.log("warn", "明文配置已恢复，但清理钥匙串中的旧解锁密钥失败")
             }
-            let prevStorageErr = AppConfig.lastStorageError
+            let prevStorageErr = AppConfig.lastStorageErrorMessage
             AppConfig.lastSavedHash = AppConfig.hashOf(plainData)
             AppConfig.isLocked = false
             AppConfig.lockedEnvelopeInfo = nil
-            AppConfig.lastStorageError = nil
+            AppConfig.lastStorageErrorMessage = nil
             if let prevStorageErr {
-                if AppConfig.lastLoadError == prevStorageErr { AppConfig.lastLoadError = nil }
-                if configLoadError == prevStorageErr { configLoadError = nil }
+                if AppConfig.lastLoadErrorMessage == prevStorageErr { AppConfig.lastLoadErrorMessage = nil }
+                if configLoadErrorBanner == .message(prevStorageErr) { configLoadErrorBanner = nil }
             }
             lastSaveError = nil
 
@@ -1891,8 +1967,8 @@ final class AppModel: ObservableObject {
             localAutoSweepGuardActive = false
             engine.suppressAutoSweepLocally = false
             pendingCloudConflict = nil
-            cloudSyncStatusText = nil
-            cloudSyncError = nil
+            cloudSyncStatusBanner = nil
+            cloudSyncErrorBanner = nil
 
             // Update live config & engine BEFORE awaiting potentially slow iCloud deletion
             // so background engine ticks during deletion never get overwritten by stale plainConfig.
@@ -1908,13 +1984,13 @@ final class AppModel: ObservableObject {
                 }.value
                 if let delErr {
                     eventLog.log("warn", "明文配置已恢复，但删除 iCloud Drive 云端副本失败：\(delErr)")
-                    showRefreshNotice("已恢复明文，但删除 iCloud 云端副本失败")
+                    showRefreshNotice(L("notice.plaintext_cloud_delete_failed"))
                     return nil
                 }
             }
 
             eventLog.log("info", "已关闭本地配置加密并恢复明文保存（iCloud 同步已自动关闭）")
-            showRefreshNotice("已关闭加密，恢复明文配置")
+            showRefreshNotice(L("notice.encryption_disabled"))
             return nil
         } catch {
             let rolledBack = AppConfig.restoreRawConfigFile(primaryPrevData, at: url)
@@ -1922,70 +1998,74 @@ final class AppModel: ObservableObject {
                 AppConfig.lastSavedHash = prevHash
             }
             return rolledBack
-                ? "恢复明文保存失败，已回滚加密文件：\(error.localizedDescription)"
-                : "恢复明文保存失败，且回滚加密文件失败（请检查 \(url.path)）：\(error.localizedDescription)"
+                ? L("vault.op.save_failed_rolled_back", error.localizedDescription)
+                : L("vault.op.save_failed_rollback_failed", url.path, error.localizedDescription)
         }
     }
 
     /// Guards `storage.json` mutations so a corrupt, dangling-symlink, or `chmod 000` `storage.json`
     /// is NEVER overwritten with a synthetic fallback `StorageConfig`, and automatically reloads the
     /// real on-disk `StorageConfig` if a previously failed `storage.json` was repaired by the user.
-    private func guardStorageWritableForMutation(at url: URL = AppConfig.configURL) -> String? {
+    private func guardStorageWritableForMutationMessage(at url: URL = AppConfig.configURL) -> LocalizedMessage? {
         switch StorageConfig.loadStrict(for: url) {
         case .failed(let storageErr):
-            let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已中止修改以防覆盖原文件。"
-            let prevStorageErr = AppConfig.lastStorageError
-            if AppConfig.lastLoadError == nil || AppConfig.lastLoadError == prevStorageErr {
-                AppConfig.lastLoadError = sMsg
+            let sMsg = LocalizedMessage("vault.op.storage_corrupt_abort", storageErr.localizedDescription)
+            let prevStorageErr = AppConfig.lastStorageErrorMessage
+            if AppConfig.lastLoadErrorMessage == nil || AppConfig.lastLoadErrorMessage == prevStorageErr {
+                AppConfig.lastLoadErrorMessage = sMsg
             }
-            if configLoadError == nil || configLoadError == prevStorageErr {
-                configLoadError = sMsg
+            if configLoadErrorBanner == nil || (prevStorageErr != nil && configLoadErrorBanner == .message(prevStorageErr!)) {
+                configLoadErrorBanner = .message(sMsg)
             }
-            AppConfig.lastStorageError = sMsg
-            eventLog.log("error", sMsg)
+            AppConfig.lastStorageErrorMessage = sMsg
+            eventLog.log("error", sMsg.text)
             return sMsg
         case .loaded(let diskStorage) where diskStorage.encryptionEnabled && !storageConfig.encryptionEnabled && !ConfigVaultSession.shared.isUnlocked(for: url):
-            let sMsg = "检测到 storage.json 标记为加密模式，但当前配置文件为明文。请在设置中点击「从磁盘重载」同步存储状态后再修改。"
-            let prevStorageErr = AppConfig.lastStorageError
-            if AppConfig.lastLoadError == nil || AppConfig.lastLoadError == prevStorageErr {
-                AppConfig.lastLoadError = sMsg
+            let sMsg = LocalizedMessage("vault.op.storage_mode_mismatch_save")
+            let prevStorageErr = AppConfig.lastStorageErrorMessage
+            if AppConfig.lastLoadErrorMessage == nil || AppConfig.lastLoadErrorMessage == prevStorageErr {
+                AppConfig.lastLoadErrorMessage = sMsg
             }
-            if configLoadError == nil || configLoadError == prevStorageErr {
-                configLoadError = sMsg
+            if configLoadErrorBanner == nil || (prevStorageErr != nil && configLoadErrorBanner == .message(prevStorageErr!)) {
+                configLoadErrorBanner = .message(sMsg)
             }
-            AppConfig.lastStorageError = sMsg
-            eventLog.log("error", sMsg)
+            AppConfig.lastStorageErrorMessage = sMsg
+            eventLog.log("error", sMsg.text)
             return sMsg
         case .loaded(let diskStorage):
-            if let prevStorageErr = AppConfig.lastStorageError {
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
                 adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: prevStorageErr)
             }
             if isLocked || pendingRelockReason != nil {
-                return ConfigCryptoError.vaultLocked.localizedDescription
+                return LocalizedMessage("vault.err.vault_locked")
             }
             return nil
         case .notFound:
-            if let prevStorageErr = AppConfig.lastStorageError {
-                AppConfig.lastStorageError = nil
-                if AppConfig.lastLoadError == prevStorageErr { AppConfig.lastLoadError = nil }
-                if configLoadError == prevStorageErr { configLoadError = nil }
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
+                AppConfig.lastStorageErrorMessage = nil
+                if AppConfig.lastLoadErrorMessage == prevStorageErr { AppConfig.lastLoadErrorMessage = nil }
+                if configLoadErrorBanner == .message(prevStorageErr) { configLoadErrorBanner = nil }
             }
             return nil
         }
+    }
+
+    private func guardStorageWritableForMutation(at url: URL = AppConfig.configURL) -> String? {
+        guardStorageWritableForMutationMessage(at: url)?.text
     }
 
     @discardableResult
     func setRememberUnlockInKeychain(_ enabled: Bool) -> String? {
         recordUserActivity()
         guard storageConfig.encryptionEnabled, !isLocked, pendingRelockReason == nil, ConfigVaultSession.shared.isUnlocked else {
-            return "请先解锁加密配置"
+            return L("vault.op.unlock_first")
         }
         let url = AppConfig.configURL
         if let storageErr = guardStorageWritableForMutation(at: url) { return storageErr }
         var updated = storageConfig
         if enabled {
             guard let exported = ConfigVaultSession.shared.exportKeyForKeychain() else {
-                return "当前会话未就绪，请重新解锁后再试"
+                return L("vault.op.session_not_ready")
             }
             defer { exported.keyBox.wipe() }
             guard ConfigCrypto.storeRememberedUnlockKey(
@@ -1994,7 +2074,7 @@ final class AppModel: ObservableObject {
                 iterations: exported.iterations,
                 configURL: url
             ) else {
-                return "写入 macOS 钥匙串失败，请检查钥匙串权限"
+                return L("vault.op.keychain_write_failed")
             }
             updated.rememberUnlockInKeychain = true
             updated.rememberedSalt = exported.salt.base64EncodedString()
@@ -2005,11 +2085,11 @@ final class AppModel: ObservableObject {
                 return nil
             } catch {
                 _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
-                return "保存存储配置失败：\(error.localizedDescription)"
+                return L("vault.op.save_storage_failed", error.localizedDescription)
             }
         } else {
             guard ConfigCrypto.clearRememberedUnlockKey(configURL: url) else {
-                return "从 macOS 钥匙串删除解锁密钥失败，请先解锁系统钥匙串后重试"
+                return L("vault.op.keychain_delete_failed")
             }
             updated.rememberUnlockInKeychain = false
             updated.rememberedSalt = ""
@@ -2019,7 +2099,7 @@ final class AppModel: ObservableObject {
                 storageConfig = updated
                 return nil
             } catch {
-                return "保存存储配置失败：\(error.localizedDescription)"
+                return L("vault.op.save_storage_failed", error.localizedDescription)
             }
         }
     }
@@ -2029,7 +2109,7 @@ final class AppModel: ObservableObject {
         guard storageConfig.encryptionEnabled, !isLocked, pendingRelockReason == nil, ConfigVaultSession.shared.isUnlocked else { return }
         if guardStorageWritableForMutation() != nil {
             if !isLocked && pendingRelockReason == nil {
-                showRefreshNotice("storage.json 异常，已中止修改自动锁定")
+                showRefreshNotice(L("notice.storage_error_autolock"))
             }
             return
         }
@@ -2078,10 +2158,10 @@ final class AppModel: ObservableObject {
         }
         if enabled {
             guard storageConfig.encryptionEnabled, !isLocked, ConfigVaultSession.shared.isUnlocked else {
-                return "出于安全要求，开启 iCloud 同步前必须先启用并解锁本地配置加密"
+                return L("cloud.op.require_encryption")
             }
             guard CloudSyncService.syncFileURL(for: storageConfig) != nil else {
-                return "未检测到 iCloud Drive 目录（请在 macOS 系统设置登录并开启 iCloud 云盘，或点击「选择目录…」手动指定）"
+                return L("cloud.op.dir_not_found")
             }
             var updated = storageConfig
             updated.iCloudSyncEnabled = true
@@ -2089,7 +2169,7 @@ final class AppModel: ObservableObject {
                 try updated.save()
                 storageConfig = updated
             } catch {
-                return "保存同步设置失败：\(error.localizedDescription)"
+                return L("cloud.op.save_sync_failed", error.localizedDescription)
             }
             startCloudWatcher()
             await syncWithICloudNow()
@@ -2110,8 +2190,8 @@ final class AppModel: ObservableObject {
             try? updated.save()
             storageConfig = updated
             pendingCloudConflict = nil
-            cloudSyncError = nil
-            cloudSyncStatusText = nil
+            cloudSyncErrorBanner = nil
+            cloudSyncStatusBanner = nil
             eventLog.log("info", "已关闭 iCloud Drive 加密同步（本地加密配置保留不变）")
             return nil
         }
@@ -2120,7 +2200,7 @@ final class AppModel: ObservableObject {
     func chooseCustomICloudDirectory(completion: @escaping @MainActor (String?) -> Void) {
         recordUserActivity()
         guard !isLocked, pendingRelockReason == nil else {
-            completion("请先解锁加密配置后再修改同步目录")
+            completion(L("cloud.op.unlock_before_dir"))
             return
         }
         chooseDirectoryPanel { [weak self] url in
@@ -2151,7 +2231,7 @@ final class AppModel: ObservableObject {
             self.cloudSyncTask = nil
             self.isSyncingCloud = false
             self.pendingCloudConflict = nil
-            self.cloudSyncError = nil
+            self.cloudSyncErrorBanner = nil
 
             var updated = self.storageConfig
             updated.customICloudDirectoryPath = url.path
@@ -2167,7 +2247,7 @@ final class AppModel: ObservableObject {
                 }
                 completion(nil)
             } catch {
-                completion("保存同步目录失败：\(error.localizedDescription)")
+                completion(L("cloud.op.save_dir_failed", error.localizedDescription))
             }
         }
     }
@@ -2177,7 +2257,7 @@ final class AppModel: ObservableObject {
         guard !isLocked, pendingRelockReason == nil else { return }
         if guardStorageWritableForMutation() != nil {
             if !isLocked && pendingRelockReason == nil {
-                showRefreshNotice("storage.json 异常，已中止修改同步目录")
+                showRefreshNotice(L("notice.storage_error_sync_dir"))
             }
             return
         }
@@ -2190,7 +2270,7 @@ final class AppModel: ObservableObject {
         cloudSyncTask = nil
         isSyncingCloud = false
         pendingCloudConflict = nil
-        cloudSyncError = nil
+        cloudSyncErrorBanner = nil
 
         var updated = storageConfig
         updated.customICloudDirectoryPath = ""
@@ -2220,13 +2300,13 @@ final class AppModel: ObservableObject {
         guard !isLocked, pendingRelockReason == nil else { return }
         if guardStorageWritableForMutation() != nil {
             if !isLocked && pendingRelockReason == nil {
-                showRefreshNotice("storage.json 损坏或无法读取，请先修复后再恢复本机自动转账")
+                showRefreshNotice(L("notice.storage_error_guard"))
             }
             return
         }
         clearLocalAutoSweepGuard()
         eventLog.log("info", "已在本机确认允许自动转账总开关生效")
-        showRefreshNotice("已恢复本机自动转账总开关")
+        showRefreshNotice(L("notice.guard_approved"))
         engine.refreshConfig(config)
     }
 
@@ -2355,16 +2435,16 @@ final class AppModel: ObservableObject {
     ) {
         switch StorageConfig.loadStrict(for: url) {
         case .failed(let storageErr):
-            let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已保留原文件未覆盖。"
-            let prevStorageErr = AppConfig.lastStorageError
-            if AppConfig.lastLoadError == nil || AppConfig.lastLoadError == prevStorageErr {
-                AppConfig.lastLoadError = sMsg
+            let msg = LocalizedMessage("config.err.storage_unreadable", storageErr.localizedDescription)
+            let prevStorageErr = AppConfig.lastStorageErrorMessage
+            if AppConfig.lastLoadErrorMessage == nil || AppConfig.lastLoadErrorMessage == prevStorageErr {
+                AppConfig.lastLoadErrorMessage = msg
             }
-            if configLoadError == nil || configLoadError == prevStorageErr {
-                configLoadError = sMsg
+            if configLoadErrorBanner == nil || (prevStorageErr != nil && configLoadErrorBanner == .message(prevStorageErr!)) {
+                configLoadErrorBanner = .message(msg)
             }
-            AppConfig.lastStorageError = sMsg
-            eventLog.log("error", sMsg)
+            AppConfig.lastStorageErrorMessage = msg
+            eventLog.log("error", msg.text)
         case .loaded(var diskStorage):
             diskStorage.encryptionEnabled = true
             diskStorage.lastSyncedRevision = revision
@@ -2392,28 +2472,28 @@ final class AppModel: ObservableObject {
     private func checkStorageHealthyForCloudSync(at url: URL) -> Bool {
         switch StorageConfig.loadStrict(for: url) {
         case .failed(let storageErr):
-            let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已暂停 iCloud 同步以防状态不一致。"
-            let prevStorageErr = AppConfig.lastStorageError
-            if AppConfig.lastLoadError == nil || AppConfig.lastLoadError == prevStorageErr {
-                AppConfig.lastLoadError = sMsg
+            let sMsg = LocalizedMessage("cloud.err.storage_corrupt_paused", storageErr.localizedDescription)
+            let prevStorageErr = AppConfig.lastStorageErrorMessage
+            if AppConfig.lastLoadErrorMessage == nil || AppConfig.lastLoadErrorMessage == prevStorageErr {
+                AppConfig.lastLoadErrorMessage = sMsg
             }
-            if configLoadError == nil || configLoadError == prevStorageErr {
-                configLoadError = sMsg
+            if configLoadErrorBanner == nil || (prevStorageErr != nil && configLoadErrorBanner == .message(prevStorageErr!)) {
+                configLoadErrorBanner = .message(sMsg)
             }
-            AppConfig.lastStorageError = sMsg
-            cloudSyncError = sMsg
-            eventLog.log("error", sMsg)
+            AppConfig.lastStorageErrorMessage = sMsg
+            cloudSyncErrorBanner = .message(sMsg)
+            eventLog.log("error", sMsg.text)
             return false
         case .loaded(let diskStorage):
-            if let prevStorageErr = AppConfig.lastStorageError {
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
                 adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: prevStorageErr)
             }
             return storageConfig.iCloudSyncEnabled && storageConfig.encryptionEnabled && !isLocked && pendingRelockReason == nil
         case .notFound:
-            if let prevStorageErr = AppConfig.lastStorageError {
-                AppConfig.lastStorageError = nil
-                if AppConfig.lastLoadError == prevStorageErr { AppConfig.lastLoadError = nil }
-                if configLoadError == prevStorageErr { configLoadError = nil }
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage {
+                AppConfig.lastStorageErrorMessage = nil
+                if AppConfig.lastLoadErrorMessage == prevStorageErr { AppConfig.lastLoadErrorMessage = nil }
+                if configLoadErrorBanner == .message(prevStorageErr) { configLoadErrorBanner = nil }
             }
             return storageConfig.iCloudSyncEnabled && storageConfig.encryptionEnabled && !isLocked && pendingRelockReason == nil
         }
@@ -2452,8 +2532,8 @@ final class AppModel: ObservableObject {
         case .pushed(let rev, let hash, let syncedAt):
             persistCloudSyncStorageMetadata(revision: rev, envelopeHash: hash, syncedAt: syncedAt, at: localURL)
             pendingCloudConflict = nil
-            cloudSyncError = nil
-            cloudSyncStatusText = "已同步至 iCloud（rev #\(rev)）"
+            cloudSyncErrorBanner = nil
+            cloudSyncStatusBanner = .key("cloud.status.pushed", ["\(rev)"])
             // If another local write occurred while we were pushing, queue a follow-up push.
             if pendingRelockReason == nil {
                 let currentReadURL = AppConfig.effectiveReadURL(for: localURL)
@@ -2466,26 +2546,26 @@ final class AppModel: ObservableObject {
             }
         case .unchanged:
             pendingCloudConflict = nil
-            cloudSyncError = nil
+            cloudSyncErrorBanner = nil
             // Keep in-memory & on-disk sync baseline aligned (e.g. after CLI.generate --save pushed while GUI ran).
             if let env = try? ConfigCrypto.inspectEnvelope(localData) {
                 if storageConfig.lastSyncedRevision != env.revision || storageConfig.lastSyncedEnvelopeHash != localHashBefore {
                     persistCloudSyncStorageMetadata(revision: env.revision, envelopeHash: localHashBefore, syncedAt: nil, at: localURL)
                 }
-                cloudSyncStatusText = "已与 iCloud 同步（rev #\(env.revision)）"
+                cloudSyncStatusBanner = .key("cloud.status.synced_rev", ["\(env.revision)"])
             } else {
-                cloudSyncStatusText = "已与 iCloud 同步"
+                cloudSyncStatusBanner = .key("cloud.status.synced")
             }
         case .downloadingPlaceholder:
-            cloudSyncStatusText = "等待 iCloud 下载云端配置…"
-            cloudSyncError = "iCloud 云端配置尚未下载到本地，已暂停推送以防覆盖"
+            cloudSyncStatusBanner = .key("cloud.status.waiting_download")
+            cloudSyncErrorBanner = .key("cloud.err.placeholder_push_paused")
         case .conflict(let info):
             pendingCloudConflict = info
-            cloudSyncError = "检测到另一台设备或外部操作修改了 iCloud 配置（本地 rev #\(info.localRevision) vs 云端 rev #\(info.remoteRevision)），请选择保留版本"
-            eventLog.log("warn", cloudSyncError!)
+            cloudSyncErrorBanner = .key("cloud.err.conflict_push", ["\(info.localRevision)", "\(info.remoteRevision)"])
+            eventLog.log("warn", cloudSyncError ?? "")
         case .unavailable(let msg), .failed(let msg):
-            cloudSyncError = msg
-            eventLog.log("warn", "iCloud 同步提示：\(msg)")
+            cloudSyncErrorBanner = .message(msg)
+            eventLog.log("warn", "iCloud 同步提示：\(msg.text)")
         }
     }
 
@@ -2498,8 +2578,8 @@ final class AppModel: ObservableObject {
         do {
             localData = try AppConfig.readExistingData(at: readURL)
         } catch {
-            cloudSyncError = "读取本地配置文件失败，已暂停自动拉取以防覆盖：\(error.localizedDescription)"
-            eventLog.log("error", cloudSyncError!)
+            cloudSyncErrorBanner = .key("cloud.err.read_local_pull_paused", [error.localizedDescription])
+            eventLog.log("error", cloudSyncError ?? "")
             return
         }
         let localHashBefore = localData.map(AppConfig.hashOf)
@@ -2525,8 +2605,8 @@ final class AppModel: ObservableObject {
         do {
             currentLocalHash = try AppConfig.readExistingData(at: readURL).map(AppConfig.hashOf)
         } catch {
-            cloudSyncError = "拉取校验时读取本地配置文件失败，已中止覆盖：\(error.localizedDescription)"
-            eventLog.log("error", cloudSyncError!)
+            cloudSyncErrorBanner = .key("cloud.err.read_local_verify_abort", [error.localizedDescription])
+            eventLog.log("error", cloudSyncError ?? "")
             return
         }
         var localChanged = (currentLocalHash != localHashBefore)
@@ -2536,8 +2616,8 @@ final class AppModel: ObservableObject {
                     localChanged = true
                 }
             } catch {
-                cloudSyncError = "拉取校验时目标配置路径不可读，已中止覆盖：\(error.localizedDescription)"
-                eventLog.log("error", cloudSyncError!)
+                cloudSyncErrorBanner = .key("cloud.err.target_unreadable_verify_abort", [error.localizedDescription])
+                eventLog.log("error", cloudSyncError ?? "")
                 return
             }
         }
@@ -2555,29 +2635,29 @@ final class AppModel: ObservableObject {
         switch pullRes {
         case .upToDate:
             pendingCloudConflict = nil
-            cloudSyncError = nil
+            cloudSyncErrorBanner = nil
             if let localData, let env = try? ConfigCrypto.inspectEnvelope(localData) {
                 let hash = AppConfig.hashOf(localData)
                 // Only write storage.json when revision/hash actually changed (prevents self-watcher loops).
                 if storageConfig.lastSyncedRevision != env.revision || storageConfig.lastSyncedEnvelopeHash != hash {
                     persistCloudSyncStorageMetadata(revision: env.revision, envelopeHash: hash, syncedAt: nil, at: localURL)
                 }
-                cloudSyncStatusText = "已与 iCloud 同步（rev #\(env.revision)）"
+                cloudSyncStatusBanner = .key("cloud.status.synced_rev", ["\(env.revision)"])
             } else {
-                cloudSyncStatusText = "已与 iCloud 同步"
+                cloudSyncStatusBanner = .key("cloud.status.synced")
             }
         case .noRemoteFile, .localAhead:
             await performSinglePush(forceOverwrite: false, generation: generation)
         case .downloadingPlaceholder:
-            cloudSyncStatusText = "正在从 iCloud 下载配置…"
-            cloudSyncError = "云端文件处于 iCloud 占位态，已触发下载，请稍候重试"
+            cloudSyncStatusBanner = .key("cloud.status.downloading")
+            cloudSyncErrorBanner = .key("cloud.err.placeholder_pull_triggered")
         case .conflict(let info):
             pendingCloudConflict = info
-            cloudSyncError = "检测到本地（rev #\(info.localRevision)）与 iCloud（rev #\(info.remoteRevision)）存在并发修改冲突"
-            eventLog.log("warn", cloudSyncError!)
+            cloudSyncErrorBanner = .key("cloud.err.conflict_pull", ["\(info.localRevision)", "\(info.remoteRevision)"])
+            eventLog.log("warn", cloudSyncError ?? "")
         case .unavailable(let msg), .failed(let msg):
-            cloudSyncError = msg
-            eventLog.log("warn", "iCloud 拉取失败：\(msg)")
+            cloudSyncErrorBanner = .message(msg)
+            eventLog.log("warn", "iCloud 拉取失败：\(msg.text)")
         case .pulled(let envelope, let remoteData, let remoteHash, let fromDifferentDevice):
             _ = applyPulledCloudEnvelope(
                 envelope: envelope,
@@ -2604,12 +2684,12 @@ final class AppModel: ObservableObject {
     func resolveCloudConflictWithRemotePassword(password: String) async -> String? {
         recordUserActivity()
         guard let conflict = pendingCloudConflict else { return nil }
-        guard !password.isEmpty else { return "请输入云端加密配置的主密码" }
+        guard !password.isEmpty else { return L("cloud.op.enter_remote_password") }
         guard !isLocked, pendingRelockReason == nil, !isVaultMutationInProgress, ConfigVaultSession.shared.isUnlocked else {
-            return "当前处于锁定或安全存储变更状态，请稍后再处理冲突"
+            return L("cloud.op.conflict_locked_or_busy")
         }
         guard !isTransferBusy else {
-            return "正在执行转账，请等待转账完成后再处理同步冲突"
+            return L("cloud.op.conflict_transfer_busy")
         }
         if let storageErr = guardStorageWritableForMutation(at: AppConfig.configURL) {
             return storageErr
@@ -2641,7 +2721,7 @@ final class AppModel: ObservableObject {
         case .success(let (decoded, env, keyBox, salt)):
             defer { keyBox.wipe() }
             guard vaultLifecycleEpoch == startEpoch, !isLocked, pendingRelockReason == nil, !isTransferBusy else {
-                return "系统在验证期间已休眠、锁定或开始转账，已中止覆盖本机配置"
+                return L("cloud.op.verify_interrupted_abort")
             }
             let localURL = AppConfig.configURL
             let readURL = AppConfig.effectiveReadURL(for: localURL)
@@ -2650,13 +2730,13 @@ final class AppModel: ObservableObject {
             do {
                 prevLocalData = try AppConfig.readExistingData(at: readURL)
             } catch {
-                return "无法读取本机配置文件，已取消覆盖：\(error.localizedDescription)"
+                return L("cloud.op.read_local_cancel_overwrite", error.localizedDescription)
             }
             let primaryPrevData: Data? = (readURL == localURL) ? prevLocalData : nil
             var updatedStorage: StorageConfig
             switch StorageConfig.loadStrict(for: localURL) {
             case .failed(let storageErr):
-                return "存储元数据 storage.json 在验证期间变为不可读（\(storageErr.localizedDescription)），已中止覆盖本机配置"
+                return L("vault.op.storage_unreadable_during_op", storageErr.localizedDescription)
             case .loaded(let diskStorage):
                 updatedStorage = diskStorage
             case .notFound:
@@ -2665,7 +2745,7 @@ final class AppModel: ObservableObject {
             updatedStorage.encryptionEnabled = true
             if let oldLocal = prevLocalData, !oldLocal.isEmpty {
                 guard CloudSyncService.saveConflictBackup(oldLocal, in: localURL.deletingLastPathComponent(), label: "pre-rekey") != nil else {
-                    return "本机旧配置备份写入失败，已取消覆盖以防数据丢失"
+                    return L("cloud.op.backup_local_failed")
                 }
             }
             let remoteHash = AppConfig.hashOf(remoteData)
@@ -2735,14 +2815,14 @@ final class AppModel: ObservableObject {
                 engine.suppressAutoSweepLocally = localAutoSweepGuardActive
                 restartIdleAutoLockTimer(resetActivity: false)
                 pendingCloudConflict = nil
-                cloudSyncError = nil
-                cloudSyncStatusText = "已验证并同步 iCloud 配置（rev #\(env.revision)）"
+                cloudSyncErrorBanner = nil
+                cloudSyncStatusBanner = .key("cloud.status.verified_synced", ["\(env.revision)"])
                 config = decoded
                 cloudPullEpoch &+= 1
                 rearmConfigWatcherIfEffectivePathChanged()
                 engine.refreshConfig(decoded)
                 eventLog.log("info", "已验证新主密码并采用 iCloud 云端加密配置（rev #\(env.revision)）")
-                showRefreshNotice("已采用验证通过的 iCloud 配置")
+                showRefreshNotice(L("notice.cloud_verified_adopted"))
                 return nil
             } catch {
                 let rolledBack = AppConfig.restoreRawConfigFile(primaryPrevData, at: localURL)
@@ -2750,8 +2830,8 @@ final class AppModel: ObservableObject {
                     AppConfig.lastSavedHash = prevSavedHash
                 }
                 return rolledBack
-                    ? "采用云端配置失败，已回滚本机文件：\(error.localizedDescription)"
-                    : "采用云端配置失败且回滚失败（请检查 \(localURL.path)）：\(error.localizedDescription)"
+                    ? L("vault.op.save_failed_rolled_back", error.localizedDescription)
+                    : L("vault.op.save_failed_rollback_failed", localURL.path, error.localizedDescription)
             }
         }
     }
@@ -2761,20 +2841,20 @@ final class AppModel: ObservableObject {
         recordUserActivity()
         guard let conflict = pendingCloudConflict else { return nil }
         guard !isLocked, pendingRelockReason == nil, !isVaultMutationInProgress, ConfigVaultSession.shared.isUnlocked else {
-            return "当前处于锁定或安全存储变更状态，请稍后再处理冲突"
+            return L("cloud.op.conflict_locked_or_busy")
         }
         guard !isTransferBusy else {
-            return "正在执行转账，请等待转账完成后再处理同步冲突"
+            return L("cloud.op.conflict_transfer_busy")
         }
-        if let storageErr = guardStorageWritableForMutation(at: AppConfig.configURL) {
+        if let storageErr = guardStorageWritableForMutationMessage(at: AppConfig.configURL) {
             if !isLocked && pendingRelockReason == nil {
-                cloudSyncError = storageErr
+                cloudSyncErrorBanner = .message(storageErr)
             }
-            return storageErr
+            return storageErr.text
         }
         if useRemote {
             guard let env = try? ConfigCrypto.inspectEnvelope(conflict.remoteData) else {
-                return "云端冲突配置文件格式无效，无法应用"
+                return L("cloud.op.remote_invalid")
             }
             let err = applyPulledCloudEnvelope(
                 envelope: env,
@@ -2829,21 +2909,18 @@ final class AppModel: ObservableObject {
                     return ConfigCryptoError.vaultLocked.localizedDescription
                 }
                 if existingEnv.revision > ConfigVaultSession.shared.revision {
-                    let msg = "检测到磁盘上的加密配置已被外部更新（rev #\(existingEnv.revision)），已中止覆盖以防丢失钱包，请稍候或在设置中点击「从磁盘重载」"
-                    cloudSyncError = msg
-                    return msg
+                    cloudSyncErrorBanner = .key("vault.op.external_newer_rev_reload", ["\(existingEnv.revision)"])
+                    return cloudSyncError
                 }
                 let existingHash = AppConfig.hashOf(existingData)
                 if let savedHash = AppConfig.lastSavedHash {
                     guard AppConfig.hashMatches(existingHash, savedHash) else {
-                        let msg = "检测到配置文件已在外部修改，已中止覆盖以防丢失数据，请先在设置中点击「从磁盘重载」"
-                        cloudSyncError = msg
-                        return msg
+                        cloudSyncErrorBanner = .key("vault.op.external_changed_reload")
+                        return cloudSyncError
                     }
                 } else {
-                    let msg = "检测到配置文件尚未完成重载校验，已中止覆盖，请先在设置中点击「从磁盘重载」"
-                    cloudSyncError = msg
-                    return msg
+                    cloudSyncErrorBanner = .key("vault.op.unverified_reload_first")
+                    return cloudSyncError
                 }
             }
 
@@ -2867,9 +2944,8 @@ final class AppModel: ObservableObject {
             }
             let maxRev = max(ConfigVaultSession.shared.revision, max(conflict.localRevision, trustedRemoteRev))
             guard maxRev < EncryptedConfigEnvelope.maxRevision else {
-                let msg = "配置修订号已达上限，无法继续递增，请先关闭并重新启用本地加密以重置修订号"
-                cloudSyncError = msg
-                return msg
+                cloudSyncErrorBanner = .key("vault.err.detail.revision_max")
+                return cloudSyncError
             }
             let bumpedRev = maxRev + 1
             let primaryStorageURL = StorageConfig.fileURL(for: localURL)
@@ -2913,9 +2989,8 @@ final class AppModel: ObservableObject {
                 enqueueCloudSync(.forceOverwritePush)
                 return nil
             } catch {
-                let msg = "重新封装本机配置以覆盖 iCloud 失败：\(error.localizedDescription)"
-                cloudSyncError = msg
-                return msg
+                cloudSyncErrorBanner = .key("cloud.err.reseal_overwrite_failed", [error.localizedDescription])
+                return cloudSyncError
             }
         }
     }
@@ -2935,20 +3010,19 @@ final class AppModel: ObservableObject {
         // arm `pendingCloudResyncAfterTransfer` so syncFromEngine() auto-resyncs as soon as transfer ends.
         if isTransferBusy {
             pendingCloudResyncAfterTransfer = true
-            let msg = "正在执行转账，完成后将自动重新同步 iCloud 配置"
-            cloudSyncError = msg
-            return msg
+            cloudSyncErrorBanner = .key("cloud.err.transfer_resync_later")
+            return cloudSyncError
         }
         let localURL = AppConfig.configURL
         let readURL = AppConfig.effectiveReadURL(for: localURL)
         // Fail closed BEFORE overwriting config.json if storage.json is unreadable/corrupt,
         // so dual-Mac `localAutoSweepGuardActive` and `lastSynced*` baseline are always durably persisted!
-        if let storageErr = guardStorageWritableForMutation(at: localURL) {
+        if let storageErr = guardStorageWritableForMutationMessage(at: localURL) {
             if isLocked || pendingRelockReason != nil {
                 return nil
             }
-            cloudSyncError = storageErr
-            return storageErr
+            cloudSyncErrorBanner = .message(storageErr)
+            return storageErr.text
         }
         let effectiveFromDifferentDevice = (envelope.deviceID != storageConfig.deviceID)
         _ = fromDifferentDevice
@@ -2967,15 +3041,13 @@ final class AppModel: ObservableObject {
                 do {
                     oldLocal = try AppConfig.readExistingData(at: readURL)
                 } catch {
-                    let msg = "无法读取本机旧配置以创建备份，已取消覆盖本地配置：\(error.localizedDescription)"
-                    cloudSyncError = msg
-                    return msg
+                    cloudSyncErrorBanner = .key("cloud.op.read_local_cancel_overwrite", [error.localizedDescription])
+                    return cloudSyncError
                 }
                 if let oldLocal, !oldLocal.isEmpty {
                     guard CloudSyncService.saveConflictBackup(oldLocal, in: localURL.deletingLastPathComponent(), label: "local") != nil else {
-                        let msg = "本机旧配置备份写入失败，已取消覆盖本地配置以防数据丢失"
-                        cloudSyncError = msg
-                        return msg
+                        cloudSyncErrorBanner = .key("cloud.op.backup_local_failed")
+                        return cloudSyncError
                     }
                 }
             }
@@ -3010,17 +3082,17 @@ final class AppModel: ObservableObject {
             )
 
             pendingCloudConflict = nil
-            cloudSyncError = nil
-            cloudSyncStatusText = "已从 iCloud 同步（rev #\(envelope.revision)）"
+            cloudSyncErrorBanner = nil
+            cloudSyncStatusBanner = .key("cloud.status.pulled", ["\(envelope.revision)"])
             config = decoded
             cloudPullEpoch &+= 1
             rearmConfigWatcherIfEffectivePathChanged()
             engine.refreshConfig(decoded)
             eventLog.log("info", "已从 iCloud Drive 拉取最新加密配置（rev #\(envelope.revision)）")
             if effectiveFromDifferentDevice && decoded.settings.autoSweepMaster {
-                showRefreshNotice("已从另一台 Mac 同步配置，已暂停本机自动转账防双机并发")
+                showRefreshNotice(L("notice.cloud_pulled_guard_paused"))
             } else {
-                showRefreshNotice("已从 iCloud 同步最新配置")
+                showRefreshNotice(L("notice.cloud_pulled_latest"))
             }
             return nil
         } catch ConfigCryptoError.invalidPasswordOrTampered {
@@ -3029,10 +3101,9 @@ final class AppModel: ObservableObject {
             // Distinguish genuine salt/iterations mismatch (other Mac rotated master password or separate vault)
             // from same-salt GCM tag corruption, and keep local config intact until authenticated!
             guard ConfigVaultSession.shared.isSaltOrIterationsMismatch(for: envelope) else {
-                let msg = "iCloud 云端密文认证校验失败（疑似损坏或被篡改），已拒绝覆盖本地配置"
-                cloudSyncError = msg
-                eventLog.log("error", msg)
-                return msg
+                cloudSyncErrorBanner = .key("cloud.err.remote_auth_tampered")
+                eventLog.log("error", cloudSyncError ?? "")
+                return cloudSyncError
             }
             let localEnv = (try? Data(contentsOf: readURL)).flatMap { try? ConfigCrypto.inspectEnvelope($0) }
             let cloudURL = CloudSyncService.syncFileURL(for: storageConfig) ?? localURL
@@ -3046,15 +3117,13 @@ final class AppModel: ObservableObject {
                 remoteData: remoteData,
                 cloudURL: cloudURL
             )
-            let msg = "检测到 iCloud 云端加密配置使用了不同的主密码或盐值（rev #\(envelope.revision)），已保留本机配置未覆盖；请在处理冲突或「从 iCloud 恢复…」中输入云端主密码验证后采用"
-            cloudSyncError = msg
-            eventLog.log("warn", msg)
-            return msg
+            cloudSyncErrorBanner = .key("cloud.err.remote_rekeyed", ["\(envelope.revision)"])
+            eventLog.log("warn", cloudSyncError ?? "")
+            return cloudSyncError
         } catch {
-            let msg = "解析 iCloud 配置失败：\(error.localizedDescription)"
-            cloudSyncError = msg
-            eventLog.log("error", msg)
-            return msg
+            cloudSyncErrorBanner = .key("cloud.err.parse_failed", [error.localizedDescription])
+            eventLog.log("error", cloudSyncError ?? "")
+            return cloudSyncError
         }
     }
 
@@ -3062,15 +3131,15 @@ final class AppModel: ObservableObject {
     /// Accepts an optional `customDirectoryPath` override so `RestoreFromICloudSheet` NEVER mutates
     /// `storage.json` before password verification & restore actually succeed.
     func restoreFromICloud(password: String, customDirectoryPath: String? = nil) async -> String? {
-        guard !isVaultMutationInProgress else { return "正在执行安全存储操作，请稍候" }
-        guard !isTransferBusy else { return "正在执行转账，请稍后再恢复" }
-        guard !password.isEmpty else { return "请输入 iCloud 加密配置的主密码" }
+        guard !isVaultMutationInProgress else { return L("vault.op.storage_busy") }
+        guard !isTransferBusy else { return L("cloud.op.transfer_busy_restore") }
+        guard !password.isEmpty else { return L("cloud.op.enter_remote_password") }
 
         let preLocalURL = AppConfig.configURL
         var probeStorage: StorageConfig
         switch StorageConfig.loadStrict(for: preLocalURL) {
         case .failed(let storageErr):
-            return "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），请先修复或移除后再从 iCloud 恢复"
+            return L("vault.op.storage_corrupt_abort", storageErr.localizedDescription)
         case .loaded(let diskStorage):
             probeStorage = diskStorage
         case .notFound:
@@ -3087,10 +3156,10 @@ final class AppModel: ObservableObject {
             probeStorage.customICloudDirectoryPath = trimmedCustomDir
         }
         guard let cloudURL = CloudSyncService.syncFileURL(for: probeStorage) else {
-            return "未检测到 iCloud Drive 同步目录，请先确认已开启 iCloud 云盘或手动选择目录"
+            return L("cloud.op.dir_not_found")
         }
         if CloudSyncService.isEvictedPlaceholder(at: cloudURL) {
-            return "iCloud 配置文件正在从云端下载，请几秒后重试"
+            return L("cloud.op.downloading_retry")
         }
 
         isVaultMutationInProgress = true
@@ -3102,7 +3171,7 @@ final class AppModel: ObservableObject {
         let decResult: Result<(AppConfig, EncryptedConfigEnvelope, SecureKeyBox, Data, Data), Error> = await Task.detached(priority: .userInitiated) {
             do {
                 guard let remoteData = try CloudSyncService.coordinatedRead(at: cloudURL) else {
-                    throw NSError(domain: "CloudSync", code: -1, userInfo: [NSLocalizedDescriptionKey: "未在 \(cloudURL.path) 找到加密配置文件"])
+                    throw NSError(domain: "CloudSync", code: -1, userInfo: [NSLocalizedDescriptionKey: L("cloud.op.file_not_found", cloudURL.path)])
                 }
                 var (plain, env, keyBox, salt) = try ConfigCrypto.decrypt(envelopeData: remoteData, password: password)
                 defer { wipeDataBuffer(&plain) }
@@ -3124,9 +3193,9 @@ final class AppModel: ObservableObject {
         case .success(let (decoded, env, keyBox, salt, remoteData)):
             defer { keyBox.wipe() }
             guard vaultLifecycleEpoch == startEpoch, (startedLocked || !isLocked) else {
-                return "系统在恢复期间已休眠或锁定，已中止覆盖本地配置"
+                return L("cloud.op.restore_interrupted_sleep")
             }
-            guard !isTransferBusy else { return "正在执行转账，已中止恢复" }
+            guard !isTransferBusy else { return L("cloud.op.transfer_busy_restore") }
 
             let localURL = AppConfig.configURL
             let readURL = AppConfig.effectiveReadURL(for: localURL)
@@ -3134,15 +3203,15 @@ final class AppModel: ObservableObject {
             do {
                 prevLocalData = try AppConfig.readExistingData(at: readURL)
             } catch {
-                return "无法读取现有本地配置文件，已中止恢复以防覆盖：\(error.localizedDescription)"
+                return L("cloud.op.read_local_cancel_overwrite", error.localizedDescription)
             }
             let primaryPrevData: Data? = (readURL == localURL) ? prevLocalData : nil
             let prevSavedHash = AppConfig.lastSavedHash
             let prevLocked = AppConfig.isLocked
             let prevLockedEnv = AppConfig.lockedEnvelopeInfo
-            let prevLoadErr = AppConfig.lastLoadError
-            let prevKeychainErr = AppConfig.lastKeychainError
-            let prevStorageErr = AppConfig.lastStorageError
+            let prevLoadErr = AppConfig.lastLoadErrorMessage
+            let prevKeychainErr = AppConfig.lastKeychainErrorMessage
+            let prevStorageErr = AppConfig.lastStorageErrorMessage
             let prevSessionExport = ConfigVaultSession.shared.exportKeyForKeychain()
             let prevSessionRev = ConfigVaultSession.shared.revision
             defer { prevSessionExport?.keyBox.wipe() }
@@ -3150,7 +3219,7 @@ final class AppModel: ObservableObject {
             var updatedStorage: StorageConfig
             switch StorageConfig.loadStrict(for: localURL) {
             case .failed(let storageErr):
-                return "存储元数据 storage.json 在恢复期间变为不可读（\(storageErr.localizedDescription)），已中止覆盖本地配置"
+                return L("vault.op.storage_unreadable_during_op", storageErr.localizedDescription)
             case .loaded(let diskStorage):
                 updatedStorage = diskStorage
             case .notFound:
@@ -3158,7 +3227,7 @@ final class AppModel: ObservableObject {
             }
             if let existingLocal = prevLocalData, !existingLocal.isEmpty {
                 guard CloudSyncService.saveConflictBackup(existingLocal, in: localURL.deletingLastPathComponent(), label: "pre-restore") != nil else {
-                    return "备份本机现有配置失败，已取消从 iCloud 恢复以防数据丢失"
+                    return L("cloud.op.backup_local_failed")
                 }
             }
             do {
@@ -3239,8 +3308,8 @@ final class AppModel: ObservableObject {
                 configLoadError = nil
                 lastSaveError = nil
                 pendingCloudConflict = nil
-                cloudSyncError = nil
-                cloudSyncStatusText = "已从 iCloud 恢复（rev #\(env.revision)）"
+                cloudSyncErrorBanner = nil
+                cloudSyncStatusBanner = .key("cloud.status.restored", ["\(env.revision)"])
                 config = decoded
                 cloudPullEpoch &+= 1
                 let wasRunning = !prevLocked
@@ -3250,8 +3319,9 @@ final class AppModel: ObservableObject {
                 applyLaunchAtLogin(decoded.settings.launchAtLogin)
                 startCloudWatcher()
                 restartIdleAutoLockTimer()
+                scheduleAutoUpdateCheckIfEnabled()
                 eventLog.log("info", "已从 iCloud Drive 恢复加密配置（rev #\(env.revision)，共 \(decoded.wallets.count) 个钱包）")
-                showRefreshNotice("已从 iCloud 恢复配置")
+                showRefreshNotice(L("notice.cloud_restored"))
                 return nil
             } catch {
                 // Full rollback on partial failure (Keychain was never touched before disk writes succeeded).
@@ -3259,9 +3329,9 @@ final class AppModel: ObservableObject {
                 AppConfig.lastSavedHash = prevSavedHash
                 AppConfig.isLocked = prevLocked
                 AppConfig.lockedEnvelopeInfo = prevLockedEnv
-                AppConfig.lastLoadError = prevLoadErr
-                AppConfig.lastKeychainError = prevKeychainErr
-                AppConfig.lastStorageError = prevStorageErr
+                AppConfig.lastLoadErrorMessage = prevLoadErr
+                AppConfig.lastKeychainErrorMessage = prevKeychainErr
+                AppConfig.lastStorageErrorMessage = prevStorageErr
                 if let prevSessionExport {
                     ConfigVaultSession.shared.activate(
                         keyBox: prevSessionExport.keyBox,
@@ -3274,8 +3344,8 @@ final class AppModel: ObservableObject {
                     ConfigVaultSession.shared.lock()
                 }
                 return rolledBack
-                    ? "写入本地配置失败，已回滚：\(error.localizedDescription)"
-                    : "写入本地配置失败，且回滚原文件失败（请立即检查 \(localURL.path)）：\(error.localizedDescription)"
+                    ? L("vault.op.save_failed_rolled_back", error.localizedDescription)
+                    : L("vault.op.save_failed_rollback_failed", localURL.path, error.localizedDescription)
             }
         }
     }
@@ -3444,10 +3514,10 @@ final class AppModel: ObservableObject {
                 // can NEVER silently downgrade/clobber it! Clear lastSavedHash so restoring the prior
                 // valid v1 config.json is always detected by the watcher.
                 AppConfig.lastSavedHash = nil
-                let msg = "检测到外部修改的加密配置文件格式不受支持或已损坏，已锁定保护原文件"
-                AppConfig.lastLoadError = msg
-                configLoadError = msg
-                eventLog.log("error", msg)
+                let msg = LocalizedMessage("config.err.external_enc_corrupt_locked")
+                AppConfig.lastLoadErrorMessage = msg
+                configLoadErrorBanner = .message(msg)
+                eventLog.log("error", msg.text)
                 if !storageConfig.encryptionEnabled {
                     var updated = storageConfig
                     updated.encryptionEnabled = true
@@ -3459,9 +3529,9 @@ final class AppModel: ObservableObject {
                 } else if isTransferBusy {
                     ConfigVaultSession.shared.lock()
                     AppConfig.isLocked = true
-                    armPendingRelock(msg, overwrite: true)
+                    armPendingRelock(msg.text, overwrite: true)
                 } else {
-                    lockVault(reason: msg)
+                    lockVault(reason: msg.text)
                 }
                 return
             }
@@ -3501,15 +3571,15 @@ final class AppModel: ObservableObject {
                 AppConfig.lastKeychainError = nil
                 switch StorageConfig.loadStrict(for: url) {
                 case .failed(let storageErr):
-                    let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已暂停保存以防破坏安全配置。"
-                    AppConfig.lastStorageError = sMsg
-                    AppConfig.lastLoadError = sMsg
-                    self.configLoadError = sMsg
-                    self.eventLog.log("error", sMsg)
+                    let msg = LocalizedMessage("config.err.storage_corrupt_save_paused", storageErr.localizedDescription)
+                    AppConfig.lastStorageErrorMessage = msg
+                    AppConfig.lastLoadErrorMessage = msg
+                    self.configLoadErrorBanner = .message(msg)
+                    self.eventLog.log("error", msg.text)
                 case .loaded(var diskStorage):
                     diskStorage.encryptionEnabled = true
                     mergeDiskCloudBaseline(into: &diskStorage, matchingHash: hash, at: url)
-                    adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: AppConfig.lastStorageError)
+                    adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: AppConfig.lastStorageErrorMessage)
                     if isLocked || pendingRelockReason != nil {
                         return
                     }
@@ -3535,11 +3605,11 @@ final class AppModel: ObservableObject {
                 }
             } catch ConfigCryptoError.invalidPasswordOrTampered {
                 guard ConfigVaultSession.shared.isSaltOrIterationsMismatch(for: env) else {
-                    let msg = "检测到外部修改的加密配置认证校验失败（疑似损坏或被篡改），已保留当前会话与钥匙串记录"
+                    let msg = LocalizedMessage("config.err.external_enc_auth_tampered")
                     AppConfig.lastSavedHash = nil
-                    AppConfig.lastLoadError = msg
-                    configLoadError = msg
-                    eventLog.log("error", msg)
+                    AppConfig.lastLoadErrorMessage = msg
+                    configLoadErrorBanner = .message(msg)
+                    eventLog.log("error", msg.text)
                     return
                 }
                 _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
@@ -3593,39 +3663,39 @@ final class AppModel: ObservableObject {
             let (hydrated, keychainErr) = decoded.hydratedFromKeychainWithError(configURL: url)
             if let keychainErr {
                 // Keep working in-memory hydrated wallets intact while locking saves & clearing stale approvals.
-                AppConfig.lastKeychainError = keychainErr
-                AppConfig.lastLoadError = keychainErr
-                self.configLoadError = keychainErr
-                self.eventLog.log("error", keychainErr)
+                AppConfig.lastKeychainErrorMessage = keychainErr
+                AppConfig.lastLoadErrorMessage = keychainErr
+                self.configLoadErrorBanner = .message(keychainErr)
+                self.eventLog.log("error", keychainErr.text)
                 if !recoveredFromSpeculativeLock {
                     self.engine.prunePendingApprovals()
                     return
                 }
             } else {
-                AppConfig.lastKeychainError = nil
+                AppConfig.lastKeychainErrorMessage = nil
                 // Re-check live storage.json so corrupt storage metadata is never silently cleared on reload.
                 switch StorageConfig.loadStrict(for: url) {
                 case .failed(let storageErr):
-                    let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已暂停保存以防破坏安全配置。"
-                    AppConfig.lastStorageError = sMsg
-                    AppConfig.lastLoadError = sMsg
-                    self.configLoadError = sMsg
+                    let msg = LocalizedMessage("config.err.storage_corrupt_save_paused", storageErr.localizedDescription)
+                    AppConfig.lastStorageErrorMessage = msg
+                    AppConfig.lastLoadErrorMessage = msg
+                    self.configLoadErrorBanner = .message(msg)
                 case .loaded(let s):
                     if s.encryptionEnabled {
-                        let sMsg = "检测到 storage.json 仍标记为加密模式，但配置文件为明文。请在设置中点击「从磁盘重载」以同步存储状态。"
-                        AppConfig.lastStorageError = sMsg
-                        AppConfig.lastLoadError = sMsg
-                        self.configLoadError = sMsg
+                        let msg = LocalizedMessage("vault.op.storage_mode_mismatch_save")
+                        AppConfig.lastStorageErrorMessage = msg
+                        AppConfig.lastLoadErrorMessage = msg
+                        self.configLoadErrorBanner = .message(msg)
                     } else {
-                        AppConfig.lastStorageError = nil
-                        AppConfig.lastLoadError = nil
-                        self.configLoadError = nil
+                        AppConfig.lastStorageErrorMessage = nil
+                        AppConfig.lastLoadErrorMessage = nil
+                        self.configLoadErrorBanner = nil
                         self.storageConfig = s
                     }
                 case .notFound:
-                    AppConfig.lastStorageError = nil
-                    AppConfig.lastLoadError = nil
-                    self.configLoadError = nil
+                    AppConfig.lastStorageErrorMessage = nil
+                    AppConfig.lastLoadErrorMessage = nil
+                    self.configLoadErrorBanner = nil
                 }
             }
             self.config = hydrated.sanitized()
@@ -3704,7 +3774,7 @@ final class AppModel: ObservableObject {
 
     func reloadConfigFromDisk() {
         if isVaultMutationInProgress || isTransferBusy {
-            showRefreshNotice("正在执行转账或安全存储操作，请完成后再从磁盘重载")
+            showRefreshNotice(L("notice.reload_blocked_busy"))
             return
         }
         if !isLocked && storageConfig.encryptionEnabled && enforceIdleAutoLockIfExpired() {
@@ -3726,10 +3796,10 @@ final class AppModel: ObservableObject {
                     env = try ConfigCrypto.inspectEnvelope(data)
                 } catch {
                     AppConfig.lastSavedHash = nil
-                    let msg = "加密配置文件格式不受支持或已损坏，已锁定保护原文件：\(error.localizedDescription)"
-                    AppConfig.lastLoadError = msg
-                    configLoadError = msg
-                    eventLog.log("error", msg)
+                    let msg = LocalizedMessage("config.err.enc_corrupt_locked_detail", error.localizedDescription)
+                    AppConfig.lastLoadErrorMessage = msg
+                    configLoadErrorBanner = .message(msg)
+                    eventLog.log("error", msg.text)
                     if !storageConfig.encryptionEnabled {
                         var updated = storageConfig
                         updated.encryptionEnabled = true
@@ -3741,9 +3811,9 @@ final class AppModel: ObservableObject {
                     } else if isTransferBusy {
                         ConfigVaultSession.shared.lock()
                         AppConfig.isLocked = true
-                        armPendingRelock(msg, overwrite: true)
+                        armPendingRelock(msg.text, overwrite: true)
                     } else {
-                        lockVault(reason: msg)
+                        lockVault(reason: msg.text)
                     }
                     return
                 }
@@ -3774,15 +3844,15 @@ final class AppModel: ObservableObject {
                     lastSaveError = nil
                     switch StorageConfig.loadStrict(for: url) {
                     case .failed(let storageErr):
-                        let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已暂停保存以防破坏安全配置。"
-                        AppConfig.lastStorageError = sMsg
-                        AppConfig.lastLoadError = sMsg
-                        configLoadError = sMsg
-                        eventLog.log("error", sMsg)
+                        let msg = LocalizedMessage("config.err.storage_corrupt_save_paused", storageErr.localizedDescription)
+                        AppConfig.lastStorageErrorMessage = msg
+                        AppConfig.lastLoadErrorMessage = msg
+                        configLoadErrorBanner = .message(msg)
+                        eventLog.log("error", msg.text)
                     case .loaded(var diskStorage):
                         diskStorage.encryptionEnabled = true
                         mergeDiskCloudBaseline(into: &diskStorage, matchingHash: diskHash, at: url)
-                        adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: AppConfig.lastStorageError)
+                        adoptRecoveredStorage(diskStorage, at: url, prevStorageErr: AppConfig.lastStorageErrorMessage)
                         if isLocked || pendingRelockReason != nil {
                             return
                         }
@@ -3809,11 +3879,11 @@ final class AppModel: ObservableObject {
                     }
                 } catch ConfigCryptoError.invalidPasswordOrTampered {
                     guard ConfigVaultSession.shared.isSaltOrIterationsMismatch(for: env) else {
-                        let msg = "磁盘加密配置认证校验失败（疑似损坏或被篡改），已保留当前会话与钥匙串记录"
+                        let msg = LocalizedMessage("config.err.disk_enc_auth_tampered")
                         AppConfig.lastSavedHash = nil
-                        AppConfig.lastLoadError = msg
-                        configLoadError = msg
-                        eventLog.log("error", msg)
+                        AppConfig.lastLoadErrorMessage = msg
+                        configLoadErrorBanner = .message(msg)
+                        eventLog.log("error", msg.text)
                         return
                     }
                     _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
@@ -3888,8 +3958,8 @@ final class AppModel: ObservableObject {
                 localAutoSweepGuardActive = false
                 engine.suppressAutoSweepLocally = false
                 pendingCloudConflict = nil
-                cloudSyncStatusText = nil
-                cloudSyncError = nil
+                cloudSyncStatusBanner = nil
+                cloudSyncErrorBanner = nil
                 lockedSpeculativelyFromPlaintext = false
                 pendingRelockSpeculativePlaintext = false
                 isLocked = false
@@ -3899,10 +3969,10 @@ final class AppModel: ObservableObject {
             }
             let (hydrated, keychainErr) = decoded.hydratedFromKeychainWithError(configURL: url)
             if let keychainErr {
-                AppConfig.lastKeychainError = keychainErr
-                AppConfig.lastLoadError = keychainErr
-                configLoadError = keychainErr
-                eventLog.log("error", keychainErr)
+                AppConfig.lastKeychainErrorMessage = keychainErr
+                AppConfig.lastLoadErrorMessage = keychainErr
+                configLoadErrorBanner = .message(keychainErr)
+                eventLog.log("error", keychainErr.text)
                 if self.config.wallets.contains(where: { !$0.isQueryOnly }) {
                     // Do not clobber already-hydrated signing keys when Keychain is temporarily locked,
                     // but immediately clear any stale pending auto-transfer approvals.
@@ -3910,40 +3980,40 @@ final class AppModel: ObservableObject {
                     return
                 }
             } else {
-                AppConfig.lastKeychainError = nil
-                lastSaveError = nil
+                AppConfig.lastKeychainErrorMessage = nil
+                lastSaveErrorBanner = nil
                 if let saveErr = teardownStorageSaveError {
-                    let sMsg = "未能更新 storage.json 为明文模式（\(saveErr.localizedDescription)），已暂停保存以防状态不一致。"
-                    AppConfig.lastStorageError = sMsg
-                    AppConfig.lastLoadError = sMsg
-                    configLoadError = sMsg
-                    eventLog.log("error", sMsg)
+                    let msg = LocalizedMessage("config.err.sync_storage_plaintext_failed", saveErr.localizedDescription)
+                    AppConfig.lastStorageErrorMessage = msg
+                    AppConfig.lastLoadErrorMessage = msg
+                    configLoadErrorBanner = .message(msg)
+                    eventLog.log("error", msg.text)
                 } else {
                     // Re-check live storage.json so corrupt or still-encrypted storage metadata is never silently cleared.
                     switch StorageConfig.loadStrict(for: url) {
                     case .failed(let storageErr):
-                        let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已暂停保存以防破坏安全配置。"
-                        AppConfig.lastStorageError = sMsg
-                        AppConfig.lastLoadError = sMsg
-                        configLoadError = sMsg
-                        eventLog.log("error", sMsg)
+                        let msg = LocalizedMessage("config.err.storage_corrupt_save_paused", storageErr.localizedDescription)
+                        AppConfig.lastStorageErrorMessage = msg
+                        AppConfig.lastLoadErrorMessage = msg
+                        configLoadErrorBanner = .message(msg)
+                        eventLog.log("error", msg.text)
                     case .loaded(let s):
                         if s.encryptionEnabled {
-                            let sMsg = "storage.json 仍处于加密模式且与明文配置不一致，已暂停保存。"
-                            AppConfig.lastStorageError = sMsg
-                            AppConfig.lastLoadError = sMsg
-                            configLoadError = sMsg
-                            eventLog.log("error", sMsg)
+                            let msg = LocalizedMessage("vault.op.storage_mode_mismatch_save")
+                            AppConfig.lastStorageErrorMessage = msg
+                            AppConfig.lastLoadErrorMessage = msg
+                            configLoadErrorBanner = .message(msg)
+                            eventLog.log("error", msg.text)
                         } else {
-                            AppConfig.lastStorageError = nil
-                            AppConfig.lastLoadError = nil
-                            configLoadError = nil
+                            AppConfig.lastStorageErrorMessage = nil
+                            AppConfig.lastLoadErrorMessage = nil
+                            configLoadErrorBanner = nil
                             storageConfig = s
                         }
                     case .notFound:
-                        AppConfig.lastStorageError = nil
-                        AppConfig.lastLoadError = nil
-                        configLoadError = nil
+                        AppConfig.lastStorageErrorMessage = nil
+                        AppConfig.lastLoadErrorMessage = nil
+                        configLoadErrorBanner = nil
                     }
                 }
             }
@@ -3958,11 +4028,11 @@ final class AppModel: ObservableObject {
             startConfigWatcher()
             eventLog.log("info", "已从磁盘重新加载配置")
         } catch {
-            let msg = "从磁盘加载配置失败: \(error.localizedDescription)"
+            let msg = LocalizedMessage("config.err.reload_failed", error.localizedDescription)
             AppConfig.lastSavedHash = nil
-            AppConfig.lastLoadError = msg
-            configLoadError = msg
-            eventLog.log("error", msg)
+            AppConfig.lastLoadErrorMessage = msg
+            configLoadErrorBanner = .message(msg)
+            eventLog.log("error", msg.text)
         }
     }
 
@@ -3972,6 +4042,254 @@ final class AppModel: ObservableObject {
 
     func revealConfigInFinder() {
         NSWorkspace.shared.activateFileViewerSelecting([AppConfig.effectiveReadURL()])
+    }
+
+    // MARK: - GitHub Release Updates (Optional One-Click + Clean Swap)
+
+    func scheduleAutoUpdateCheckIfEnabled() {
+        guard configWatcherEnabled, !isLocked, config.settings.autoCheckUpdates else { return }
+        guard autoUpdateCheckTask == nil, !updateState.isBusy else { return }
+        if let last = lastUpdateCheckAt,
+           Date().timeIntervalSince(last) < UpdateService.autoCheckIntervalSeconds {
+            return
+        }
+        autoUpdateCheckTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.autoUpdateCheckTask = nil
+                guard !self.isLocked, self.config.settings.autoCheckUpdates, !self.updateState.isBusy else { return }
+                self.checkForUpdates(manual: false)
+            }
+        }
+    }
+
+    func checkForUpdates(manual: Bool) {
+        if manual {
+            recordUserActivity()
+        }
+        guard !isUpdateDownloadOrInstallActive else { return }
+        if case .checking = updateState { return }
+        autoUpdateCheckTask?.cancel()
+        autoUpdateCheckTask = nil
+        updateTask?.cancel()
+        updateTaskGeneration &+= 1
+        let gen = updateTaskGeneration
+        updateState = .checking
+        let currentVersion = AppInfo.shortVersion
+
+        updateTask = Task { [weak self] in
+            do {
+                let outcome = try await UpdateService.checkLatestRelease(currentVersionString: currentVersion)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.updateTaskGeneration == gen else { return }
+                    self.updateTask = nil
+                    let now = Date()
+                    self.lastUpdateCheckAt = now
+                    if self.configWatcherEnabled {
+                        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.lastUpdateCheckDefaultsKey)
+                    }
+                    switch outcome {
+                    case .upToDate:
+                        self.availableUpdate = nil
+                        self.updateState = .upToDate(now)
+                    case .updateAvailable(let info):
+                        self.availableUpdate = info
+                        if manual && self.ignoredUpdateTag == info.tagName {
+                            self.ignoredUpdateTag = ""
+                            if self.configWatcherEnabled {
+                                UserDefaults.standard.removeObject(forKey: Self.ignoredUpdateTagDefaultsKey)
+                            }
+                        }
+                        self.updateState = .available(info)
+                        self.eventLog.log("info", "发现 GitHub 新版本 \(info.tagName)")
+                        self.events = self.eventLog.snapshot()
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run {
+                    guard let self, self.updateTaskGeneration == gen else { return }
+                    self.updateTask = nil
+                    if manual {
+                        self.updateState = .failed(UpdateService.localizedMessage(for: error), canRetryInstall: false)
+                        self.eventLog.log("warn", "检查更新失败: \(error.localizedDescription)")
+                        self.events = self.eventLog.snapshot()
+                    } else {
+                        self.updateState = self.availableUpdate.map { .available($0) } ?? .idle
+                    }
+                }
+            }
+        }
+    }
+
+    func startOneClickUpdate() {
+        recordUserActivity()
+        guard let release = availableUpdate else { return }
+        guard !isUpdateDownloadOrInstallActive else { return }
+        if isTransferBusy || isVaultMutationInProgress || isSyncingCloud {
+            updateState = .failed(LocalizedMessage("update.busy_guard"), canRetryInstall: true)
+            return
+        }
+        let preEligibility = UpdateService.evaluateInstallTarget()
+        guard case .eligible(let initialTargetURL) = preEligibility else {
+            if case .ineligible(let reason) = preEligibility {
+                updateState = .failed(reason, canRetryInstall: false)
+            }
+            return
+        }
+        guard release.canOneClickInstall else {
+            updateState = .failed(LocalizedMessage("update.error.missing_assets"), canRetryInstall: false)
+            return
+        }
+
+        autoUpdateCheckTask?.cancel()
+        autoUpdateCheckTask = nil
+        updateTask?.cancel()
+        updateTaskGeneration &+= 1
+        let gen = updateTaskGeneration
+        let currentVersion = AppInfo.shortVersion
+        updateState = .downloading(release, progress: 0)
+
+        updateTask = Task { [weak self] in
+            do {
+                let staged = try await UpdateService.downloadAndStageUpdate(
+                    release,
+                    targetAppURL: initialTargetURL,
+                    currentVersionString: currentVersion,
+                    onProgress: { [weak self] frac in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.updateTaskGeneration == gen else { return }
+                            if case .downloading(let rel, let cur) = self.updateState {
+                                let clamped = max(cur, min(0.99, frac))
+                                self.updateState = .downloading(rel, progress: clamped)
+                            }
+                        }
+                    },
+                    onPhase: { [weak self] phase in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.updateTaskGeneration == gen else { return }
+                            if case .verifying = phase, case .downloading = self.updateState {
+                                self.updateState = .verifying(release)
+                            }
+                        }
+                    }
+                )
+                guard !Task.isCancelled else {
+                    UpdateService.removeOwnedDirectoryRecursively(staged.stageDir)
+                    return
+                }
+                await MainActor.run {
+                    guard let self, self.updateTaskGeneration == gen else {
+                        UpdateService.removeOwnedDirectoryRecursively(staged.stageDir)
+                        return
+                    }
+                    // Bump generation immediately on terminal handoff so zero late progress tasks can mutate state.
+                    self.updateTaskGeneration &+= 1
+                    self.updateTask = nil
+                    if self.isTransferBusy || self.isVaultMutationInProgress || self.isSyncingCloud {
+                        UpdateService.removeOwnedDirectoryRecursively(staged.stageDir)
+                        self.updateState = .failed(LocalizedMessage("update.busy_guard"), canRetryInstall: true)
+                        return
+                    }
+                    let eligibility = UpdateService.evaluateInstallTarget()
+                    guard case .eligible(let targetAppURL) = eligibility else {
+                        UpdateService.removeOwnedDirectoryRecursively(staged.stageDir)
+                        if case .ineligible(let reason) = eligibility {
+                            self.updateState = .failed(reason, canRetryInstall: false)
+                        }
+                        return
+                    }
+                    self.updateState = .installing(release)
+                    do {
+                        try UpdateService.launchAtomicSwapAndRelaunch(staged: staged, targetAppURL: targetAppURL)
+                        self.terminateForVerifiedUpdate(tagName: release.tagName)
+                    } catch {
+                        UpdateService.removeOwnedDirectoryRecursively(staged.stageDir)
+                        self.updateState = .failed(UpdateService.localizedMessage(for: error), canRetryInstall: true)
+                        self.eventLog.log("error", "一键更新失败: \(error.localizedDescription)")
+                        self.events = self.eventLog.snapshot()
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run {
+                    guard let self, self.updateTaskGeneration == gen else { return }
+                    self.updateTaskGeneration &+= 1
+                    self.updateTask = nil
+                    self.updateState = .failed(UpdateService.localizedMessage(for: error), canRetryInstall: true)
+                    self.eventLog.log("error", "下载或校验更新失败: \(error.localizedDescription)")
+                    self.events = self.eventLog.snapshot()
+                }
+            }
+        }
+    }
+
+    /// Deterministically flushes state, wipes in-memory vault keys, closes SwiftUI sheets/modals
+    /// (which otherwise cause macOS `NSApp.terminate(nil)` to silently no-op), and exits cleanly so
+    /// the detached atomic swap helper can immediately swap and relaunch the verified update.
+    private func terminateForVerifiedUpdate(tagName: String) {
+        isInstallingVerifiedUpdate = true
+        ConfigVaultSession.shared.lock()
+        stopIdleAutoLockTimer()
+        stopCloudWatcher()
+        watcherDebounce?.cancel()
+        watcherDebounce = nil
+        watcherRearmRetry?.cancel()
+        watcherRearmRetry = nil
+        configWatcher?.cancel()
+        configWatcher = nil
+        engine.stop()
+        eventLog.log("info", "已校验并启动更新 \(tagName)，正在重启并清理旧版本")
+        eventLog.flush()
+
+        if NSApp.modalWindow != nil {
+            NSApp.abortModal()
+        }
+        for win in NSApp.windows {
+            var top: NSWindow = win
+            var stack: [NSWindow] = []
+            while let sheet = top.attachedSheet {
+                stack.append(sheet)
+                top = sheet
+            }
+            for sheet in stack.reversed() {
+                sheet.sheetParent?.endSheet(sheet)
+            }
+        }
+        NSApp.terminate(nil)
+        // Fallback if AppKit deferred termination due to SwiftUI sheet teardown animation.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            ConfigVaultSession.shared.lock()
+            self?.eventLog.flush()
+            Darwin.exit(0)
+        }
+    }
+
+    func cancelUpdate() {
+        guard !isInstallingVerifiedUpdate else { return }
+        updateTaskGeneration &+= 1
+        updateTask?.cancel()
+        updateTask = nil
+        updateState = availableUpdate.map { .available($0) } ?? .idle
+    }
+
+    func ignoreAvailableUpdate() {
+        guard let rel = availableUpdate else { return }
+        ignoredUpdateTag = rel.tagName
+        if configWatcherEnabled {
+            UserDefaults.standard.set(rel.tagName, forKey: Self.ignoredUpdateTagDefaultsKey)
+        }
+    }
+
+    func openReleasePage() {
+        let target = availableUpdate?.htmlURL ?? AppInfo.releasesURL
+        guard UpdateService.isAllowedGitHubURL(target) else { return }
+        NSWorkspace.shared.open(target)
     }
 
     // MARK: - Launch at login
@@ -4023,7 +4341,7 @@ final class AppModel: ObservableObject {
         let resolved = WalletResolver.resolve(wallet, testnet: config.settings.testnet)
         let stamp = Self.makeBackupStampFormatter().string(from: Date())
         let panel = NSSavePanel()
-        panel.title = "导出钱包备份文件"
+        panel.title = L("panel.export_backup_title")
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "CryptoSweep-Backup-\(stamp)-\(String(wallet.id.prefix(6))).txt"
         presentSavePanel(panel) { [weak self] response, url in
@@ -4034,38 +4352,38 @@ final class AppModel: ObservableObject {
                   response == .OK,
                   let url else { return }
             var lines: [String] = []
-            lines.append("CryptoSweep 钱包备份")
+            lines.append(L("backup.header"))
             lines.append("====================")
-            lines.append("网络: \(Format.chainName(wallet.chain))")
-            lines.append("名称: \(wallet.name)")
-            lines.append("地址: \(resolved.error == nil ? resolved.address : "(解析失败: \(resolved.error!)")")
+            lines.append(L("backup.network", Format.chainName(wallet.chain)))
+            lines.append(L("backup.name", wallet.name))
+            lines.append(L("backup.address", resolved.error == nil ? resolved.address : L("backup.address_error", resolved.error!)))
             if !wallet.mnemonic.isEmpty {
-                lines.append("助记词: \(wallet.mnemonic)")
+                lines.append(L("backup.mnemonic", wallet.mnemonic))
                 if !wallet.mnemonicPassphrase.isEmpty {
-                    lines.append("助记词口令: \(wallet.mnemonicPassphrase)")
+                    lines.append(L("backup.passphrase", wallet.mnemonicPassphrase))
                 }
             }
             if !wallet.xprv.isEmpty { lines.append("xprv: \(wallet.xprv)") }
-            if !wallet.privateKey.isEmpty { lines.append("私钥: \(wallet.privateKey)") }
-            if !wallet.derivationPath.isEmpty { lines.append("派生路径: \(wallet.derivationPath)") }
+            if !wallet.privateKey.isEmpty { lines.append(L("backup.private_key", wallet.privateKey)) }
+            if !wallet.derivationPath.isEmpty { lines.append(L("backup.derivation_path", wallet.derivationPath)) }
             if wallet.generated {
-                lines.append("来源: 自动生成（源钱包 ID: \(wallet.generatedBy)）")
-                lines.append("生成时间: \(wallet.generatedAt)")
+                lines.append(L("backup.source_generated", wallet.generatedBy))
+                lines.append(L("backup.generated_at", wallet.generatedAt))
             }
-            lines.append("备份时间: \(Date())")
+            lines.append(L("backup.exported_at", "\(Date())"))
             lines.append("")
-            lines.append("⚠️ 警告：本文件包含可动用全部资产的敏感信息。")
-            lines.append("⚠️ 请离线保存（打印或加密存储），切勿泄露，切勿存入云盘或聊天工具。")
+            lines.append(L("backup.warning_1"))
+            lines.append(L("backup.warning_2"))
             let content = lines.joined(separator: "\n") + "\n"
             do {
                 try SecureFile.writeAtomic(Data(content.utf8), to: url)
                 self.eventLog.log("info", "已导出钱包备份: \(url.path)")
                 self.events = self.eventLog.snapshot()
-                self.showRefreshNotice("已导出钱包备份（0600 权限）")
+                self.showRefreshNotice(L("notice.backup_exported"))
             } catch {
                 self.eventLog.log("error", "导出备份失败: \(error.localizedDescription)")
                 self.events = self.eventLog.snapshot()
-                self.showRefreshNotice("导出备份失败：\(error.localizedDescription)")
+                self.showRefreshNotice(L("notice.backup_export_failed", error.localizedDescription))
             }
         }
     }
@@ -4112,12 +4430,19 @@ enum Format {
             if value >= 1_000 { return String(format: "$%.1fk", value / 1_000) }
             return String(format: "$%.0f", value)
         }
-        if value >= 100_000_000 {
-            return String(format: "¥%.1f亿", value / 100_000_000)
+        let activeLang = LocalizationManager.shared.activeLanguageCode
+        if activeLang.hasPrefix("zh") {
+            let isHant = activeLang.lowercased().contains("hant")
+            if value >= 100_000_000 {
+                return String(format: isHant ? "¥%.1f億" : "¥%.1f亿", value / 100_000_000)
+            }
+            if value >= 10_000 {
+                return String(format: isHant ? "¥%.1f萬" : "¥%.1f万", value / 10_000)
+            }
+            return String(format: "¥%.0f", value)
         }
-        if value >= 10_000 {
-            return String(format: "¥%.1f万", value / 10_000)
-        }
+        if value >= 1_000_000 { return String(format: "¥%.1fM", value / 1_000_000) }
+        if value >= 1_000 { return String(format: "¥%.1fk", value / 1_000) }
         return String(format: "¥%.0f", value)
     }
 
@@ -4130,19 +4455,19 @@ enum Format {
         switch chain {
         case .btc: return "Bitcoin (BTC)"
         case .eth: return "Ethereum (ETH)"
-        case .erc20: return "ERC20 代币 (Ethereum)"
+        case .erc20: return L("common.chain_erc20_name")
         case .tron: return "TRON (TRX)"
-        case .trc20: return "TRC20 代币 (TRON)"
+        case .trc20: return L("common.chain_trc20_name")
         }
     }
 
     static func timeAgo(_ date: Date?) -> String {
         guard let date else { return "—" }
         let interval = Date().timeIntervalSince(date)
-        if interval < 60 { return "刚刚" }
-        if interval < 3600 { return "\(Int(interval / 60)) 分钟前" }
-        if interval < 86400 { return "\(Int(interval / 3600)) 小时前" }
-        return "\(Int(interval / 86400)) 天前"
+        if interval < 60 { return L("common.ago_just_now") }
+        if interval < 3600 { return L("common.ago_minutes", Int(interval / 60)) }
+        if interval < 86400 { return L("common.ago_hours", Int(interval / 3600)) }
+        return L("common.ago_days", Int(interval / 86400))
     }
 
     static func dateTime(_ date: Date?) -> String {

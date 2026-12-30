@@ -17,7 +17,9 @@
     "soundAlertName": "Ping",
     "tronFeeLimitSun": 65000000,
     "fiatCurrency": "CNY",
-    "useKeychainForSecrets": false
+    "useKeychainForSecrets": false,
+    "language": "system",
+    "autoCheckUpdates": true
   },
   "providers": {
     "btcApiBase": "https://mempool.space/api",

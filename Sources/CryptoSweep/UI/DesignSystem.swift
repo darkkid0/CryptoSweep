@@ -30,7 +30,7 @@ struct ChainStyle {
                 color: Color(red: 0.22, green: 0.54, blue: 0.88),
                 monogram: "E",
                 shortLabel: "ERC20",
-                displayName: "Ethereum 代币"
+                displayName: L("common.chain_eth_token")
             )
         case .tron:
             return ChainStyle(
@@ -44,7 +44,7 @@ struct ChainStyle {
                 color: Color(red: 0.11, green: 0.63, blue: 0.49),
                 monogram: "₮",
                 shortLabel: "TRC20",
-                displayName: "TRON 代币"
+                displayName: L("common.chain_tron_token")
             )
         }
     }
@@ -430,9 +430,10 @@ struct FooterActionButton: View {
                     .font(.system(size: 11.5, weight: .medium))
                 Text(title)
                     .font(.system(size: 12, weight: isSubtle ? .regular : .medium))
+                    .lineLimit(1)
             }
             .foregroundColor(isSubtle ? (isHovered ? .primary : .secondary) : (isHovered ? tint : tint.opacity(0.88)))
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -454,14 +455,18 @@ struct CopyAddressPill: View {
     let displayText: String
     var showIcon: Bool = true
     var font: Font = .system(size: 11, design: .monospaced)
-    var copiedText: String = "已复制地址"
-    var helpText: String = "点击复制完整地址"
+    var copiedText: String? = nil
+    var helpText: String? = nil
 
+    @ObservedObject private var localeState = AppLocaleState.shared
     @State private var copied = false
     @State private var isHovered = false
     @State private var resetTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = localeState.revision
+        let resolvedCopied = copiedText ?? L("common.copied_address")
+        let resolvedHelp = helpText ?? L("common.click_copy_full_address")
         Button {
             guard !textToCopy.isEmpty else { return }
             NSPasteboard.general.clearContents()
@@ -481,7 +486,7 @@ struct CopyAddressPill: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(copied ? copiedText : displayText)
+                Text(copied ? resolvedCopied : displayText)
                     .font(copied ? .system(size: 10.5, weight: .medium) : font)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -500,7 +505,7 @@ struct CopyAddressPill: View {
             .contentShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(helpText)
+        .help(resolvedHelp)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
@@ -514,12 +519,15 @@ struct CopyAddressPill: View {
 
 struct CopyIconButton: View {
     let textToCopy: String
-    var help: String = "复制"
+    var help: String? = nil
 
+    @ObservedObject private var localeState = AppLocaleState.shared
     @State private var copied = false
     @State private var resetTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = localeState.revision
+        let resolvedHelp = help ?? L("common.copy")
         Button {
             guard !textToCopy.isEmpty else { return }
             NSPasteboard.general.clearContents()
@@ -545,8 +553,8 @@ struct CopyIconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(copied ? "已复制" : help)
-        .accessibilityLabel(help)
+        .help(copied ? L("common.copied") : resolvedHelp)
+        .accessibilityLabel(resolvedHelp)
         .onDisappear {
             resetTask?.cancel()
         }
@@ -555,11 +563,14 @@ struct CopyIconButton: View {
 
 struct ExplorerLinkButton: View {
     let url: URL?
-    var help: String = "在区块浏览器中查看"
+    var help: String? = nil
 
+    @ObservedObject private var localeState = AppLocaleState.shared
     @State private var isHovered = false
 
     var body: some View {
+        let _ = localeState.revision
+        let resolvedHelp = help ?? L("common.view_explorer")
         if let url {
             Button {
                 NSWorkspace.shared.open(url)
@@ -571,8 +582,8 @@ struct ExplorerLinkButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(help)
-            .accessibilityLabel(help)
+            .help(resolvedHelp)
+            .accessibilityLabel(resolvedHelp)
             .onHover { hovering in
                 withAnimation(.easeOut(duration: 0.12)) {
                     isHovered = hovering
@@ -863,6 +874,7 @@ struct AppButtonStyle: ButtonStyle {
                 .padding(.horizontal, size.horizontalPadding)
                 .frame(minWidth: fullWidth ? nil : size.minWidth, maxWidth: fullWidth ? .infinity : nil)
                 .frame(height: size.height)
+                .fixedSize(horizontal: !fullWidth, vertical: false)
                 .background(backgroundView)
                 .overlay(borderOverlay)
                 .shadow(color: shadowColor, radius: variant == .primary ? 2.5 : 1, x: 0, y: 0.75)
@@ -972,8 +984,10 @@ struct AppSwitchStyle: ToggleStyle {
         let expand: Bool
 
         @Environment(\.isEnabled) private var isEnabled
+        @ObservedObject private var localeState = AppLocaleState.shared
 
         var body: some View {
+            let _ = localeState.revision
             HStack(spacing: compact ? 6 : 10) {
                 configuration.label
                     .font(.system(size: compact ? 11 : 12.5))
@@ -995,7 +1009,7 @@ struct AppSwitchStyle: ToggleStyle {
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
-            .accessibilityValue(configuration.isOn ? "开" : "关")
+            .accessibilityValue(configuration.isOn ? L("common.on") : L("common.off"))
             .accessibilityAction {
                 guard isEnabled else { return }
                 withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
@@ -1215,6 +1229,7 @@ struct AppSegmentedControl<T: Hashable>: View {
         }
         .padding(3)
         .frame(height: height)
+        .fixedSize(horizontal: true, vertical: false)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color.primary.opacity(0.065))
@@ -1496,6 +1511,7 @@ struct AppStepperField: View {
     var height: CGFloat = 28
 
     @Environment(\.isEnabled) private var isEnabled
+    @ObservedObject private var localeState = AppLocaleState.shared
     @State private var hoverMinus = false
     @State private var hoverPlus = false
 
@@ -1503,6 +1519,7 @@ struct AppStepperField: View {
     private var canIncrement: Bool { value < range.upperBound }
 
     var body: some View {
+        let _ = localeState.revision
         HStack(spacing: 0) {
             Button {
                 value = max(range.lowerBound, value - step)
@@ -1516,7 +1533,7 @@ struct AppStepperField: View {
             }
             .buttonStyle(.plain)
             .disabled(!canDecrement)
-            .accessibilityLabel("减少")
+            .accessibilityLabel(L("common.decrease"))
             .onHover { hoverMinus = $0 }
 
             Divider()
@@ -1544,7 +1561,7 @@ struct AppStepperField: View {
             }
             .buttonStyle(.plain)
             .disabled(!canIncrement)
-            .accessibilityLabel("增加")
+            .accessibilityLabel(L("common.increase"))
             .onHover { hoverPlus = $0 }
         }
         .frame(height: height)
@@ -1642,5 +1659,265 @@ struct ContentHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         let next = nextValue()
         if next > 0 { value = next }
+    }
+}
+
+// MARK: - Reusable GitHub Software Update Card
+
+struct SoftwareUpdateCard: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
+    @State private var showReleaseNotes = false
+    @State private var cachedEligibility: UpdateService.InstallEligibility? = nil
+
+    var body: some View {
+        let _ = localeState.revision
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: headerIcon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(headerTint)
+                Text(L("update.section_title"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                PillTag(text: "v\(AppInfo.shortVersion)", color: .secondary)
+                Spacer(minLength: 6)
+                headerTrailingAction
+            }
+
+            statusContent
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surfaceCard(cornerRadius: 10)
+        .onAppear {
+            cachedEligibility = UpdateService.evaluateInstallTarget()
+        }
+        .onChange(of: localeState.revision) { _ in
+            cachedEligibility = UpdateService.evaluateInstallTarget()
+        }
+        .onChange(of: model.updateState) { nextState in
+            switch nextState {
+            case .available, .failed:
+                cachedEligibility = UpdateService.evaluateInstallTarget()
+            default:
+                break
+            }
+        }
+    }
+
+    private var headerIcon: String {
+        switch model.updateState {
+        case .available: return "arrow.down.circle.fill"
+        case .upToDate: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        default: return "arrow.triangle.2.circlepath.circle.fill"
+        }
+    }
+
+    private var headerTint: Color {
+        switch model.updateState {
+        case .available: return .accentColor
+        case .upToDate: return .green
+        case .failed: return .orange
+        default: return .accentColor
+        }
+    }
+
+    @ViewBuilder
+    private var headerTrailingAction: some View {
+        switch model.updateState {
+        case .checking, .installing:
+            ProgressView().controlSize(.mini)
+        case .downloading, .verifying:
+            Button(L("common.cancel")) {
+                model.cancelUpdate()
+            }
+            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+        default:
+            Button {
+                model.checkForUpdates(manual: true)
+            } label: {
+                Label(L("update.check_now"), systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+        }
+    }
+
+    @ViewBuilder
+    private var statusContent: some View {
+        switch model.updateState {
+        case .idle:
+            VStack(alignment: .leading, spacing: 4) {
+                if let checked = model.lastUpdateCheckAt {
+                    Text(L("update.last_checked", Format.timeAgo(checked)))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Text(L("update.clean_note"))
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+        case .checking:
+            Text(L("update.checking"))
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+
+        case .upToDate(let checkedAt):
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    PillTag(text: L("update.up_to_date"), color: .green, icon: "checkmark")
+                    Text(L("update.last_checked", Format.timeAgo(checkedAt)))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Text(L("update.clean_note"))
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+        case .available(let release):
+            availableReleaseBody(release)
+
+        case .downloading(let release, let progress):
+            VStack(alignment: .leading, spacing: 6) {
+                let pct = min(100, max(0, Int((progress * 100).rounded())))
+                Text(L("update.downloading", release.tagName, pct))
+                    .font(.system(size: 11.5, weight: .medium))
+                MetricBar(ratio: progress, color: .accentColor, height: 6)
+            }
+
+        case .verifying:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(L("update.verifying"))
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+            }
+
+        case .installing:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(L("update.installing"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.accentColor)
+            }
+
+        case .failed(let message, let canRetryInstall):
+            VStack(alignment: .leading, spacing: 8) {
+                BannerCard(style: .error, message: message.text, selectable: false)
+                HStack(spacing: 8) {
+                    if canRetryInstall,
+                       let release = model.availableUpdate,
+                       release.canOneClickInstall,
+                       let eligibility = cachedEligibility,
+                       case .eligible = eligibility {
+                        Button {
+                            model.startOneClickUpdate()
+                        } label: {
+                            Label(L("common.retry"), systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(AppButtonStyle(.primary, size: .compact))
+                        .disabled(model.isTransferBusy || model.isVaultMutationBusy || model.isSyncingCloud)
+                    } else if !canRetryInstall {
+                        Button {
+                            model.checkForUpdates(manual: true)
+                        } label: {
+                            Label(L("common.retry"), systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(AppButtonStyle(.primary, size: .compact))
+                    }
+                    Button {
+                        model.openReleasePage()
+                    } label: {
+                        Label(L("update.open_releases"), systemImage: "arrow.up.right.square")
+                    }
+                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func availableReleaseBody(_ release: UpdateService.ReleaseInfo) -> some View {
+        let eligibility = cachedEligibility
+        let isBusyOther = model.isTransferBusy || model.isVaultMutationBusy || model.isSyncingCloud
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                PillTag(text: L("update.available_title", release.tagName), color: .accentColor, icon: "sparkles", filled: true)
+                if release.zipSizeBytes > 0 {
+                    Text(ByteCountFormatter.string(fromByteCount: release.zipSizeBytes, countStyle: .file))
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 4)
+                if model.ignoredUpdateTag != release.tagName {
+                    Button(L("update.ignore_version")) {
+                        model.ignoreAvailableUpdate()
+                    }
+                    .buttonStyle(AppButtonStyle(.subtle, size: .mini))
+                }
+            }
+
+            if !release.releaseNotes.isEmpty {
+                DisclosureGroup(L("update.release_notes"), isExpanded: $showReleaseNotes) {
+                    ScrollView {
+                        Text(release.releaseNotes)
+                            .font(.system(size: 11))
+                            .foregroundColor(.primary.opacity(0.9))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    }
+                    .frame(maxHeight: 130)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.035))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                    )
+                    .padding(.top, 4)
+                }
+                .font(.system(size: 11.5, weight: .medium))
+            }
+
+            HStack(spacing: 8) {
+                if release.canOneClickInstall, let eligibility, case .eligible = eligibility {
+                    Button {
+                        model.startOneClickUpdate()
+                    } label: {
+                        Label(L("update.install_now"), systemImage: "arrow.down.circle.fill")
+                    }
+                    .buttonStyle(AppButtonStyle(.primary, size: .compact))
+                    .disabled(isBusyOther)
+                }
+
+                Button {
+                    model.openReleasePage()
+                } label: {
+                    Label(L("update.open_releases"), systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+            }
+
+            if isBusyOther {
+                BannerCard(style: .warning, message: L("update.busy_guard"), selectable: false)
+            } else if let eligibility, case .ineligible(let reason) = eligibility {
+                BannerCard(style: .info, message: reason.text, selectable: false)
+            } else if !release.canOneClickInstall {
+                BannerCard(style: .info, message: L("update.error.missing_assets"), selectable: false)
+            } else {
+                Text(L("update.clean_note"))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

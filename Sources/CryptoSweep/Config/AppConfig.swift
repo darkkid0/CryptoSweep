@@ -30,17 +30,17 @@ enum SecureFile {
         let rawPath = url.path
         guard !rawPath.isEmpty, !rawPath.contains("\0") else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL),
-                          userInfo: [NSLocalizedDescriptionKey: "目标文件路径无效"])
+                          userInfo: [NSLocalizedDescriptionKey: L("fs.err.invalid_path")])
         }
         let rawSegments = rawPath.split(separator: "/", omittingEmptySubsequences: true)
         if rawSegments.contains(".") || rawSegments.contains("..") {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL),
-                          userInfo: [NSLocalizedDescriptionKey: "目标路径不允许包含相对段（. / ..）: \(rawPath)"])
+                          userInfo: [NSLocalizedDescriptionKey: L("fs.err.relative_segment", rawPath)])
         }
         let leafName = url.lastPathComponent
         guard !leafName.isEmpty, leafName != ".", leafName != "..", leafName != "/" else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL),
-                          userInfo: [NSLocalizedDescriptionKey: "目标文件名无效: \(rawPath)"])
+                          userInfo: [NSLocalizedDescriptionKey: L("fs.err.invalid_filename", rawPath)])
         }
 
         let dir = url.deletingLastPathComponent()
@@ -59,11 +59,11 @@ enum SecureFile {
             let mode = dirStat.st_mode & S_IFMT
             if mode == S_IFLNK {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(ELOOP),
-                              userInfo: [NSLocalizedDescriptionKey: "拒绝写入符号链接目录: \(cleanDirPath)"])
+                              userInfo: [NSLocalizedDescriptionKey: L("fs.err.symlink_dir", cleanDirPath)])
             }
             if mode != S_IFDIR {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTDIR),
-                              userInfo: [NSLocalizedDescriptionKey: "父路径不是有效目录: \(cleanDirPath)"])
+                              userInfo: [NSLocalizedDescriptionKey: L("fs.err.parent_not_dir", cleanDirPath)])
             }
         } else if errno == ENOENT {
             try FileManager.default.createDirectory(
@@ -75,15 +75,15 @@ enum SecureFile {
         } else {
             let err = errno
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
-                          userInfo: [NSLocalizedDescriptionKey: "无法检查父目录: \(String(cString: strerror(err)))"])
+                          userInfo: [NSLocalizedDescriptionKey: L("fs.err.stat_parent_failed", String(cString: strerror(err)))])
         }
 
         let dirFD = open(cleanDirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard dirFD >= 0 else {
             let err = errno
             let msg = (err == ELOOP)
-                ? "拒绝写入符号链接目录: \(cleanDirPath)"
-                : "无法打开父目录: \(String(cString: strerror(err)))"
+                ? L("fs.err.symlink_dir", cleanDirPath)
+                : L("fs.err.open_parent_failed", String(cString: strerror(err)))
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
                           userInfo: [NSLocalizedDescriptionKey: msg])
         }
@@ -115,7 +115,7 @@ enum SecureFile {
         guard fd >= 0 else {
             let err = errno
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
-                          userInfo: [NSLocalizedDescriptionKey: "无法创建临时文件: \(String(cString: strerror(err)))"])
+                          userInfo: [NSLocalizedDescriptionKey: L("fs.err.create_temp_failed", String(cString: strerror(err)))])
         }
         _ = fchmod(fd, 0o600)
         var writeError: Error?
@@ -128,7 +128,7 @@ enum SecureFile {
                     if n < 0 && errno == EINTR { continue }
                     let err = n < 0 ? errno : EIO
                     writeError = NSError(domain: NSPOSIXErrorDomain, code: Int(err),
-                                         userInfo: [NSLocalizedDescriptionKey: "写入文件失败: \(String(cString: strerror(err)))"])
+                                         userInfo: [NSLocalizedDescriptionKey: L("fs.err.write_failed", String(cString: strerror(err)))])
                     break
                 }
                 written += n
@@ -146,13 +146,13 @@ enum SecureFile {
             let err = fsyncRC != 0 ? fsyncErr : closeErr
             _ = unlinkat(dirFD, tmpName, 0)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
-                          userInfo: [NSLocalizedDescriptionKey: "刷盘/关闭文件失败: \(String(cString: strerror(err)))"])
+                          userInfo: [NSLocalizedDescriptionKey: L("fs.err.flush_close_failed", String(cString: strerror(err)))])
         }
         if renameat(dirFD, tmpName, dirFD, leafName) != 0 {
             let err = errno
             _ = unlinkat(dirFD, tmpName, 0)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err),
-                          userInfo: [NSLocalizedDescriptionKey: "替换文件失败: \(String(cString: strerror(err)))"])
+                          userInfo: [NSLocalizedDescriptionKey: L("fs.err.rename_failed", String(cString: strerror(err)))])
         }
         _ = fsync(dirFD)
     }
@@ -392,13 +392,6 @@ enum FiatCurrency: String, Codable, CaseIterable {
         case .usd: return "$"
         }
     }
-
-    var label: String {
-        switch self {
-        case .cny: return "人民币 (CNY)"
-        case .usd: return "美元 (USD)"
-        }
-    }
 }
 
 struct AddressBookEntry: Codable, Equatable, Identifiable {
@@ -455,6 +448,8 @@ struct Settings: Codable, Equatable {
     var useKeychainForSecrets: Bool = false
     var autoTransferMode: AutoTransferExecutionMode = .autoBroadcast
     var maxConsecutiveAutoTransferFailures: Int = 3
+    var language: String = "system" // "system" or locale code (e.g. "zh-Hans", "en", "ja", "ko", "es")
+    var autoCheckUpdates: Bool = true
 
     private enum CodingKeys: String, CodingKey {
         case checkIntervalSeconds, autoSweepMaster, sweepDryRun, notifyEnabled, showValueInMenuBar
@@ -463,6 +458,7 @@ struct Settings: Codable, Equatable {
         case soundAlertEnabled, soundAlertName, tronFeeLimitSun
         case fiatCurrency, useKeychainForSecrets
         case autoTransferMode, maxConsecutiveAutoTransferFailures
+        case language, autoCheckUpdates
     }
 
     init() {}
@@ -487,6 +483,9 @@ struct Settings: Codable, Equatable {
         useKeychainForSecrets = try c.orDefault(Bool.self, .useKeychainForSecrets, false)
         autoTransferMode = try c.orDefault(AutoTransferExecutionMode.self, .autoTransferMode, .autoBroadcast)
         maxConsecutiveAutoTransferFailures = try c.orDefault(Int.self, .maxConsecutiveAutoTransferFailures, 3)
+        let rawLang = try c.orDefault(String.self, .language, "system")
+        language = LocalizationManager.shared.canonicalLanguageChoice(rawLang)
+        autoCheckUpdates = try c.orDefault(Bool.self, .autoCheckUpdates, true)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -509,6 +508,8 @@ struct Settings: Codable, Equatable {
         try c.encode(useKeychainForSecrets, forKey: .useKeychainForSecrets)
         try c.encode(autoTransferMode, forKey: .autoTransferMode)
         try c.encode(maxConsecutiveAutoTransferFailures, forKey: .maxConsecutiveAutoTransferFailures)
+        try c.encode(language, forKey: .language)
+        try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
     }
 
     var clampedInterval: Int { min(max(checkIntervalSeconds, Self.minCheckInterval), Self.maxCheckInterval) }
@@ -539,14 +540,14 @@ struct AppConfig: Codable, Equatable {
                 throw DecodingError.dataCorruptedError(
                     forKey: .wallets,
                     in: c,
-                    debugDescription: "配置文件包含空的钱包 ID"
+                    debugDescription: L("config.err.empty_wallet_id")
                 )
             }
             guard seenWalletIDs.insert(trimmedID).inserted else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .wallets,
                     in: c,
-                    debugDescription: "配置文件包含重复的钱包 ID: \(trimmedID)"
+                    debugDescription: L("config.err.dup_wallet_id", trimmedID)
                 )
             }
         }
@@ -719,13 +720,28 @@ struct AppConfig: Codable, Equatable {
 
     /// Content hash of the last save (used by the file watcher to ignore self-writes).
     static var lastSavedHash: String?
+    /// Structured hot-reloadable message backing `lastLoadError`.
+    static var lastLoadErrorMessage: LocalizedMessage? = nil
     /// Non-nil when an existing config file failed to load/parse or Keychain hydration failed; original file/secrets are preserved.
-    static var lastLoadError: String?
+    static var lastLoadError: String? {
+        get { lastLoadErrorMessage?.text }
+        set { lastLoadErrorMessage = newValue.map { LocalizedMessage(raw: $0) } }
+    }
+    /// Structured hot-reloadable message backing `lastKeychainError`.
+    static var lastKeychainErrorMessage: LocalizedMessage? = nil
     /// Non-nil when macOS Keychain failed to hydrate secrets (distinct from item-not-found).
     /// While set, `save()` hard-blocks writes so missing hydrated fields can never wipe Keychain entries.
-    static var lastKeychainError: String?
+    static var lastKeychainError: String? {
+        get { lastKeychainErrorMessage?.text }
+        set { lastKeychainErrorMessage = newValue.map { LocalizedMessage(raw: $0) } }
+    }
+    /// Structured hot-reloadable message backing `lastStorageError`.
+    static var lastStorageErrorMessage: LocalizedMessage? = nil
     /// Non-nil when `storage.json` exists but is corrupt/unreadable alongside a plaintext config.
-    static var lastStorageError: String?
+    static var lastStorageError: String? {
+        get { lastStorageErrorMessage?.text }
+        set { lastStorageErrorMessage = newValue.map { LocalizedMessage(raw: $0) } }
+    }
     /// True when the config file on disk is an AEAD encrypted envelope and the vault session is not unlocked.
     /// While true, `save()` hard-blocks writes and no `.corrupt-*.bak` backup is ever emitted.
     static var isLocked: Bool = false
@@ -744,7 +760,7 @@ struct AppConfig: Codable, Equatable {
                     throw NSError(
                         domain: NSPOSIXErrorDomain,
                         code: Int(ELOOP),
-                        userInfo: [NSLocalizedDescriptionKey: "配置文件是无效或未挂载的符号链接: \(url.path)"]
+                        userInfo: [NSLocalizedDescriptionKey: L("config.err.symlink_unmounted", url.path)]
                     )
                 }
                 return nil
@@ -1039,15 +1055,15 @@ struct AppConfig: Codable, Equatable {
         // Fail closed on any non-ENOENT lstat error (e.g. EACCES or ENOTDIR when an ancestor is a regular file)
         // so we never clear Keychain, unlink storage.json, or silently return an empty config.
         if primaryLstatRC != 0 && primaryLstatErr != ENOENT {
-            let msg = "无法访问配置路径（\(url.path)）：\(String(cString: strerror(primaryLstatErr)))，已保留原状态未覆盖"
+            let msg = LocalizedMessage("config.err.path_inaccessible", url.path, String(cString: strerror(primaryLstatErr)))
             let enc = storageDeclaresEncryption(for: url, primaryFallbackCheck: false)
             if enc { ConfigVaultSession.shared.lock() }
             isLocked = enc
             lockedEnvelopeInfo = nil
-            lastLoadError = msg
+            lastLoadErrorMessage = msg
             lastKeychainError = nil
             lastStorageError = nil
-            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
             return AppConfig()
         }
         let primaryLstatExists = (primaryLstatRC == 0)
@@ -1070,27 +1086,27 @@ struct AppConfig: Codable, Equatable {
         let readLstatRC = lstat(readURL.path, &readStat)
         let readLstatErr = readLstatRC != 0 ? errno : 0
         if readLstatRC != 0 && readLstatErr != ENOENT {
-            let msg = "无法访问配置路径（\(readURL.path)）：\(String(cString: strerror(readLstatErr)))，已保留原状态未覆盖"
+            let msg = LocalizedMessage("config.err.path_inaccessible", readURL.path, String(cString: strerror(readLstatErr)))
             let enc = storageDeclaresEncryption(for: readURL, primaryFallbackCheck: true)
             if enc { ConfigVaultSession.shared.lock() }
             isLocked = enc
             lockedEnvelopeInfo = nil
-            lastLoadError = msg
+            lastLoadErrorMessage = msg
             lastKeychainError = nil
             lastStorageError = nil
-            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
             return AppConfig()
         }
         if readLstatRC == 0 && !fm.fileExists(atPath: readURL.path) {
-            let msg = "配置文件是无效或未挂载的符号链接（\(readURL.path)），已保留未覆盖"
+            let msg = LocalizedMessage("config.err.symlink_unmounted", readURL.path)
             let enc = storageDeclaresEncryption(for: readURL, primaryFallbackCheck: true)
             if enc { ConfigVaultSession.shared.lock() }
             isLocked = enc
             lockedEnvelopeInfo = nil
-            lastLoadError = msg
+            lastLoadErrorMessage = msg
             lastKeychainError = nil
             lastStorageError = nil
-            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
             return AppConfig()
         }
         if !fm.fileExists(atPath: readURL.path) {
@@ -1113,17 +1129,17 @@ struct AppConfig: Codable, Equatable {
                         try staleStorage.save(for: url)
                         _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
                     } catch {
-                        let sMsg = "未能将 storage.json 同步为明文模式（\(error.localizedDescription)），已保留未修改。"
-                        lastStorageError = sMsg
-                        lastLoadError = sMsg
-                        FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                        let msg = LocalizedMessage("config.err.sync_storage_plaintext_failed", error.localizedDescription)
+                        lastStorageErrorMessage = msg
+                        lastLoadErrorMessage = msg
+                        FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
                         return AppConfig()
                     }
                 } else {
-                    let sMsg = "检测到 storage.json 标记为加密模式但配置文件缺失（\(url.path)），已中止只读加载以防误判为空配置。"
-                    lastStorageError = sMsg
-                    lastLoadError = sMsg
-                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    let msg = LocalizedMessage("config.err.encrypted_missing_config", url.path)
+                    lastStorageErrorMessage = msg
+                    lastLoadErrorMessage = msg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
                     return AppConfig()
                 }
             case .failed(let storageErr):
@@ -1133,17 +1149,17 @@ struct AppConfig: Codable, Equatable {
                         try fm.removeItem(at: storageURL)
                         _ = ConfigCrypto.clearRememberedUnlockKey(configURL: url)
                     } catch {
-                        let sMsg = "未能移除损坏的存储元数据 storage.json（\(error.localizedDescription)），已保留未修改。"
-                        lastStorageError = sMsg
-                        lastLoadError = sMsg
-                        FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                        let msg = LocalizedMessage("config.err.remove_corrupt_storage_failed", error.localizedDescription)
+                        lastStorageErrorMessage = msg
+                        lastLoadErrorMessage = msg
+                        FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
                         return AppConfig()
                     }
                 } else {
-                    let sMsg = "存储元数据 storage.json 无法读取（\(storageErr.localizedDescription)），已保留未修改。"
-                    lastStorageError = sMsg
-                    lastLoadError = sMsg
-                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    let msg = LocalizedMessage("config.err.storage_unreadable", storageErr.localizedDescription)
+                    lastStorageErrorMessage = msg
+                    lastLoadErrorMessage = msg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
                     return AppConfig()
                 }
             default:
@@ -1208,36 +1224,36 @@ struct AppConfig: Codable, Equatable {
             if readURL != url {
                 switch StorageConfig.loadStrict(for: url, allowLegacyFallback: false) {
                 case .loaded(let primaryStorage) where primaryStorage.encryptionEnabled:
-                    let sMsg = "主配置目录的 storage.json 标记为加密模式但主 config.json 缺失，已拒绝回退至旧版明文配置以防覆盖安全设置。"
-                    lastStorageError = sMsg
-                    lastLoadError = sMsg
-                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    let msg = LocalizedMessage("config.err.primary_encrypted_no_fallback")
+                    lastStorageErrorMessage = msg
+                    lastLoadErrorMessage = msg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
                     return AppConfig()
                 case .failed(let primaryErr):
-                    let sMsg = "主配置目录的 storage.json 已损坏或无法读取（\(primaryErr.localizedDescription)），已拒绝回退至旧版明文配置以防破坏安全配置。"
-                    lastStorageError = sMsg
-                    lastLoadError = sMsg
-                    FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+                    let msg = LocalizedMessage("config.err.primary_storage_corrupt_no_fallback", primaryErr.localizedDescription)
+                    lastStorageErrorMessage = msg
+                    lastLoadErrorMessage = msg
+                    FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
                     return AppConfig()
                 case .loaded, .notFound:
                     break
                 }
             }
             lastSavedHash = hashOf(data)
-            if lastStorageError == nil, case .failed(let storageErr) = StorageConfig.loadStrict(for: readURL) {
-                let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已暂停保存以防破坏安全配置。"
-                lastStorageError = sMsg
-                lastLoadError = sMsg
-                FileHandle.standardError.write(Data(("[CryptoSweep] \(sMsg)\n").utf8))
+            if lastStorageErrorMessage == nil, case .failed(let storageErr) = StorageConfig.loadStrict(for: readURL) {
+                let msg = LocalizedMessage("config.err.storage_corrupt_save_paused", storageErr.localizedDescription)
+                lastStorageErrorMessage = msg
+                lastLoadErrorMessage = msg
+                FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
             }
             guard hydrateKeychain else {
                 return config.sanitized()
             }
             let (hydrated, keychainErr) = config.hydratedFromKeychainWithError(configURL: readURL)
             if let keychainErr {
-                lastKeychainError = keychainErr
-                lastLoadError = keychainErr
-                FileHandle.standardError.write(Data(("[CryptoSweep] \(keychainErr)\n").utf8))
+                lastKeychainErrorMessage = keychainErr
+                lastLoadErrorMessage = keychainErr
+                FileHandle.standardError.write(Data(("[CryptoSweep] \(keychainErr.text)\n").utf8))
             }
             return hydrated.sanitized()
         } catch {
@@ -1257,22 +1273,23 @@ struct AppConfig: Codable, Equatable {
             }
             let encryptedMode = sawEncryptedMarker || storageSaysEncryptedOrUnknown
             let backup = (createIfMissing && !encryptedMode) ? backupCorruptFile(at: readURL) : nil
-            let backupNote = backup.map { "，已备份至 \($0.lastPathComponent)" } ?? ""
-            let msg = "配置文件解析失败，已保留原文件未覆盖\(backupNote): \(error.localizedDescription)"
+            let msg: LocalizedMessage = backup.map {
+                LocalizedMessage("config.err.parse_failed_backup", $0.lastPathComponent, error.localizedDescription)
+            } ?? LocalizedMessage("config.err.parse_failed", error.localizedDescription)
             if encryptedMode {
                 ConfigVaultSession.shared.lock()
             }
             isLocked = encryptedMode
             lockedEnvelopeInfo = nil
-            lastLoadError = msg
+            lastLoadErrorMessage = msg
             lastKeychainError = nil
             lastStorageError = nil
-            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg)\n").utf8))
+            FileHandle.standardError.write(Data(("[CryptoSweep] \(msg.text)\n").utf8))
             return AppConfig()
         }
     }
 
-    func hydratedFromKeychainWithError(configURL: URL = AppConfig.configURL) -> (config: AppConfig, error: String?) {
+    func hydratedFromKeychainWithError(configURL: URL = AppConfig.configURL) -> (config: AppConfig, error: LocalizedMessage?) {
         guard settings.useKeychainForSecrets else { return (self, nil) }
         var copy = self
         var failures: [String] = []
@@ -1286,14 +1303,10 @@ struct AppConfig: Codable, Equatable {
             }
         }
         if !failures.isEmpty {
-            let err = "读取 macOS 钥匙串失败（\(failures.joined(separator: "、"))），已锁定保存操作以防清空私钥/助记词。请解锁钥匙串并授权后在设置中点击「从磁盘重载」。"
+            let err = LocalizedMessage("config.err.keychain_hydrate_failed", failures.joined(separator: ", "))
             return (copy, err)
         }
         return (copy, nil)
-    }
-
-    func hydratedFromKeychain(configURL: URL = AppConfig.configURL) -> AppConfig {
-        hydratedFromKeychainWithError(configURL: configURL).config
     }
 
     /// Reads `url` back from disk (WITHOUT Keychain hydration) and verifies every wallet's secret
@@ -1405,7 +1418,7 @@ struct AppConfig: Codable, Equatable {
                     throw NSError(
                         domain: "AppConfig",
                         code: -4,
-                        userInfo: [NSLocalizedDescriptionKey: "检测到磁盘上的加密配置已被外部更新（rev #\(existingEnv.revision)），已中止覆盖以防丢失钱包，请稍候或在设置中点击「从磁盘重载」"]
+                        userInfo: [NSLocalizedDescriptionKey: L("vault.op.external_newer_rev_reload", existingEnv.revision)]
                     )
                 }
             }
@@ -1419,12 +1432,12 @@ struct AppConfig: Codable, Equatable {
             case .notFound:
                 storage = StorageConfig()
             case .failed(let storageErr):
-                let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已中止保存。"
-                if let prevStorageErr = AppConfig.lastStorageError, AppConfig.lastLoadError == prevStorageErr {
-                    AppConfig.lastLoadError = sMsg
+                let msg = LocalizedMessage("vault.op.storage_corrupt_save", storageErr.localizedDescription)
+                if let prevStorageErr = AppConfig.lastStorageErrorMessage, AppConfig.lastLoadErrorMessage == prevStorageErr {
+                    AppConfig.lastLoadErrorMessage = msg
                 }
-                AppConfig.lastStorageError = sMsg
-                throw NSError(domain: "AppConfig", code: -5, userInfo: [NSLocalizedDescriptionKey: sMsg])
+                AppConfig.lastStorageErrorMessage = msg
+                throw NSError(domain: "AppConfig", code: -5, userInfo: [NSLocalizedDescriptionKey: msg.text])
             }
             let legacyStorageData: Data? = needsLegacyStoragePairing ? (try Data(contentsOf: effectiveStorageURL)) : nil
             var plaintext = try AppConfig.makeEncoder().encode(toWrite)
@@ -1466,17 +1479,17 @@ struct AppConfig: Codable, Equatable {
             AppConfig.isLocked = true
             throw ConfigCryptoError.vaultLocked
         case .failed(let storageErr):
-            let sMsg = "存储元数据 storage.json 已损坏或无法读取（\(storageErr.localizedDescription)），已中止保存。"
-            if let prevStorageErr = AppConfig.lastStorageError, AppConfig.lastLoadError == prevStorageErr {
-                AppConfig.lastLoadError = sMsg
+            let msg = LocalizedMessage("vault.op.storage_corrupt_save", storageErr.localizedDescription)
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage, AppConfig.lastLoadErrorMessage == prevStorageErr {
+                AppConfig.lastLoadErrorMessage = msg
             }
-            AppConfig.lastStorageError = sMsg
-            throw NSError(domain: "AppConfig", code: -5, userInfo: [NSLocalizedDescriptionKey: sMsg])
+            AppConfig.lastStorageErrorMessage = msg
+            throw NSError(domain: "AppConfig", code: -5, userInfo: [NSLocalizedDescriptionKey: msg.text])
         case .loaded, .notFound:
-            if let prevStorageErr = AppConfig.lastStorageError, AppConfig.lastLoadError == prevStorageErr {
-                AppConfig.lastLoadError = nil
+            if let prevStorageErr = AppConfig.lastStorageErrorMessage, AppConfig.lastLoadErrorMessage == prevStorageErr {
+                AppConfig.lastLoadErrorMessage = nil
             }
-            AppConfig.lastStorageError = nil
+            AppConfig.lastStorageErrorMessage = nil
         }
         // Read legacy storage.json BEFORE touching macOS Keychain so any read error aborts cleanly
         // without leaving Keychain out of sync with config.json.
@@ -1505,7 +1518,7 @@ struct AppConfig: Codable, Equatable {
                         throw NSError(
                             domain: "AppConfig",
                             code: -3,
-                            userInfo: [NSLocalizedDescriptionKey: "检测到钱包「\(label)」在钥匙串中已有私钥但当前内存密钥为空，已拦截写入以防误删钥匙串密钥"]
+                            userInfo: [NSLocalizedDescriptionKey: L("config.err.keychain_unhydrated_guard", label)]
                         )
                     }
                 }
@@ -1518,7 +1531,7 @@ struct AppConfig: Codable, Equatable {
                     throw NSError(
                         domain: "AppConfig",
                         code: -1,
-                        userInfo: [NSLocalizedDescriptionKey: "写入 macOS 钥匙串失败，已回滚钥匙串并中止保存以避免丢失钱包私钥/助记词"]
+                        userInfo: [NSLocalizedDescriptionKey: L("config.err.keychain_write_rollback")]
                     )
                 }
             }
@@ -1563,6 +1576,7 @@ struct AppConfig: Codable, Equatable {
         copy.settings.feeSafetyFactor = min(max(copy.settings.feeSafetyFactor, 1.0), 3.0)
         copy.settings.feeRateSatPerVByte = min(max(copy.settings.feeRateSatPerVByte, 1), 1000)
         copy.settings.tronFeeLimitSun = max(0, copy.settings.tronFeeLimitSun)
+        copy.settings.language = LocalizationManager.shared.canonicalLanguageChoice(copy.settings.language)
         if let totalTrigger = copy.settings.totalValueTriggerCNY, (!totalTrigger.isFinite || totalTrigger <= 0) {
             copy.settings.totalValueTriggerCNY = nil
         }
@@ -1601,10 +1615,6 @@ struct AppConfig: Codable, Equatable {
         } else {
             wallets.append(wallet)
         }
-    }
-
-    mutating func remove(id: String) {
-        wallets.removeAll { $0.id == id }
     }
 
     /// Finds all other wallets whose `targetAddress` points to the wallet with `id`.
@@ -1662,7 +1672,7 @@ struct AppConfig: Codable, Equatable {
                 affectedNames.append(depName)
                 wallets[i].targetAddress = ""
                 wallets[i].sweepEnabled = false
-                wallets[i].autoTransferPausedReason = "原收款钱包「\(deletedName)」已被删除，已自动暂停自动转账并清空目标，请重新绑定收款钱包"
+                wallets[i].autoTransferPausedReason = L("config.err.target_deleted_paused", deletedName)
             }
         }
         wallets.removeAll { $0.id == id }

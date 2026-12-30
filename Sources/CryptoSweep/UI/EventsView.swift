@@ -5,17 +5,20 @@ import AppKit
 
 struct EventsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @Environment(\.dismiss) private var dismiss
     @State private var selectedFilter = "all"
     @State private var confirmClear = false
 
-    private let filters: [(id: String, label: String, icon: String, color: Color)] = [
-        ("all", "全部", "tray.full", .accentColor),
-        ("error", "错误", "xmark.octagon.fill", .red),
-        ("warn", "警告", "exclamationmark.triangle.fill", .orange),
-        ("sweep", "转账", "arrow.left.arrow.right.circle.fill", .blue),
-        ("info", "信息", "info.circle.fill", .secondary),
-    ]
+    private var filters: [(id: String, label: String, icon: String, color: Color)] {
+        [
+            ("all", L("events.filter.all"), "tray.full", .accentColor),
+            ("error", L("events.filter.error"), "xmark.octagon.fill", .red),
+            ("warn", L("events.filter.warn"), "exclamationmark.triangle.fill", .orange),
+            ("sweep", L("events.filter.sweep"), "arrow.left.arrow.right.circle.fill", .blue),
+            ("info", L("events.filter.info"), "info.circle.fill", .secondary),
+        ]
+    }
 
     private var filteredEvents: [EventLog.Event] {
         guard selectedFilter != "all" else { return model.events }
@@ -30,12 +33,13 @@ struct EventsView: View {
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "list.bullet.rectangle.portrait.fill",
                 tint: .accentColor,
-                title: "最近事件",
-                subtitle: "共 \(model.events.count) 条日志记录"
+                title: L("events.title"),
+                subtitle: L("events.subtitle", model.events.count)
             )
 
             if !model.events.isEmpty {
@@ -69,7 +73,7 @@ struct EventsView: View {
                         size: 40,
                         iconScale: 0.48
                     )
-                    Text(model.events.isEmpty ? "暂无事件记录" : "当前筛选下无匹配事件")
+                    Text(model.events.isEmpty ? L("events.empty") : L("events.empty_filtered"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.secondary)
                 }
@@ -88,7 +92,7 @@ struct EventsView: View {
                                     .padding(.top, 1)
 
                                 PillTag(text: levelLabel(event.level), color: levelColor(event.level))
-                                    .frame(width: 44, alignment: .center)
+                                    .frame(minWidth: 58, alignment: .center)
 
                                 Text(event.message)
                                     .font(.system(size: 12))
@@ -117,18 +121,18 @@ struct EventsView: View {
                     Button {
                         model.exportEvents()
                     } label: {
-                        Label("导出日志…", systemImage: "square.and.arrow.up")
+                        Label(L("events.export"), systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     Button(role: .destructive) {
                         confirmClear = true
                     } label: {
-                        Label("清空", systemImage: "trash")
+                        Label(L("common.clear"), systemImage: "trash")
                     }
                     .buttonStyle(AppButtonStyle(.destructive, size: .regular))
                 }
                 Spacer()
-                Button("关闭") { dismiss() }
+                Button(L("common.close")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.primary, size: .regular))
                     .keyboardShortcut(.cancelAction)
             }
@@ -141,9 +145,9 @@ struct EventsView: View {
                 dismiss()
             }
         }
-        .confirmationDialog("确认清空全部事件日志？", isPresented: $confirmClear) {
-            Button("清空日志", role: .destructive) { model.clearEvents() }
-            Button("取消", role: .cancel) {}
+        .confirmationDialog(L("events.clear_confirm_title"), isPresented: $confirmClear) {
+            Button(L("events.clear_confirm_btn"), role: .destructive) { model.clearEvents() }
+            Button(L("common.cancel"), role: .cancel) {}
         }
     }
 
@@ -159,10 +163,10 @@ struct EventsView: View {
 
     private func levelLabel(_ level: String) -> String {
         switch level {
-        case "error": return "错误"
-        case "warn": return "警告"
-        case "sweep": return "转账"
-        default: return "信息"
+        case "error": return L("events.level.error")
+        case "warn": return L("events.level.warn")
+        case "sweep": return L("events.level.sweep")
+        default: return L("events.level.info")
         }
     }
 

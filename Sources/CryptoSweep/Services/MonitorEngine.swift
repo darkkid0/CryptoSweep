@@ -223,10 +223,10 @@ struct SavedDestination: Identifiable, Equatable {
     var sourceBadge: String {
         switch source {
         case .savedWallet(_, let isVault, let verified):
-            if isVault { return verified ? "已验证冷钱包" : "收款冷钱包" }
-            return "已保存钱包"
+            if isVault { return verified ? L("common.verified_vault") : L("common.cold_vault") }
+            return L("common.saved_wallet")
         case .addressBook:
-            return "常用地址簿"
+            return L("settings.tab.address_book")
         }
     }
 }
@@ -1739,7 +1739,7 @@ final class MonitorEngine {
                 newRaw = total
                 newDisplay = total.toDouble(decimals: 8)
             case .eth:
-                guard let addr = initial.resolved.ethAddress else { throw engineError("缺少 ETH 地址") }
+                guard let addr = initial.resolved.ethAddress else { throw engineError(L("mon.err.missing_eth_addr")) }
                 let wei = try await ethApi.balance(address: addr)
                 guard !AppConfig.isLocked, !Task.isCancelled else { return }
                 if detectedEvmChainId == nil && config.providers.ethChainId == nil,
@@ -1758,7 +1758,7 @@ final class MonitorEngine {
                 guard let addr = initial.resolved.ethAddress,
                       let token = initial.config.token,
                       let contract = ETHAddress.parse(token.contract) else {
-                    throw engineError("缺少 ERC20 地址/合约")
+                    throw engineError(L("mon.err.missing_erc20_contract"))
                 }
                 let raw = try await ethApi.erc20Balance(contract: contract, owner: addr)
                 guard !AppConfig.isLocked, !Task.isCancelled else { return }
@@ -1830,7 +1830,7 @@ final class MonitorEngine {
                 guard let tronRaw = initial.resolved.tronRaw,
                       let token = initial.config.token,
                       let contract = TRONAddress.parse(token.contract) else {
-                    throw engineError("缺少 TRC20 地址/合约")
+                    throw engineError(L("mon.err.missing_trc20_contract"))
                 }
                 let targetContractKey = TokenCatalog.canonicalContract(token.contract, baseChain: .tron)
                 let effectiveTronBase = TronApi.effectiveBase(configured: startProviders.tronApiBase, testnet: startTestnet)
@@ -2158,7 +2158,7 @@ final class MonitorEngine {
                     id: key,
                     contract: displayContract,
                     symbol: nil,
-                    amountText: "原始单位 \(item.raw.decimalString)"
+                    amountText: L("mon.raw_units", item.raw.decimalString)
                 ))
             }
         }
@@ -2244,8 +2244,8 @@ final class MonitorEngine {
             eventLog.log("info", "阈值触发 [\(rt.displayName)]: 余额 \(rt.balanceText) ≥ 阈值 \(rt.config.threshold)")
             if settings.notifyEnabled {
                 Notifier.shared.notify(
-                    title: "CryptoSweep 阈值触发",
-                    body: "\(rt.displayName) 余额 \(String(format: "%.6f", rt.balanceDisplay)) 已达阈值 \(rt.config.threshold)"
+                    title: L("notify.threshold.title"),
+                    body: L("notify.threshold.body", rt.displayName, String(format: "%.6f", rt.balanceDisplay), rt.config.threshold)
                 )
             }
         }
@@ -2276,7 +2276,7 @@ final class MonitorEngine {
             resolvedByID: resolvedWalletsByID
         )
         guard readiness.isReady, let target = readiness.resolvedTarget else {
-            let reason = readiness.issues.first ?? "自动转账配置未就绪"
+            let reason = readiness.issues.first ?? L("mon.auto_not_ready")
             if loggedNotReadyByWalletID[walletID] != reason {
                 loggedNotReadyByWalletID[walletID] = reason
                 eventLog.log("warn", "跳过自动转账 [\(rt.displayName)]：\(reason)")
@@ -2292,7 +2292,7 @@ final class MonitorEngine {
         if rt.config.includeExtraTokensOnAutoTransfer
             && (rt.config.chain == .eth || rt.config.chain == .tron)
             && rt.extraHoldingsDiscoveryFailed {
-            let reason = "同地址附属代币发现失败，暂跳过自动转账以避免抽干 Gas/能量"
+            let reason = L("mon.extra_token_discovery_failed_skip")
             if loggedNotReadyByWalletID[walletID] != reason {
                 loggedNotReadyByWalletID[walletID] = reason
                 eventLog.log("warn", "跳过自动转账 [\(rt.displayName)]：\(reason)")
@@ -2314,8 +2314,8 @@ final class MonitorEngine {
                 eventLog.log("info", "达到自动转账阈值，待人工确认 [\(rt.displayName)] → \(label)")
                 if settings.notifyEnabled {
                     Notifier.shared.notify(
-                        title: "CryptoSweep 待确认转出",
-                        body: "\(rt.displayName) 已达阈值，点击菜单栏卡片确认转出至 \(label)"
+                        title: L("notify.pending_approval.title"),
+                        body: L("notify.pending_approval.body", rt.displayName, label)
                     )
                 }
                 onStateChange?()
@@ -2493,34 +2493,34 @@ final class MonitorEngine {
         var resolvedTargetLabel: String?
 
         if rt.config.isVault {
-            issues.append("收款冷钱包默认禁止自动转出（防止循环互转）")
+            issues.append(L("readiness.issue_vault_source"))
         }
         let effectiveCanSweep = previewCanSign ?? rt.resolved.canSweep
         if rt.resolved.error != nil {
-            issues.append("钱包配置无效，请先修复")
+            issues.append(L("readiness.issue_invalid_config"))
         } else if !effectiveCanSweep {
-            issues.append("仅查询钱包（无私钥），无法自动转出")
+            issues.append(L("readiness.issue_query_only"))
         }
         if rt.config.threshold <= 0 {
-            issues.append("未设置触发阈值（需大于 0）")
+            issues.append(L("readiness.issue_no_threshold"))
         } else if let threshRaw = rt.thresholdRaw, !threshRaw.isZero {
             if rt.config.chain == .btc && rt.config.sweepMode == .excess && threshRaw < U256(TxService.btcDustSats) {
-                issues.append("BTC 保留阈值模式要求触发阈值 ≥ 0.00000546 BTC（546 sat 粉尘下限）")
+                issues.append(L("readiness.issue_btc_dust"))
             }
             if rt.config.chain == .eth || rt.config.chain == .tron {
                 let nativeDecimals = (rt.config.chain == .eth) ? 18 : 6
                 if rt.config.nativeGasReserve > 0 {
                     if let reserveRaw = U256.fromDisplay(rt.config.nativeGasReserve, decimals: nativeDecimals) {
                         if rt.config.nativeGasReserve >= rt.config.threshold || reserveRaw >= threshRaw {
-                            issues.append("原生币保底 Gas 留存（\(String(format: "%g", rt.config.nativeGasReserve))）必须严格小于触发阈值（\(String(format: "%g", rt.config.threshold))）")
+                            issues.append(L("readiness.issue_gas_ge_threshold", String(format: "%g", rt.config.nativeGasReserve), String(format: "%g", rt.config.threshold)))
                         }
                     } else {
-                        issues.append("原生币保底 Gas 留存数值过小（低于最小精度单位）")
+                        issues.append(L("readiness.issue_gas_too_small"))
                     }
                 }
             }
         } else {
-            issues.append("触发阈值过小（低于链上最小精度单位）或数值无效")
+            issues.append(L("readiness.issue_threshold_too_small"))
         }
 
         // Prevent incoming-target loop: if another auto-transfer wallet already sends to THIS wallet.
@@ -2530,7 +2530,7 @@ final class MonitorEngine {
                 let otherTarget = other.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !otherTarget.isEmpty && normalizedAddressKey(otherTarget, baseChain: rt.baseChain) == myKey {
                     let otherName = other.name.isEmpty ? other.id : other.name
-                    issues.append("钱包「\(otherName)」已将本钱包设为自动转账目标，本钱包不可同时开启自动转出（防止链式/循环转账）")
+                    issues.append(L("readiness.issue_incoming_loop", otherName))
                     break
                 }
             }
@@ -2538,13 +2538,13 @@ final class MonitorEngine {
 
         let targetTrim = rt.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         if targetTrim.isEmpty {
-            issues.append("未绑定收款目标钱包（请先选择已有钱包或创建并验证新冷钱包）")
+            issues.append(L("readiness.issue_no_target"))
         } else {
             let v = validateRecipient(targetTrim, baseChain: rt.baseChain, sourceAddress: rt.resolved.address, testnet: settings.testnet)
             if !v.isValid {
-                issues.append("收款目标地址无效：\(v.message)")
+                issues.append(L("readiness.issue_invalid_target", v.message))
             } else if v.isSelfTransfer {
-                issues.append("收款目标地址与源钱包相同，已拦截自转")
+                issues.append(L("readiness.issue_self_transfer"))
             } else {
                 resolvedTarget = targetTrim
                 let targetKey = normalizedAddressKey(targetTrim, baseChain: rt.baseChain)
@@ -2569,7 +2569,7 @@ final class MonitorEngine {
                         resolvedTargetLabel = otherLabel
                     }
                     if other.sweepEnabled {
-                        issues.append("目标钱包「\(otherLabel)」也开启了自动转出，存在循环转账风险")
+                        issues.append(L("readiness.issue_target_loop", otherLabel))
                         break
                     }
                 }
@@ -2588,18 +2588,18 @@ final class MonitorEngine {
         }
         if rt.config.chain == .trc20 || (rt.config.chain == .tron && rt.config.includeExtraTokensOnAutoTransfer) {
             if settings.tronFeeLimitSun == 0 {
-                issues.append("TRON 手续费上限 (fee_limit) 为 0，TRC20 合约调用将被链上拒绝，请在设置中调高（建议 ≥ 65,000,000 sun）")
+                issues.append(L("readiness.issue_tron_fee_zero"))
             }
         }
         if rt.config.chain == .erc20 {
             if let ethExtra = rt.extraHoldings.first(where: { $0.id == "native" }), ethExtra.balanceRaw.isZero {
-                warnings.append("当前地址 ETH 余额为 0，无法支付 ERC20 Gas")
+                warnings.append(L("readiness.warn_eth_zero_gas"))
             } else if rt.lastChecked != nil && !rt.ethNativeBalanceUnknown && !rt.extraHoldings.contains(where: { $0.id == "native" }) {
-                warnings.append("当前地址 ETH 余额为 0，无法支付 ERC20 Gas")
+                warnings.append(L("readiness.warn_eth_zero_gas"))
             }
         }
         if (rt.config.chain == .eth || rt.config.chain == .tron) && rt.config.includeExtraTokensOnAutoTransfer && rt.config.nativeGasReserve <= 0 && rt.config.sweepMode == .all {
-            warnings.append("建议设置原生币保底 Gas 留存，防止后续新到账代币缺少燃料")
+            warnings.append(L("readiness.warn_recommend_gas_reserve"))
         }
 
         return AutoTransferReadiness(
@@ -2728,7 +2728,7 @@ final class MonitorEngine {
                 steps: [
                     WalletGenerator.VerificationStep(
                         id: "guard",
-                        title: "配置安全检查",
+                        title: L("vault.verify.guard_title"),
                         passed: false,
                         isAdvisory: false,
                         detail: ConfigCryptoError.vaultLocked.localizedDescription
@@ -2744,10 +2744,10 @@ final class MonitorEngine {
                 steps: [
                     WalletGenerator.VerificationStep(
                         id: "guard",
-                        title: "配置安全检查",
+                        title: L("vault.verify.guard_title"),
                         passed: false,
                         isAdvisory: false,
-                        detail: "当前配置文件或钥匙串处于锁定/异常状态，已禁止写入以避免覆盖原配置：\(loadErr)"
+                        detail: L("vault.verify.guard_locked_detail", loadErr)
                     )
                 ],
                 warning: nil
@@ -2762,10 +2762,10 @@ final class MonitorEngine {
                 steps: [
                     WalletGenerator.VerificationStep(
                         id: "generate",
-                        title: "生成新钱包",
+                        title: L("vault.verify.gen_title"),
                         passed: false,
                         isAdvisory: false,
-                        detail: "密码学密钥生成失败"
+                        detail: L("vault.verify.gen_failed")
                     )
                 ],
                 warning: nil
@@ -2782,7 +2782,7 @@ final class MonitorEngine {
         }()
 
         var newWallet = WalletConfig()
-        newWallet.name = trimmedName.isEmpty ? "\(chainTag) 收款冷钱包 \(Self.makeShortTimestampFormatter().string(from: Date()))" : trimmedName
+        newWallet.name = trimmedName.isEmpty ? L("vault.verify.default_name", chainTag, Self.makeShortTimestampFormatter().string(from: Date())) : trimmedName
         newWallet.chain = generated.chain
         newWallet.mnemonic = generated.mnemonic
         newWallet.privateKey = generated.privateKeyHex
@@ -2813,10 +2813,10 @@ final class MonitorEngine {
         } catch {
             steps.append(WalletGenerator.VerificationStep(
                 id: "disk",
-                title: "本地持久化回读校验",
+                title: L("vgen.disk.title"),
                 passed: false,
                 isAdvisory: false,
-                detail: "无法读取原配置文件，已中止保存以避免覆盖：\(error.localizedDescription)"
+                detail: L("vault.verify.disk_read_orig_failed", error.localizedDescription)
             ))
             eventLog.log("error", "保存新建冷钱包失败（无法读取原配置）: \(error.localizedDescription)")
             return WalletGenerator.VerificationReport(wallet: newWallet, address: generated.address, steps: steps, warning: nil)
@@ -2828,10 +2828,10 @@ final class MonitorEngine {
         } catch {
             steps.append(WalletGenerator.VerificationStep(
                 id: "disk",
-                title: "本地持久化回读校验",
+                title: L("vgen.disk.title"),
                 passed: false,
                 isAdvisory: false,
-                detail: "写入本地配置失败：\(error.localizedDescription)"
+                detail: L("vault.verify.disk_write_failed", error.localizedDescription)
             ))
             eventLog.log("error", "保存新建冷钱包失败: \(error.localizedDescription)")
             return WalletGenerator.VerificationReport(wallet: newWallet, address: generated.address, steps: steps, warning: nil)
@@ -2882,18 +2882,18 @@ final class MonitorEngine {
                 let utxos = try await btcApi.utxos(address: generated.address)
                 chainStep = WalletGenerator.VerificationStep(
                     id: "chain",
-                    title: "链上只读连通性检查",
+                    title: L("vault.verify.chain_title"),
                     passed: true,
                     isAdvisory: true,
-                    detail: utxos.isEmpty ? "BTC 节点可达，新地址为空（0 UTXO），可安全接收" : "BTC 节点可达（已有 \(utxos.count) 个 UTXO）"
+                    detail: utxos.isEmpty ? L("vault.verify.btc_ok_empty") : L("vault.verify.btc_ok_utxos", utxos.count)
                 )
             } catch {
                 chainStep = WalletGenerator.VerificationStep(
                     id: "chain",
-                    title: "链上只读连通性检查",
+                    title: L("vault.verify.chain_title"),
                     passed: false,
                     isAdvisory: true,
-                    detail: "本地验证已全部通过，但节点暂不可达：\(error.localizedDescription)"
+                    detail: L("vault.verify.node_unreachable", error.localizedDescription)
                 )
             }
         case .eth, .erc20:
@@ -2902,44 +2902,44 @@ final class MonitorEngine {
                     let bal = try await ethApi.balance(address: ethBytes)
                     chainStep = WalletGenerator.VerificationStep(
                         id: "chain",
-                        title: "链上只读连通性检查",
+                        title: L("vault.verify.chain_title"),
                         passed: true,
                         isAdvisory: true,
-                        detail: bal.isZero ? "EVM 节点可达，新地址余额为 0 ETH，可直接接收 ETH / ERC20" : "EVM 节点可达，地址可正常查询"
+                        detail: bal.isZero ? L("vault.verify.evm_ok_empty") : L("vault.verify.evm_ok")
                     )
                 } catch {
                     chainStep = WalletGenerator.VerificationStep(
                         id: "chain",
-                        title: "链上只读连通性检查",
+                        title: L("vault.verify.chain_title"),
                         passed: false,
                         isAdvisory: true,
-                        detail: "本地验证已全部通过，但 RPC 暂不可达：\(error.localizedDescription)"
+                        detail: L("vault.verify.rpc_unreachable", error.localizedDescription)
                     )
                 }
             } else {
-                chainStep = WalletGenerator.VerificationStep(id: "chain", title: "链上只读连通性检查", passed: false, isAdvisory: true, detail: "地址解析异常")
+                chainStep = WalletGenerator.VerificationStep(id: "chain", title: L("vault.verify.chain_title"), passed: false, isAdvisory: true, detail: L("vault.verify.addr_parse_err"))
             }
         case .tron, .trc20:
             do {
                 let ov = try await tronApi.accountOverview(address: generated.address)
                 if !ov.isActivated {
-                    advisoryWarning = "新建 TRON 地址尚未激活：首笔转入 TRX 会额外扣除约 1 TRX 激活费；若直接转入 USDT (TRC20) 消耗能量约翻倍（≈13 万能量），建议先小额转入 TRX 激活。"
+                    advisoryWarning = L("vault.verify.tron_unactivated_warn")
                 }
                 chainStep = WalletGenerator.VerificationStep(
                     id: "chain",
-                    title: "链上只读连通性检查",
+                    title: L("vault.verify.chain_title"),
                     passed: true,
                     isAdvisory: true,
-                    detail: ov.isActivated ? "TRON 节点可达，地址已激活" : "TRON 节点可达，地址合法（新地址未激活，可接收首笔转入）"
+                    detail: ov.isActivated ? L("vault.verify.tron_ok_activated") : L("vault.verify.tron_ok_unactivated")
                 )
             } catch {
-                advisoryWarning = "新建 TRON 地址首笔转入 TRX 会扣除约 1 TRX 激活费；首笔直接转入 TRC20 消耗能量约翻倍。"
+                advisoryWarning = L("vault.verify.tron_unreachable_warn")
                 chainStep = WalletGenerator.VerificationStep(
                     id: "chain",
-                    title: "链上只读连通性检查",
+                    title: L("vault.verify.chain_title"),
                     passed: false,
                     isAdvisory: true,
-                    detail: "本地验证已全部通过，但 TRON 节点暂不可达：\(error.localizedDescription)"
+                    detail: L("vault.verify.tron_unreachable", error.localizedDescription)
                 )
             }
         }
@@ -2965,48 +2965,48 @@ final class MonitorEngine {
         tronFeeLimitSun: Int
     ) -> TransferEligibility {
         if hasConfigError {
-            return .unavailable(reason: "钱包配置无效，请先编辑修复")
+            return .unavailable(reason: L("elig.invalid_config"))
         }
         if !canSweep {
-            return .unavailable(reason: "仅查询钱包（无私钥），无法发起转账")
+            return .unavailable(reason: L("elig.query_only"))
         }
         if isBusy {
-            return .unavailable(reason: "正在执行转账，请稍候")
+            return .unavailable(reason: L("elig.transfer_busy"))
         }
         if !asset.isKnown {
-            return .unavailable(reason: "未识别合约或缺少小数位，暂不支持转账")
+            return .unavailable(reason: L("elig.unknown_token"))
         }
         if !asset.isNative {
             switch asset.baseChain {
             case .eth, .erc20:
                 if ETHAddress.parse(asset.contract) == nil {
-                    return .unavailable(reason: "ERC20 合约地址无效")
+                    return .unavailable(reason: L("elig.invalid_erc20"))
                 }
             case .tron, .trc20:
                 if TRONAddress.parse(asset.contract) == nil {
-                    return .unavailable(reason: "TRC20 合约地址无效")
+                    return .unavailable(reason: L("elig.invalid_trc20"))
                 }
             case .btc:
-                return .unavailable(reason: "BTC 暂不支持代币转账")
+                return .unavailable(reason: L("elig.btc_no_tokens"))
             }
         }
         if asset.balanceRaw.isZero {
-            return .unavailable(reason: "\(asset.symbol) 余额为 0")
+            return .unavailable(reason: L("elig.zero_balance", asset.symbol))
         }
         if asset.baseChain == .btc && asset.isNative && asset.balanceRaw < U256(546) {
-            return .unavailable(reason: "BTC 余额低于粉尘下限 (546 sat)")
+            return .unavailable(reason: L("elig.btc_below_dust"))
         }
         if asset.baseChain == .eth && !asset.isNative {
             if let native = nativeBalanceRaw, native.isZero {
-                return .unavailable(reason: "ETH 余额为 0，无法支付 gas 手续费")
+                return .unavailable(reason: L("elig.eth_zero_gas"))
             }
         }
         if asset.baseChain == .tron && !asset.isNative {
             if tronFeeLimitSun == 0 {
-                return .unavailable(reason: "TRON fee_limit 为 0，TRC20 合约调用将被链上拒绝，请在设置中调高")
+                return .unavailable(reason: L("elig.tron_fee_limit_zero"))
             }
             if let native = nativeBalanceRaw, native.isZero {
-                return .available(warning: "当前 TRX 余额为 0，需依赖质押/租用能量才能成功")
+                return .available(warning: L("elig.trx_zero_energy_warn"))
             }
         }
         return .available(warning: nil)
@@ -3023,37 +3023,39 @@ final class MonitorEngine {
     ) -> (isValid: Bool, message: String, isSelfTransfer: Bool) {
         let trimmed = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return (false, "请输入目标接收地址", false)
+            return (false, L("recipient.empty"), false)
         }
         let targetKey: String
         switch baseChain {
         case .btc:
             guard let parsed = BTCAddress.parseRecipient(trimmed, testnet: testnet) else {
-                return (false, "无效的 BTC \(testnet ? "测试网" : "主网")地址", false)
+                return (false, testnet ? L("recipient.invalid_btc_testnet") : L("recipient.invalid_btc_mainnet"), false)
             }
             targetKey = parsed.canonicalAddress
         case .eth:
             guard let bytes = ETHAddress.parse(trimmed) else {
-                return (false, "无效的 ETH 地址（需以 0x 开头，42 位）", false)
+                return (false, L("recipient.invalid_eth"), false)
             }
             targetKey = "0x" + Hex.encode(bytes)
         case .tron:
             guard let bytes = TRONAddress.parse(trimmed) else {
-                return (false, "无效的 TRON 地址（T… 或 41… hex）", false)
+                return (false, L("recipient.invalid_tron"), false)
             }
             targetKey = TRONAddress.hexForm(bytes)
         default:
-            return (false, "不支持的链类型", false)
+            return (false, L("recipient.unsupported_chain"), false)
         }
         let srcKey = sourceAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ""
             : TokenCatalog.canonicalAddressKey(sourceAddress, baseChain: baseChain)
         let isSelf = !srcKey.isEmpty && (targetKey == srcKey)
         if isSelf {
-            return (true, "目标地址与当前钱包相同（将产生手续费）", true)
+            return (true, L("recipient.self_transfer_fee"), true)
         }
-        let netText = (baseChain == .btc) ? (testnet ? "BTC 测试网" : "BTC 主网") : (baseChain == .eth ? "Ethereum" : "TRON")
-        return (true, "地址格式有效（\(netText)）", false)
+        let netText = (baseChain == .btc)
+            ? (testnet ? L("recipient.net_btc_testnet") : L("recipient.net_btc_mainnet"))
+            : (baseChain == .eth ? "Ethereum" : "TRON")
+        return (true, L("recipient.valid", netText), false)
     }
 
     /// Estimates network fee / Energy / Bandwidth prior to confirming a manual transfer.
@@ -3157,7 +3159,7 @@ final class MonitorEngine {
         )
         guard !ordered.isEmpty else { return [] }
         guard let rt = runtimesByID[walletID] else {
-            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "未找到该钱包") }
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: L("batch.err.wallet_not_found")) }
         }
         // Fail closed if the wallet, RPC provider, testnet flag, or dry-run mode changed
         // between UI confirmation and entering the async Task (TOCTOU guard).
@@ -3171,17 +3173,17 @@ final class MonitorEngine {
             || (expectedDecimals != nil && rt.decimals != expectedDecimals)
         if contextMismatch {
             return ordered.map {
-                BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "钱包配置、节点网络或 dry-run 模式在确认后已变更，已中止转出")
+                BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: L("batch.err.context_changed_before"))
             }
         }
         guard !isWalletOrAddressBusy(walletID: walletID, rt: rt) else {
-            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "该钱包或同地址正在执行转账，请稍候") }
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: L("batch.err.wallet_or_addr_busy")) }
         }
         guard rt.resolved.error == nil else {
-            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "钱包配置无效，无法转账") }
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: L("batch.err.invalid_config")) }
         }
         guard rt.resolved.canSweep else {
-            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "仅查询钱包（无私钥），无法发起转账") }
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: L("elig.query_only")) }
         }
         let trimmedTarget = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
         let validation = Self.validateRecipient(
@@ -3194,7 +3196,7 @@ final class MonitorEngine {
             return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: validation.message) }
         }
         guard acquireProcessLockIfNeeded() else {
-            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: "检测到另一 CryptoSweep 进程正在执行转账，请稍候重试") }
+            return ordered.map { BatchTransferOutcomeItem(id: $0.id, asset: $0.asset, outcome: nil, error: L("batch.err.other_process_busy")) }
         }
 
         let addrLock = Self.addressLockKey(baseChain: rt.baseChain, address: rt.resolved.address)
@@ -3267,7 +3269,7 @@ final class MonitorEngine {
                     id: item.id,
                     asset: item.asset,
                     outcome: nil,
-                    error: "钱包配置、节点网络或 dry-run 模式在执行期间已变更，已中止后续转出"
+                    error: L("batch.err.context_changed_during")
                 )
                 results.append(aborted)
                 onItemUpdate?(idx, aborted)
@@ -3278,7 +3280,7 @@ final class MonitorEngine {
                     id: item.id,
                     asset: item.asset,
                     outcome: nil,
-                    error: "前置以太坊交易广播结果不确定，为防止 Nonce 冲突或交易覆盖，已中止后续转出"
+                    error: L("batch.err.eth_nonce_uncertain")
                 )
                 results.append(skipped)
                 onItemUpdate?(idx, skipped)
@@ -3289,7 +3291,7 @@ final class MonitorEngine {
                     id: item.id,
                     asset: item.asset,
                     outcome: nil,
-                    error: "前置波场交易广播结果不确定，为防止能量/TRX 耗尽导致 OUT_OF_ENERGY 烧费，已中止后续转出"
+                    error: L("batch.err.tron_broadcast_uncertain")
                 )
                 results.append(skipped)
                 onItemUpdate?(idx, skipped)
@@ -3300,7 +3302,7 @@ final class MonitorEngine {
                     id: item.id,
                     asset: item.asset,
                     outcome: nil,
-                    error: "前置代币转出失败，已自动跳过原生币转出以保留 Gas/能量"
+                    error: L("batch.err.prev_token_failed_skip_native")
                 )
                 results.append(skipped)
                 onItemUpdate?(idx, skipped)
@@ -3321,7 +3323,7 @@ final class MonitorEngine {
                           testnet: initialTestnet
                       ),
                       self.config.settings.sweepDryRun == initialDryRun else {
-                    throw TransferAbortedByConfigChange(message: "钱包配置、节点网络或 dry-run 模式在广播前已变更，已中止广播")
+                    throw TransferAbortedByConfigChange(message: L("batch.err.context_changed_broadcast"))
                 }
                 attemptedRealBroadcast = true
                 itemAttemptedBroadcast = true
@@ -3337,7 +3339,7 @@ final class MonitorEngine {
                         rt: liveRT, target: trimmedTarget, symbol: item.asset.symbol,
                         plan: TxService.BTCPlan(mode: item.mode, reserveThresholdSats: btcExcess, isExcessSweep: isBtcExcess),
                         settings: config.settings, btcApi: btcApi, dryRun: initialDryRun,
-                        logTag: "转出", eventLog: eventLog,
+                        logTag: L("tx.tag.transfer"), eventLog: eventLog,
                         beforeBroadcast: manualBeforeBroadcast
                     )
                 case .eth:
@@ -3345,7 +3347,7 @@ final class MonitorEngine {
                         rt: liveRT, isToken: !item.asset.isNative, contractAddress: item.asset.contract,
                         symbol: item.asset.symbol, decimals: item.asset.decimals, target: trimmedTarget,
                         amountMode: item.mode, excessReserveRaw: reserve,
-                        ethApi: ethApi, dryRun: initialDryRun, logTag: "转出", eventLog: eventLog,
+                        ethApi: ethApi, dryRun: initialDryRun, logTag: L("tx.tag.transfer"), eventLog: eventLog,
                         nonceOverride: nextEthNonce,
                         reservedEthWei: reservedEthWei,
                         initialEthBalanceWei: initialEthBalanceWei,
@@ -3366,7 +3368,7 @@ final class MonitorEngine {
                         symbol: item.asset.symbol, decimals: item.asset.decimals, target: trimmedTarget,
                         amountMode: item.mode, excessReserveRaw: reserve,
                         settings: config.settings, tronApi: tronApi, dryRun: initialDryRun,
-                        logTag: "转出", eventLog: eventLog,
+                        logTag: L("tx.tag.transfer"), eventLog: eventLog,
                         reservedTrxSun: reservedTrxSun,
                         initialTrxBalanceSun: initialTrxBalanceSun,
                         reservedTronEnergy: reservedTronEnergy,
@@ -3396,7 +3398,7 @@ final class MonitorEngine {
                         reservedTronBandwidth = ov ? Int64.max : sum
                     }
                 default:
-                    throw engineError("不支持的链类型")
+                    throw engineError(L("mon.err.unsupported_chain"))
                 }
                 lastTxid = outcome.txid
                 if !initialDryRun {
@@ -3488,7 +3490,7 @@ final class MonitorEngine {
                     }
                 } else if let err = firstError {
                     updated.status = .error
-                    updated.lastError = "转出失败: \(err)"
+                    updated.lastError = L("mon.err.transfer_failed_prefix", err)
                 } else {
                     updated.status = restoredStatus(for: updated)
                 }
@@ -3498,8 +3500,8 @@ final class MonitorEngine {
         if anySuccess && config.settings.notifyEnabled {
             let count = results.filter(\.succeeded).count
             Notifier.shared.notify(
-                title: initialDryRun ? "CryptoSweep 模拟转出完成" : "CryptoSweep 转出已广播",
-                body: "\(rt.displayName)：完成 \(count) 笔转出 → \(Format.shortAddress(trimmedTarget))"
+                title: initialDryRun ? L("notify.transfer_dryrun.title") : L("notify.transfer_broadcast.title"),
+                body: L("notify.transfer.body", rt.displayName, count, Format.shortAddress(trimmedTarget))
             )
         }
         onStateChange?()
@@ -3517,13 +3519,13 @@ final class MonitorEngine {
     ) async throws {
         if includesTRC20 {
             if config.settings.tronFeeLimitSun == 0 {
-                throw engineError("TRON fee_limit 为 0，TRC20 合约调用必定失败，已跳过自动转账")
+                throw engineError(L("mon.err.auto_tron_fee_limit_zero"))
             }
         }
         if includesERC20, let ethAddr = rt.resolved.ethAddress {
             let ethBal = try await ethApi.balance(address: ethAddr)
             if ethBal.isZero {
-                throw engineError("ETH 余额为 0，无法支付 ERC20 Gas，已跳过自动转账")
+                throw engineError(L("mon.err.auto_eth_zero_gas"))
             }
         }
     }
@@ -3560,41 +3562,41 @@ final class MonitorEngine {
               latest.decimals == snapshot.initialDecimals,
               latest.config.enabled,
               !latest.config.isVault else {
-            throw TransferAbortedByConfigChange(message: "钱包资产配置在转账执行期间已变更、停用或删除，已中止剩余交易")
+            throw TransferAbortedByConfigChange(message: L("mon.abort.wallet_changed"))
         }
         guard config.providers == snapshot.initialProviders,
               config.settings.testnet == snapshot.initialTestnet else {
-            throw TransferAbortedByConfigChange(message: "节点 RPC 或网络模式在转账执行期间已切换，已中止剩余交易")
+            throw TransferAbortedByConfigChange(message: L("mon.abort.network_changed"))
         }
         guard config.settings.sweepDryRun == snapshot.initialDryRun else {
-            throw TransferAbortedByConfigChange(message: "dry-run 模式在转账期间已切换，已中止剩余交易")
+            throw TransferAbortedByConfigChange(message: L("mon.abort.dryrun_changed"))
         }
         let liveTarget = latest.config.targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let liveTargetKey = liveTarget.isEmpty ? "" : TokenCatalog.canonicalAddressKey(liveTarget, baseChain: latest.baseChain)
         guard liveTargetKey == snapshot.expectedTargetKey else {
-            throw TransferAbortedByConfigChange(message: "收款目标地址在转账期间已变更或解绑，已中止剩余交易")
+            throw TransferAbortedByConfigChange(message: L("mon.abort.target_changed"))
         }
         if !manual {
             guard AppConfig.lastKeychainError == nil else {
-                throw TransferAbortedByConfigChange(message: "钥匙串读取异常，已中止自动转账")
+                throw TransferAbortedByConfigChange(message: L("mon.abort.keychain_error"))
             }
             guard !AppConfig.isLocked,
                   !suppressAutoSweepLocally,
                   config.settings.autoSweepMaster
                     && latest.config.sweepEnabled
                     && config.settings.autoTransferMode == .autoBroadcast else {
-                throw TransferAbortedByConfigChange(message: "自动转账开关或执行策略在执行期间已变更，已中止剩余交易")
+                throw TransferAbortedByConfigChange(message: L("mon.abort.policy_changed"))
             }
             guard latest.config.threshold == snapshot.initialThreshold,
                   latest.config.sweepMode == snapshot.initialSweepMode,
                   latest.config.nativeGasReserve == snapshot.initialNativeGasReserve,
                   latest.config.includeExtraTokensOnAutoTransfer == snapshot.initialIncludeExtraTokens else {
-                throw TransferAbortedByConfigChange(message: "阈值或自动转账策略参数在执行期间已变更，已中止剩余交易")
+                throw TransferAbortedByConfigChange(message: L("mon.abort.params_changed"))
             }
             if !snapshot.initialDryRun && (latest.config.chain == .eth || latest.config.chain == .tron) && !latest.resolved.address.isEmpty {
                 let addrKey = Self.addressLockKey(baseChain: latest.baseChain, address: latest.resolved.address)
                 if hasBlockingSiblingTokenWallet(addressKey: addrKey, excludingWalletID: walletID) {
-                    throw TransferAbortedByConfigChange(message: "同地址存在待转出或状态未确认的代币钱包，已中止原生币转出以避免抽干 Gas/能量")
+                    throw TransferAbortedByConfigChange(message: L("mon.abort.sibling_token_blocking"))
                 }
             }
         }
@@ -3681,7 +3683,7 @@ final class MonitorEngine {
             // while tokens may still reside on the address.
             if rt.config.includeExtraTokensOnAutoTransfer && (rt.config.chain == .eth || rt.config.chain == .tron) {
                 guard rt.lastChecked != nil, rt.lastQueryError == nil, !rt.extraHoldingsDiscoveryFailed else {
-                    throw engineError("无法确认同地址附属代币余额（余额或代币发现查询失败），已中止原生币转出以避免抽干 Gas/能量")
+                    throw engineError(L("mon.err.extra_token_unconfirmed"))
                 }
             }
             // ONLY auto-transfer TokenCatalog-verified extra tokens (never arbitrary Blockscout airdrop contracts!),
@@ -3716,7 +3718,7 @@ final class MonitorEngine {
                 }
                 let below = liveMinThresholdStrict ? (livePrimaryRaw <= minThresh) : (livePrimaryRaw < minThresh)
                 if below {
-                    throw TxBelowThresholdError(message: "\(rt.displaySymbol) 实时余额已回落至触发阈值以下，取消自动转账")
+                    throw TxBelowThresholdError(message: L("tx.err.below_threshold", rt.displaySymbol, L("tx.tag.auto_transfer")))
                 }
             }
 
@@ -3737,7 +3739,7 @@ final class MonitorEngine {
                             rt: liveRT, isToken: true, contractAddress: token.contract,
                             symbol: token.symbol, decimals: token.decimals, target: target,
                             amountMode: .all, excessReserveRaw: nil,
-                            ethApi: ethApi, dryRun: dryRun, logTag: "自动转账", eventLog: eventLog,
+                            ethApi: ethApi, dryRun: dryRun, logTag: L("tx.tag.auto_transfer"), eventLog: eventLog,
                             nonceOverride: nextEthNonce,
                             reservedEthWei: reservedEthWei,
                             initialEthBalanceWei: initialEthBalanceWei,
@@ -3779,7 +3781,7 @@ final class MonitorEngine {
                             symbol: token.symbol, decimals: token.decimals, target: target,
                             amountMode: .all, excessReserveRaw: nil,
                             settings: config.settings, tronApi: tronApi, dryRun: dryRun,
-                            logTag: "自动转账", eventLog: eventLog,
+                            logTag: L("tx.tag.auto_transfer"), eventLog: eventLog,
                             reservedTrxSun: reservedTrxSun,
                             initialTrxBalanceSun: initialTrxBalanceSun,
                             reservedTronEnergy: reservedTronEnergy,
@@ -3936,12 +3938,12 @@ final class MonitorEngine {
                     onConfigChange?()
                 }
             }
-            let summaryTx = broadcastedTxids.count > 1 ? "\(broadcastedTxids.count) 笔交易（末笔 \(primaryTxid)）" : primaryTxid
+            let summaryTx = broadcastedTxids.count > 1 ? L("notify.auto_multi_tx", broadcastedTxids.count, primaryTxid) : primaryTxid
             eventLog.log("sweep", "\(dryRun ? "[dry-run] " : "")\(tag)成功 [\(updated.displayName)]: \(summaryTx)")
             if config.settings.notifyEnabled {
                 Notifier.shared.notify(
-                    title: dryRun ? "CryptoSweep 模拟自动转账完成" : "CryptoSweep 自动转账成功",
-                    body: "\(updated.displayName) 已转出：\(summaryTx)"
+                    title: dryRun ? L("notify.auto_dryrun.title") : L("notify.auto_success.title"),
+                    body: L("notify.auto_success.body", updated.displayName, summaryTx)
                 )
             }
             onStateChange?()
@@ -4075,7 +4077,7 @@ final class MonitorEngine {
                 }
             }
             updated.status = .error
-            updated.lastError = "自动转账失败: \(error.localizedDescription)"
+            updated.lastError = L("mon.err.auto_failed_prefix", error.localizedDescription)
             if !manual {
                 updated.consecutiveAutoFailures += 1
             }
@@ -4084,7 +4086,7 @@ final class MonitorEngine {
             // Circuit breaker: pause per-wallet auto-transfer after repeated consecutive failures.
             let maxFailures = max(1, config.settings.maxConsecutiveAutoTransferFailures)
             if !manual && updated.consecutiveAutoFailures >= maxFailures {
-                let pauseMsg = "连续失败 \(updated.consecutiveAutoFailures) 次已自动暂停：\(error.localizedDescription)"
+                let pauseMsg = L("mon.auto_paused_reason", updated.consecutiveAutoFailures, error.localizedDescription)
                 if let idx = config.wallets.firstIndex(where: { $0.id == walletID }) {
                     config.wallets[idx].sweepEnabled = false
                     config.wallets[idx].autoTransferPausedReason = pauseMsg
@@ -4098,13 +4100,13 @@ final class MonitorEngine {
                 eventLog.log("warn", "自动转账已熔断暂停 [\(rt.displayName)]：\(pauseMsg)")
                 if config.settings.notifyEnabled {
                     Notifier.shared.notify(
-                        title: "CryptoSweep 自动转账已熔断暂停",
+                        title: L("notify.auto_paused.title"),
                         body: "\(rt.displayName) \(pauseMsg)"
                     )
                 }
             } else if config.settings.notifyEnabled {
                 Notifier.shared.notify(
-                    title: "CryptoSweep 自动转账失败",
+                    title: L("notify.auto_failed.title"),
                     body: "\(rt.displayName): \(error.localizedDescription)"
                 )
             }
@@ -4142,7 +4144,7 @@ final class MonitorEngine {
             rt: rt, target: target, symbol: rt.resolved.symbol,
             plan: TxService.BTCPlan(mode: .all, reserveThresholdSats: reserve, isExcessSweep: isExcess),
             settings: config.settings, btcApi: btcApi, dryRun: dryRun,
-            logTag: "自动转账", eventLog: eventLog,
+            logTag: L("tx.tag.auto_transfer"), eventLog: eventLog,
             maxFeeRateSatPerVByte: manual ? nil : max(TxService.maxAutoBTCFeeRateSatPerVByte, config.settings.feeRateSatPerVByte),
             minThresholdRaw: minThresholdRaw,
             minThresholdStrict: minThresholdStrict,
@@ -4177,7 +4179,7 @@ final class MonitorEngine {
             rt: rt, isToken: isToken, contractAddress: contract,
             symbol: rt.displaySymbol, decimals: decimals, target: target,
             amountMode: .all, excessReserveRaw: reserve,
-            ethApi: ethApi, dryRun: dryRun, logTag: "自动转账", eventLog: eventLog,
+            ethApi: ethApi, dryRun: dryRun, logTag: L("tx.tag.auto_transfer"), eventLog: eventLog,
             nonceOverride: nonceOverride,
             reservedEthWei: reservedEthWei,
             initialEthBalanceWei: initialEthBalanceWei,
@@ -4234,7 +4236,7 @@ final class MonitorEngine {
             symbol: rt.resolved.symbol, decimals: decimals, target: target,
             amountMode: .all, excessReserveRaw: reserve,
             settings: config.settings, tronApi: tronApi, dryRun: dryRun,
-            logTag: "自动转账", eventLog: eventLog,
+            logTag: L("tx.tag.auto_transfer"), eventLog: eventLog,
             reservedTrxSun: reservedTrxSun,
             initialTrxBalanceSun: initialTrxBalanceSun,
             reservedTronEnergy: reservedTronEnergy,
@@ -4274,8 +4276,10 @@ final class MonitorEngine {
                 totalTriggerNotified = true
                 eventLog.log("info", String(format: "组合总价值 %@%.2f 达到提醒线 %@%.2f", sym, total, sym, trigger))
                 if config.settings.notifyEnabled {
-                    Notifier.shared.notify(title: "CryptoSweep 总值提醒",
-                                           body: String(format: "监测组合总价值 %@%.2f 已达 %@%.2f", sym, total, sym, trigger))
+                    Notifier.shared.notify(
+                        title: L("notify.total_value.title"),
+                        body: L("notify.total_value.body", sym, String(format: "%.2f", total), sym, String(format: "%.2f", trigger))
+                    )
                 }
             }
         } else {
@@ -4319,7 +4323,7 @@ final class MonitorEngine {
                                valueDisplay: $0.feeSats.map { "fee \($0) sat" })
                 }
             case .eth, .erc20:
-                guard let addr = ethAddress else { throw engineError("缺少地址") }
+                guard let addr = ethAddress else { throw engineError(L("mon.err.missing_address")) }
                 let resolvedChainId = try await ethApi.chainId()
                 if config.providers.ethRpc == startProviders.ethRpc && config.providers.ethChainId == startProviders.ethChainId {
                     detectedEvmChainId = resolvedChainId
@@ -4366,7 +4370,7 @@ final class MonitorEngine {
     private func requiredThresholdRaw(_ display: Double, decimals: Int) throws -> U256 {
         guard display > 0 else { return .zero }
         guard let raw = U256.fromDisplay(display, decimals: decimals) else {
-            throw engineError("阈值数值无效或超出范围: \(display)")
+            throw engineError(L("mon.err.invalid_threshold", display))
         }
         return raw
     }

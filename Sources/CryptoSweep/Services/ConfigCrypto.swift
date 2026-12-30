@@ -40,15 +40,6 @@ final class SecureKeyBox: @unchecked Sendable {
         }
     }
 
-    convenience init(bytes: [UInt8]) {
-        self.init(byteCount: bytes.count)
-        bytes.withUnsafeBytes { src in
-            if let srcBase = src.baseAddress, let dstBase = buffer.baseAddress, !src.isEmpty {
-                memcpy(dstBase, srcBase, src.count)
-            }
-        }
-    }
-
     convenience init(utf8Of string: String) {
         let count = string.utf8.count
         self.init(byteCount: count)
@@ -200,23 +191,23 @@ enum ConfigCryptoError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .emptyPassword:
-            return "主密码不能为空"
+            return L("vault.err.empty_password")
         case .weakPassword(let minLen):
-            return "主密码长度至少需要 \(minLen) 位字符"
+            return L("vault.err.weak_password", minLen)
         case .randomGenerationFailed:
-            return "系统安全随机数生成失败"
+            return L("vault.err.random_failed")
         case .keyDerivationFailed:
-            return "密钥派生（PBKDF2）失败"
+            return L("vault.err.kdf_failed")
         case .unsupportedEnvelope(let detail):
-            return "不支持的加密配置格式：\(detail)"
+            return L("vault.err.unsupported_envelope", detail)
         case .invalidEnvelopeEncoding:
-            return "加密配置信封格式无效或已损坏"
+            return L("vault.err.invalid_encoding")
         case .invalidPasswordOrTampered:
-            return "主密码错误，或加密配置文件已被篡改/损坏"
+            return L("vault.err.invalid_password")
         case .encryptionFailed(let detail):
-            return "加密失败：\(detail)"
+            return L("vault.err.encryption_failed", detail)
         case .vaultLocked:
-            return "配置已锁定，请先输入主密码解锁"
+            return L("vault.err.vault_locked")
         }
     }
 }
@@ -290,16 +281,16 @@ enum ConfigCrypto {
 
     static func validateHeader(_ env: EncryptedConfigEnvelope) throws {
         guard env.cryptosweepEncrypted == EncryptedConfigEnvelope.currentFormatVersion else {
-            throw ConfigCryptoError.unsupportedEnvelope("版本 \(env.cryptosweepEncrypted)")
+            throw ConfigCryptoError.unsupportedEnvelope(L("vault.err.detail.version", env.cryptosweepEncrypted))
         }
         guard env.kdf == EncryptedConfigEnvelope.kdfName else {
             throw ConfigCryptoError.unsupportedEnvelope("KDF \(env.kdf)")
         }
         guard env.cipher == EncryptedConfigEnvelope.cipherName else {
-            throw ConfigCryptoError.unsupportedEnvelope("算法 \(env.cipher)")
+            throw ConfigCryptoError.unsupportedEnvelope(L("vault.err.detail.cipher", env.cipher))
         }
         guard (EncryptedConfigEnvelope.minIterations...EncryptedConfigEnvelope.maxIterations).contains(env.iterations) else {
-            throw ConfigCryptoError.unsupportedEnvelope("迭代次数 \(env.iterations) 超出允许范围")
+            throw ConfigCryptoError.unsupportedEnvelope(L("vault.err.detail.iterations", env.iterations))
         }
         guard (1...EncryptedConfigEnvelope.maxRevision).contains(env.revision),
               isValidHeaderField(env.deviceID),
@@ -370,20 +361,20 @@ enum ConfigCrypto {
         updatedAt: Date = Date()
     ) throws -> (envelope: EncryptedConfigEnvelope, encoded: Data) {
         guard let symmetricKey = keyBox.symmetricKey() else {
-            throw ConfigCryptoError.encryptionFailed("密钥无效或已清零")
+            throw ConfigCryptoError.encryptionFailed(L("vault.err.detail.key_invalid"))
         }
         guard salt.count == EncryptedConfigEnvelope.saltLength else {
-            throw ConfigCryptoError.encryptionFailed("盐值长度无效")
+            throw ConfigCryptoError.encryptionFailed(L("vault.err.detail.salt_invalid"))
         }
         guard (EncryptedConfigEnvelope.minIterations...EncryptedConfigEnvelope.maxIterations).contains(iterations) else {
-            throw ConfigCryptoError.unsupportedEnvelope("迭代次数 \(iterations) 超出允许范围")
+            throw ConfigCryptoError.unsupportedEnvelope(L("vault.err.detail.iterations", iterations))
         }
         let nonceData = try randomBytes(count: EncryptedConfigEnvelope.nonceLength)
         let gcmNonce: AES.GCM.Nonce
         do {
             gcmNonce = try AES.GCM.Nonce(data: nonceData)
         } catch {
-            throw ConfigCryptoError.encryptionFailed("Nonce 无效")
+            throw ConfigCryptoError.encryptionFailed(L("vault.err.detail.nonce_invalid"))
         }
 
         let safeRevision = min(max(1, revision), EncryptedConfigEnvelope.maxRevision)
@@ -499,9 +490,9 @@ enum ConfigCrypto {
 
         var label: String {
             switch self {
-            case .weak: return "弱"
-            case .fair: return "中"
-            case .strong: return "强"
+            case .weak: return L("vault.strength.weak")
+            case .fair: return L("vault.strength.fair")
+            case .strong: return L("vault.strength.strong")
             }
         }
     }
@@ -615,7 +606,7 @@ enum ConfigCrypto {
     /// the remembered unlock key from Keychain. Distinguishes user cancellation from errors.
     static func authenticateOwner(reason: String) async -> BiometricAuthOutcome {
         let context = LAContext()
-        context.localizedCancelTitle = "改用主密码"
+        context.localizedCancelTitle = L("vault.bio_use_password")
         var authErr: NSError?
         let policy: LAPolicy
         if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometricsOrWatch, error: &authErr) {
@@ -623,7 +614,7 @@ enum ConfigCrypto {
         } else if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authErr) {
             policy = .deviceOwnerAuthentication
         } else {
-            return .failed(authErr?.localizedDescription ?? "当前 Mac 无法使用生物识别或系统认证")
+            return .failed(L("vault.bio_err.unavailable", authErr?.localizedDescription ?? "—"))
         }
         return await withCheckedContinuation { continuation in
             context.evaluatePolicy(policy, localizedReason: reason) { success, error in
@@ -633,23 +624,48 @@ enum ConfigCrypto {
                           laErr.code == .userCancel || laErr.code == .appCancel || laErr.code == .systemCancel || laErr.code == .userFallback {
                     continuation.resume(returning: .cancelled)
                 } else {
-                    continuation.resume(returning: .failed(error?.localizedDescription ?? "身份验证失败"))
+                    continuation.resume(returning: .failed(L("vault.bio_err.failed", error?.localizedDescription ?? "—")))
                 }
             }
         }
     }
 
-    static func queryBiometryPresentation() -> (displayName: String, systemImage: String) {
+    enum BiometryKind: Equatable {
+        case touchID
+        case faceID
+        case watchOrBiometrics
+        case passcode
+
+        var displayName: String {
+            switch self {
+            case .touchID: return L("biometry.touch_id")
+            case .faceID: return L("biometry.face_id")
+            case .watchOrBiometrics: return L("biometry.watch_or_bio")
+            case .passcode: return L("biometry.passcode")
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .touchID: return "touchid"
+            case .faceID: return "faceid"
+            case .watchOrBiometrics: return "touchid"
+            case .passcode: return "key.fill"
+            }
+        }
+    }
+
+    static func queryBiometryKind() -> BiometryKind {
         let context = LAContext()
         var err: NSError?
         if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometricsOrWatch, error: &err) {
             switch context.biometryType {
-            case .touchID: return ("触控 ID", "touchid")
-            case .faceID: return ("面容 ID", "faceid")
-            default: return ("Apple Watch / 生物识别", "touchid")
+            case .touchID: return .touchID
+            case .faceID: return .faceID
+            default: return .watchOrBiometrics
             }
         }
-        return ("系统密码", "key.fill")
+        return .passcode
     }
 }
 
@@ -703,20 +719,6 @@ final class ConfigVaultSession: @unchecked Sendable {
         lockObj.lock()
         defer { lockObj.unlock() }
         return currentRevision
-    }
-
-    var activeSaltBase64: String? {
-        lockObj.lock()
-        defer { lockObj.unlock() }
-        guard let box = keyBox, !box.isWiped else { return nil }
-        return salt.base64EncodedString()
-    }
-
-    var activeIterations: Int? {
-        lockObj.lock()
-        defer { lockObj.unlock() }
-        guard let box = keyBox, !box.isWiped else { return nil }
-        return iterations
     }
 
     /// Returns true if `envelope`'s KDF parameters (`salt` or `iterations`) differ from the active
@@ -781,13 +783,13 @@ final class ConfigVaultSession: @unchecked Sendable {
         if let override = nextRevisionOverride {
             guard (1...EncryptedConfigEnvelope.maxRevision).contains(override) else {
                 lockObj.unlock()
-                throw ConfigCryptoError.encryptionFailed("配置修订号超出允许范围")
+                throw ConfigCryptoError.encryptionFailed(L("vault.err.detail.revision_range"))
             }
             nextRev = override
         } else {
             guard self.currentRevision < EncryptedConfigEnvelope.maxRevision else {
                 lockObj.unlock()
-                throw ConfigCryptoError.encryptionFailed("配置修订号已达上限，请关闭并重新启用加密以重置修订号")
+                throw ConfigCryptoError.encryptionFailed(L("vault.err.detail.revision_max"))
             }
             nextRev = self.currentRevision + 1
         }
@@ -802,13 +804,6 @@ final class ConfigVaultSession: @unchecked Sendable {
             revision: nextRev,
             deviceID: deviceID
         )
-    }
-
-    /// Convenience wrapper sealing and committing revision in one step.
-    func encrypt(plaintext: Data, deviceID: String, nextRevisionOverride: Int? = nil) throws -> (envelope: EncryptedConfigEnvelope, encoded: Data) {
-        let res = try seal(plaintext: plaintext, deviceID: deviceID, nextRevisionOverride: nextRevisionOverride)
-        updateRevision(res.envelope.revision)
-        return res
     }
 
     /// Decrypts `envelope` using the active session key; throws if salt/iterations differ or auth fails.
@@ -921,7 +916,7 @@ struct StorageConfig: Codable, Equatable {
                     return .failed(NSError(
                         domain: NSPOSIXErrorDomain,
                         code: Int(ELOOP),
-                        userInfo: [NSLocalizedDescriptionKey: "storage.json 是无效或未挂载的符号链接: \(url.path)"]
+                        userInfo: [NSLocalizedDescriptionKey: L("vault.err.detail.storage_symlink", url.path)]
                     ))
                 }
                 return .notFound

@@ -5,6 +5,7 @@ import AppKit
 
 struct AddressLookupView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     let onAddToMonitor: (WalletConfig) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -18,12 +19,13 @@ struct AddressLookupView: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "magnifyingglass.circle.fill",
                 tint: .accentColor,
-                title: "查询地址余额",
-                subtitle: "查看 BTC / ETH / TRON 公开地址的全部持仓与 \(model.fiatCurrency.rawValue) 估值"
+                title: L("lookup.title"),
+                subtitle: L("lookup.subtitle", model.fiatCurrency.rawValue)
             ) {
                 HStack(spacing: 4) {
                     PillTag(text: "BTC", color: ChainStyle.forChain(.btc).color)
@@ -39,7 +41,7 @@ struct AddressLookupView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
-                        TextField("输入任意 BTC / ETH / TRON 地址…", text: $addressInput)
+                        TextField(L("lookup.placeholder"), text: $addressInput)
                             .font(.system(size: 12.5, design: .monospaced))
                             .textFieldStyle(.plain)
                             .focused($searchFocused)
@@ -59,7 +61,7 @@ struct AddressLookupView: View {
                                     .foregroundColor(.secondary)
                             }
                             .buttonStyle(.plain)
-                            .help("清空输入")
+                            .help(L("lookup.clear_help"))
                         }
                     }
                     .appInputChrome(focused: searchFocused, height: 30)
@@ -71,7 +73,7 @@ struct AddressLookupView: View {
                     Button {
                         pasteAndLookup()
                     } label: {
-                        Label("粘贴", systemImage: "doc.on.clipboard")
+                        Label(L("common.paste"), systemImage: "doc.on.clipboard")
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
 
@@ -81,10 +83,10 @@ struct AddressLookupView: View {
                         if isLoading {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.mini)
-                                Text("查询中")
+                                Text(L("lookup.querying"))
                             }
                         } else {
-                            Text("查询")
+                            Text(L("lookup.query"))
                         }
                     }
                     .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -93,7 +95,7 @@ struct AddressLookupView: View {
 
                 if !model.recentLookupAddresses.isEmpty && result == nil && !isLoading {
                     HStack(spacing: 6) {
-                        Text("最近")
+                        Text(L("lookup.recent"))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundColor(.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -120,7 +122,7 @@ struct AddressLookupView: View {
                 if isLoading {
                     VStack(spacing: 10) {
                         ProgressView().controlSize(.regular)
-                        Text("正在查询链上余额与 \(model.fiatCurrency.rawValue) 报价…")
+                        Text(L("lookup.loading_msg", model.fiatCurrency.rawValue))
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                     }
@@ -132,14 +134,14 @@ struct AddressLookupView: View {
                     VStack(spacing: 10) {
                         IconWell(systemName: "magnifyingglass", color: .accentColor, size: 44, iconScale: 0.45)
                         VStack(spacing: 4) {
-                            Text("输入或粘贴公开地址查看全部持仓")
+                            Text(L("lookup.empty_title"))
                                 .font(.system(size: 13.5, weight: .semibold))
-                            Text("支持自动识别 BTC / ETH / TRON 链，并汇总已知代币的 \(model.fiatCurrency.rawValue) 总价值")
+                            Text(L("lookup.empty_sub", model.fiatCurrency.rawValue))
                                 .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
                         }
-                        Text("仅向区块链节点发送公开地址，不保存也不上传私钥。")
+                        Text(L("lookup.privacy_note"))
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary.opacity(0.75))
                     }
@@ -158,12 +160,12 @@ struct AddressLookupView: View {
                         lookupTask?.cancel()
                         onAddToMonitor(res.suggestedMonitorWallet)
                     } label: {
-                        Label("加入监测", systemImage: "plus.circle.fill")
+                        Label(L("lookup.add_to_monitor"), systemImage: "plus.circle.fill")
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 }
                 Spacer()
-                Button("关闭") {
+                Button(L("common.close")) {
                     lookupTask?.cancel()
                     dismiss()
                 }
@@ -203,7 +205,7 @@ struct AddressLookupView: View {
                             HStack(spacing: 6) {
                                 PillTag(text: res.chainLabel, color: baseStyle.color)
                                 if let activated = res.isActivated, !activated {
-                                    PillTag(text: "未激活", color: .orange)
+                                    PillTag(text: L("common.unactivated"), color: .orange)
                                 }
                                 Spacer()
                                 Text(Format.dateTime(res.queriedAt))
@@ -217,7 +219,7 @@ struct AddressLookupView: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .textSelection(.enabled)
-                                CopyIconButton(textToCopy: res.address, help: "复制完整地址")
+                                CopyIconButton(textToCopy: res.address, help: L("lookup.copy_full_help"))
                                 ExplorerLinkButton(
                                     url: ExplorerURL.address(
                                         res.address,
@@ -225,7 +227,7 @@ struct AddressLookupView: View {
                                         testnet: res.isTestnet,
                                         evmChainId: res.chainId ?? model.config.providers.ethChainId
                                     ),
-                                    help: "在区块浏览器中查看该地址"
+                                    help: L("lookup.view_addr_help")
                                 )
                             }
                         }
@@ -234,11 +236,11 @@ struct AddressLookupView: View {
                     Divider()
 
                     HStack(alignment: .firstTextBaseline) {
-                        Text("总市值（已知币种 · \(res.fiat.rawValue)）")
+                        Text(L("lookup.total_known", res.fiat.rawValue))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text(res.isTestnet ? "测试网（无真实市值）" : Format.fiat(res.totalCNY, currency: res.fiat))
+                        Text(res.isTestnet ? L("lookup.testnet_no_value") : Format.fiat(res.totalCNY, currency: res.fiat))
                             .font(.system(size: res.isTestnet ? 14 : 24, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(res.isTestnet ? .secondary : .primary)
@@ -257,7 +259,7 @@ struct AddressLookupView: View {
                 // Holdings table card
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("持仓明细")
+                        Text(L("lookup.holdings_title"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundColor(.secondary)
                         PillTag(text: "\(res.holdings.count)", color: .secondary)
@@ -278,12 +280,12 @@ struct AddressLookupView: View {
                                     Text(h.symbol)
                                         .font(.system(size: 12.5, weight: .semibold))
                                     PillTag(
-                                        text: h.id == "native" ? "原生" : (res.baseChain == .tron ? "TRC20" : "ERC20"),
+                                        text: h.id == "native" ? L("common.native") : (res.baseChain == .tron ? "TRC20" : "ERC20"),
                                         color: h.id == "native" ? baseStyle.color : .secondary
                                     )
                                 }
                                 if let unitPrice = h.priceCNY {
-                                    Text("单价 " + Format.unitPrice(unitPrice, currency: res.fiat))
+                                    Text(L("common.unit_price") + Format.unitPrice(unitPrice, currency: res.fiat))
                                         .font(.system(size: 10.5, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
@@ -302,7 +304,7 @@ struct AddressLookupView: View {
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
                                 } else if !res.isTestnet {
-                                    Text("暂无报价")
+                                    Text(L("common.no_price"))
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.secondary.opacity(0.75))
                                 }
@@ -322,7 +324,7 @@ struct AddressLookupView: View {
                 if !res.unpricedItems.isEmpty {
                     DisclosureGroup(isExpanded: $showUnpriced) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("谨防空投或仿盘假币，以下资产未纳入总估值。")
+                            Text(L("lookup.unpriced_warning"))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                                 .padding(.top, 4)
@@ -352,7 +354,7 @@ struct AddressLookupView: View {
                             Image(systemName: "questionmark.diamond.fill")
                                 .font(.system(size: 12))
                                 .foregroundColor(.orange)
-                            Text("未识别 / 未定价代币（\(res.unpricedItems.count) 项，不计入总市值）")
+                            Text(L("lookup.unpriced_group", res.unpricedItems.count))
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                     }
@@ -375,7 +377,7 @@ struct AddressLookupView: View {
     private func pasteAndLookup() {
         guard let str = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !str.isEmpty else {
-            errorMessage = "剪贴板中没有文本内容"
+            errorMessage = L("common.clipboard_empty")
             return
         }
         addressInput = str
@@ -385,7 +387,7 @@ struct AddressLookupView: View {
     private func startLookup() {
         let trimmed = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            errorMessage = "请输入钱包地址"
+            errorMessage = L("lookup.err_empty")
             result = nil
             return
         }

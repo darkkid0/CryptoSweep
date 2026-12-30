@@ -46,7 +46,6 @@ struct WalletDetectionResult: Equatable {
     let hintText: String?
 
     var isRecognized: Bool { inputMode != nil && !candidates.isEmpty }
-    var isMultiChain: Bool { Set(candidates.map(\.chain)).count > 1 }
     var supportsDerivationPath: Bool {
         inputMode == .mnemonic || inputMode == .xprv
     }
@@ -71,7 +70,7 @@ enum WalletAutoDetector {
                 inputMode: nil,
                 normalizedInput: "",
                 candidates: [],
-                badgeText: "请粘贴私钥、助记词、xprv 或钱包地址",
+                badgeText: L("detect.empty_badge"),
                 hintText: nil
             )
         }
@@ -93,28 +92,28 @@ enum WalletAutoDetector {
                         inputMode: .mnemonic,
                         normalizedInput: normalized,
                         candidates: candidates,
-                        badgeText: "已识别：BIP39 助记词（\(words.count) 词）",
+                        badgeText: L("detect.mnemonic_badge", words.count),
                         hintText: trimmedPath.isEmpty
-                            ? "助记词通用于 BTC / ETH / TRON，请在下方选择钱包类型（或联网查余额识别）"
-                            : "已按自定义派生路径 \(trimmedPath) 推导"
+                            ? L("detect.mnemonic_hint_default")
+                            : L("detect.mnemonic_hint_custom_path", trimmedPath)
                     )
                 }
                 return WalletDetectionResult(
-                    sourceKind: .unknown(reason: "派生路径无效"),
+                    sourceKind: .unknown(reason: L("detect.reason_invalid_path")),
                     inputMode: .mnemonic,
                     normalizedInput: normalized,
                     candidates: [],
-                    badgeText: "无法按派生路径「\(trimmedPath)」推导",
-                    hintText: "留空使用默认路径，或填写如 m/84'/0'/0'/0/0"
+                    badgeText: L("detect.bad_path_badge", trimmedPath),
+                    hintText: L("detect.bad_path_hint")
                 )
             }
             return WalletDetectionResult(
-                sourceKind: .unknown(reason: "助记词校验未通过"),
+                sourceKind: .unknown(reason: L("detect.mnemonic_invalid")),
                 inputMode: nil,
                 normalizedInput: normalized,
                 candidates: [],
-                badgeText: "助记词校验未通过",
-                hintText: "请检查单词拼写或确认词数为 12 / 15 / 18 / 21 / 24 词"
+                badgeText: L("detect.mnemonic_invalid"),
+                hintText: L("detect.mnemonic_invalid_hint")
             )
         }
 
@@ -122,11 +121,11 @@ enum WalletAutoDetector {
         if trimmed.hasPrefix("xprv") || trimmed.hasPrefix("tprv") {
             guard let parsed = ExtendedKey.parse(trimmed), parsed.privateKey != nil else {
                 return WalletDetectionResult(
-                    sourceKind: .unknown(reason: "xprv 格式无效"),
+                    sourceKind: .unknown(reason: L("detect.xprv_invalid")),
                     inputMode: nil,
                     normalizedInput: trimmed,
                     candidates: [],
-                    badgeText: "xprv 格式无效",
+                    badgeText: L("detect.xprv_invalid"),
                     hintText: nil
                 )
             }
@@ -136,12 +135,12 @@ enum WalletAutoDetector {
             } else {
                 guard let d = parsed.derive(path: trimmedPath), d.privateKey != nil else {
                     return WalletDetectionResult(
-                        sourceKind: .unknown(reason: "xprv 派生路径无效"),
+                        sourceKind: .unknown(reason: L("detect.xprv_bad_path_reason")),
                         inputMode: .xprv,
                         normalizedInput: trimmed,
                         candidates: [],
-                        badgeText: "无法按相对路径「\(trimmedPath)」派生",
-                        hintText: "留空直接使用 xprv 本身，或填写相对路径如 0/0"
+                        badgeText: L("detect.xprv_bad_path_badge", trimmedPath),
+                        hintText: L("detect.xprv_bad_path_hint")
                     )
                 }
                 derived = d
@@ -151,28 +150,28 @@ enum WalletAutoDetector {
             let hint: String
             if isTestnetKey != testnet {
                 hint = isTestnetKey
-                    ? "检测到 tprv 测试网扩展私钥，如用于 BTC 请先在设置中开启「使用测试网地址」"
-                    : "检测到 xprv 主网扩展私钥，如用于 BTC 请在设置中关闭「使用测试网地址」"
+                    ? L("detect.tprv_testnet_hint")
+                    : L("detect.xprv_mainnet_hint")
             } else {
-                hint = "请在下方选择对应的钱包类型与链"
+                hint = L("detect.select_type_hint")
             }
             return WalletDetectionResult(
                 sourceKind: .xprv,
                 inputMode: .xprv,
                 normalizedInput: trimmed,
                 candidates: candidates,
-                badgeText: isTestnetKey ? "已识别：tprv 测试网扩展私钥" : "已识别：xprv 扩展私钥",
+                badgeText: isTestnetKey ? L("detect.tprv_badge") : L("detect.xprv_badge"),
                 hintText: hint
             )
         }
         if trimmed.hasPrefix("xpub") || trimmed.hasPrefix("tpub") {
             return WalletDetectionResult(
-                sourceKind: .unknown(reason: "不支持 xpub"),
+                sourceKind: .unknown(reason: L("detect.xpub_reason")),
                 inputMode: nil,
                 normalizedInput: trimmed,
                 candidates: [],
-                badgeText: "检测到扩展公钥 (xpub/tpub)",
-                hintText: "当前仅支持导入 xprv 私钥或单个钱包地址（仅查询）"
+                badgeText: L("detect.xpub_badge"),
+                hintText: L("detect.xpub_hint")
             )
         }
 
@@ -197,17 +196,17 @@ enum WalletAutoDetector {
                 address: recipientBTC.canonicalAddress,
                 derivationPath: "",
                 title: "Bitcoin · \(label)",
-                subtitle: "仅查询（无私钥）"
+                subtitle: L("detect.query_only_sub")
             )
             let mismatchHint: String? = (isTestnetAddr != testnet)
-                ? (isTestnetAddr ? "当前为测试网地址，请确认设置中已开启「使用测试网地址」" : "当前为主网地址，但设置中已开启「使用测试网地址」")
+                ? (isTestnetAddr ? L("detect.btc_addr_testnet_hint") : L("detect.btc_addr_mainnet_hint"))
                 : nil
             return WalletDetectionResult(
                 sourceKind: .btcAddress(isTestnetPrefix: isTestnetAddr),
                 inputMode: .addressOnly,
                 normalizedInput: recipientBTC.canonicalAddress,
                 candidates: [candidate],
-                badgeText: "已识别：Bitcoin \(label) 地址（仅查询）",
+                badgeText: L("detect.btc_addr_badge", label),
                 hintText: mismatchHint
             )
         }
@@ -223,7 +222,7 @@ enum WalletAutoDetector {
                     address: checksum,
                     derivationPath: "",
                     title: "Ethereum (ETH)",
-                    subtitle: "原生 ETH · 仅查询"
+                    subtitle: L("detect.eth_native_query_sub")
                 ),
                 WalletCandidate(
                     id: "erc20",
@@ -232,8 +231,8 @@ enum WalletAutoDetector {
                     token: .usdt,
                     address: checksum,
                     derivationPath: "",
-                    title: "ERC20 代币（默认 USDT）",
-                    subtitle: "以太坊代币 · 仅查询"
+                    title: L("detect.erc20_title"),
+                    subtitle: L("detect.erc20_query_sub")
                 ),
             ]
             return WalletDetectionResult(
@@ -241,8 +240,8 @@ enum WalletAutoDetector {
                 inputMode: .addressOnly,
                 normalizedInput: checksum,
                 candidates: candidates,
-                badgeText: "已识别：Ethereum 生态地址（仅查询）",
-                hintText: "请选择监测原生 ETH 或 ERC20 代币"
+                badgeText: L("detect.eth_addr_badge"),
+                hintText: L("detect.eth_addr_hint")
             )
         }
 
@@ -257,7 +256,7 @@ enum WalletAutoDetector {
                     address: base58,
                     derivationPath: "",
                     title: "TRON (TRX)",
-                    subtitle: "原生 TRX · 仅查询"
+                    subtitle: L("detect.tron_native_query_sub")
                 ),
                 WalletCandidate(
                     id: "trc20",
@@ -266,8 +265,8 @@ enum WalletAutoDetector {
                     token: .tronUsdt,
                     address: base58,
                     derivationPath: "",
-                    title: "TRC20 代币（默认 USDT）",
-                    subtitle: "波场代币 · 仅查询"
+                    title: L("detect.trc20_title"),
+                    subtitle: L("detect.trc20_query_sub")
                 ),
             ]
             return WalletDetectionResult(
@@ -275,8 +274,8 @@ enum WalletAutoDetector {
                 inputMode: .addressOnly,
                 normalizedInput: base58,
                 candidates: candidates,
-                badgeText: "已识别：TRON 生态地址（仅查询）",
-                hintText: "请选择监测原生 TRX 或 TRC20 代币"
+                badgeText: L("detect.tron_addr_badge"),
+                hintText: L("detect.tron_addr_hint")
             )
         }
 
@@ -290,17 +289,17 @@ enum WalletAutoDetector {
                let pub = Secp256k1.publicKey(fromPrivate: key) {
                 let isTestnetPrefix = payload[0] == 0xef
                 let candidates = btcCandidates(from: pub, compressed: isCompressed, path: "", testnet: testnet)
-                let compLabel = isCompressed ? "压缩" : "非压缩，仅 P2PKH"
+                let compLabel = isCompressed ? L("detect.wif_compressed") : L("detect.wif_uncompressed")
                 let mismatchHint: String? = (isTestnetPrefix != testnet)
-                    ? (isTestnetPrefix ? "检测到测试网 WIF，建议在设置中开启「使用测试网地址」" : "检测到主网 WIF，但当前设置已开启测试网")
+                    ? (isTestnetPrefix ? L("detect.wif_testnet_hint") : L("detect.wif_mainnet_hint"))
                     : nil
                 return WalletDetectionResult(
                     sourceKind: .btcWIF(compressed: isCompressed, isTestnetPrefix: isTestnetPrefix),
                     inputMode: .privateKey,
                     normalizedInput: trimmed,
                     candidates: candidates,
-                    badgeText: "已识别：Bitcoin WIF 私钥（\(compLabel)）",
-                    hintText: mismatchHint ?? (isCompressed ? "已自动锁定 BTC，请选择地址类型（默认 P2WPKH）" : "已自动锁定 BTC P2PKH")
+                    badgeText: L("detect.wif_badge", compLabel),
+                    hintText: mismatchHint ?? (isCompressed ? L("detect.wif_hint_compressed") : L("detect.wif_hint_uncompressed"))
                 )
             }
         }
@@ -322,18 +321,18 @@ enum WalletAutoDetector {
                 inputMode: .privateKey,
                 normalizedInput: strippedHex.lowercased(),
                 candidates: candidates,
-                badgeText: "已识别：64 位 secp256k1 私钥",
-                hintText: "BTC / ETH / TRON 共用此私钥格式，请在下方选择钱包类型（或点「联网查余额识别」）"
+                badgeText: L("detect.hex_priv_badge"),
+                hintText: L("detect.hex_priv_hint")
             )
         }
 
         return WalletDetectionResult(
-            sourceKind: .unknown(reason: "无法识别格式"),
+            sourceKind: .unknown(reason: L("detect.unknown_reason")),
             inputMode: nil,
             normalizedInput: trimmed,
             candidates: [],
-            badgeText: "无法识别输入格式",
-            hintText: "支持：私钥 (WIF / 64 位 hex)、BIP39 助记词、xprv、BTC / ETH / TRON 地址"
+            badgeText: L("detect.unknown_badge"),
+            hintText: L("detect.unknown_hint")
         )
     }
 
@@ -494,7 +493,7 @@ enum WalletAutoDetector {
                         updated[i].estimatedCNY = display * p
                     }
                 } else {
-                    updated[i].detectedBalance = "查询失败"
+                    updated[i].detectedBalance = L("detect.probe_failed")
                 }
             case .eth:
                 if let wei = ethNativeBal {
@@ -507,7 +506,7 @@ enum WalletAutoDetector {
                         updated[i].estimatedCNY = display * p
                     }
                 } else {
-                    updated[i].detectedBalance = "查询失败"
+                    updated[i].detectedBalance = L("detect.probe_failed")
                 }
             case .erc20:
                 if let tok = ethBestToken {
@@ -528,9 +527,9 @@ enum WalletAutoDetector {
                     updated[i].token = tokConfig
                     tokenOverrideERC20 = tokConfig
                 } else if ethTokensQueried {
-                    updated[i].detectedBalance = (ethChainMeta?.chainId ?? 1) == 1 ? "0 ERC20" : "需指定合约"
+                    updated[i].detectedBalance = (ethChainMeta?.chainId ?? 1) == 1 ? "0 ERC20" : L("detect.probe_need_contract")
                 } else {
-                    updated[i].detectedBalance = "查询失败"
+                    updated[i].detectedBalance = L("detect.probe_failed")
                 }
             case .tron:
                 if let overview = tronOverview {
@@ -539,12 +538,12 @@ enum WalletAutoDetector {
                     updated[i].isActivated = overview.isActivated
                     updated[i].detectedBalance = overview.trxSun > 0
                         ? String(format: "%.6g TRX", display)
-                        : (overview.isActivated ? "0 TRX（已激活）" : "0 TRX")
+                        : (overview.isActivated ? L("detect.probe_zero_trx_activated") : "0 TRX")
                     if !testnet, overview.trxSun > 0, let p = prices["tron"] {
                         updated[i].estimatedCNY = display * p
                     }
                 } else {
-                    updated[i].detectedBalance = "查询失败"
+                    updated[i].detectedBalance = L("detect.probe_failed")
                 }
             case .trc20:
                 if let tok = trcBestToken {
@@ -567,7 +566,7 @@ enum WalletAutoDetector {
                     updated[i].isActivated = overview.isActivated
                     updated[i].detectedBalance = "0 TRC20"
                 } else {
-                    updated[i].detectedBalance = "查询失败"
+                    updated[i].detectedBalance = L("detect.probe_failed")
                 }
             }
         }
@@ -590,12 +589,12 @@ enum WalletAutoDetector {
         let best = funded.first ?? activated.first
         let summaryHint: String
         if let best, !funded.isEmpty {
-            let extra = funded.count > 1 ? "（共检测到 \(funded.count) 项有余额资产，监测后将合并计入总市值）" : ""
-            summaryHint = "已根据链上余额自动选择：\(best.title)\(extra)"
+            let extra = funded.count > 1 ? L("detect.probe_multi_funded_extra", funded.count) : ""
+            summaryHint = L("detect.probe_auto_selected", best.title, extra)
         } else if let best {
-            summaryHint = "未检测到余额，但 \(best.title) 已在链上激活，已自动选中"
+            summaryHint = L("detect.probe_auto_activated", best.title)
         } else {
-            summaryHint = "所选候选地址暂未查到余额或激活记录，请手动确认钱包类型"
+            summaryHint = L("detect.probe_none_found")
         }
         return (sorted, best?.id, tokenOverrideERC20, tokenOverrideTRC20, summaryHint)
     }
@@ -607,9 +606,9 @@ enum WalletAutoDetector {
         let coin = testnet ? "1'" : "0'"
         if customPath.isEmpty {
             let btcSpecs: [(BTCAddressType, String, String)] = [
-                (.p2wpkh, "m/84'/\(coin)/0'/0/0", "原生隔离见证"),
-                (.p2shP2wpkh, "m/49'/\(coin)/0'/0/0", "兼容隔离见证"),
-                (.p2pkh, "m/44'/\(coin)/0'/0/0", "传统地址"),
+                (.p2wpkh, "m/84'/\(coin)/0'/0/0", L("detect.btc_native_segwit")),
+                (.p2shP2wpkh, "m/49'/\(coin)/0'/0/0", L("detect.btc_nested_segwit")),
+                (.p2pkh, "m/44'/\(coin)/0'/0/0", L("detect.btc_legacy")),
             ]
             for (type, path, desc) in btcSpecs {
                 if let d = master.derive(path: path),
@@ -632,12 +631,12 @@ enum WalletAutoDetector {
                 out.append(WalletCandidate(
                     id: "eth", chain: .eth, btcAddressType: nil, token: nil,
                     address: addr, derivationPath: "m/44'/60'/0'/0/0",
-                    title: "Ethereum (ETH)", subtitle: "主币 · m/44'/60'/0'/0/0"
+                    title: "Ethereum (ETH)", subtitle: "\(L("detect.native_coin")) · m/44'/60'/0'/0/0"
                 ))
                 out.append(WalletCandidate(
                     id: "erc20", chain: .erc20, btcAddressType: nil, token: .usdt,
                     address: addr, derivationPath: "m/44'/60'/0'/0/0",
-                    title: "ERC20 代币（默认 USDT）", subtitle: "以太坊代币 · m/44'/60'/0'/0/0"
+                    title: L("detect.erc20_title"), subtitle: "\(L("detect.eth_token")) · m/44'/60'/0'/0/0"
                 ))
             }
             if let tronD = master.derive(path: "m/44'/195'/0'/0/0"),
@@ -645,12 +644,12 @@ enum WalletAutoDetector {
                 out.append(WalletCandidate(
                     id: "tron", chain: .tron, btcAddressType: nil, token: nil,
                     address: addr, derivationPath: "m/44'/195'/0'/0/0",
-                    title: "TRON (TRX)", subtitle: "主币 · m/44'/195'/0'/0/0"
+                    title: "TRON (TRX)", subtitle: "\(L("detect.native_coin")) · m/44'/195'/0'/0/0"
                 ))
                 out.append(WalletCandidate(
                     id: "trc20", chain: .trc20, btcAddressType: nil, token: .tronUsdt,
                     address: addr, derivationPath: "m/44'/195'/0'/0/0",
-                    title: "TRC20 代币（默认 USDT）", subtitle: "波场代币 · m/44'/195'/0'/0/0"
+                    title: L("detect.trc20_title"), subtitle: "\(L("detect.tron_token")) · m/44'/195'/0'/0/0"
                 ))
             }
             return out
@@ -674,23 +673,23 @@ enum WalletAutoDetector {
         out.append(WalletCandidate(
             id: "eth", chain: .eth, btcAddressType: nil, token: nil,
             address: ethAddr, derivationPath: path,
-            title: "Ethereum (ETH)", subtitle: "以太坊主币\(pathSuffix)"
+            title: "Ethereum (ETH)", subtitle: "\(L("detect.eth_native_coin"))\(pathSuffix)"
         ))
         out.append(WalletCandidate(
             id: "erc20", chain: .erc20, btcAddressType: nil, token: .usdt,
             address: ethAddr, derivationPath: path,
-            title: "ERC20 代币（默认 USDT）", subtitle: "以太坊代币\(pathSuffix)"
+            title: L("detect.erc20_title"), subtitle: "\(L("detect.eth_token"))\(pathSuffix)"
         ))
         if let tronAddr = TRONAddress.toBase58Check(TRONAddress.rawAddress21(fromPublicKey: pub)) {
             out.append(WalletCandidate(
                 id: "tron", chain: .tron, btcAddressType: nil, token: nil,
                 address: tronAddr, derivationPath: path,
-                title: "TRON (TRX)", subtitle: "波场主币\(pathSuffix)"
+                title: "TRON (TRX)", subtitle: "\(L("detect.tron_native_coin"))\(pathSuffix)"
             ))
             out.append(WalletCandidate(
                 id: "trc20", chain: .trc20, btcAddressType: nil, token: .tronUsdt,
                 address: tronAddr, derivationPath: path,
-                title: "TRC20 代币（默认 USDT）", subtitle: "波场代币\(pathSuffix)"
+                title: L("detect.trc20_title"), subtitle: "\(L("detect.tron_token"))\(pathSuffix)"
             ))
         }
         return out
@@ -703,8 +702,8 @@ enum WalletAutoDetector {
         testnet: Bool
     ) -> [WalletCandidate] {
         let types: [(BTCAddressType, String)] = compressed
-            ? [(.p2wpkh, "原生隔离见证"), (.p2shP2wpkh, "兼容隔离见证"), (.p2pkh, "传统地址")]
-            : [(.p2pkh, "非压缩传统地址")]
+            ? [(.p2wpkh, L("detect.btc_native_segwit")), (.p2shP2wpkh, L("detect.btc_nested_segwit")), (.p2pkh, L("detect.btc_legacy"))]
+            : [(.p2pkh, L("detect.btc_uncompressed_legacy"))]
         let suffix = path.isEmpty ? "" : " · \(path)"
         return types.compactMap { (type, desc) in
             let hash = BTCAddress.hash160(forPublicKey: pub, type: type, compressed: compressed)

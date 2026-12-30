@@ -31,7 +31,7 @@ final class TronApi {
 
     private func url(_ path: String) throws -> URL {
         guard let u = URL(string: base + path) else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRON API URL 无效: \(path)"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.invalid_url", path)])
         }
         return u
     }
@@ -57,14 +57,14 @@ final class TronApi {
     /// Parses a TRONGrid `/v1/accounts/{base58}` JSON response into native TRX + all TRC-20 balances.
     static func parseAccountOverview(data: Data) throws -> AccountOverview {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRX 余额响应解析失败"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trx_parse_failed")])
         }
         if let success = json["success"] as? Bool, !success {
-            let err = json["error"] as? String ?? "请求失败"
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRX 余额查询失败: \(err)"])
+            let err = json["error"] as? String ?? L("api.tron.request_failed")
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trx_query_failed", err)])
         }
         guard let arr = json["data"] as? [[String: Any]] else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRX 余额响应格式无效"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trx_format_invalid")])
         }
         guard let first = arr.first else {
             return AccountOverview(trxSun: 0, isActivated: false, trc20Balances: [])
@@ -72,7 +72,7 @@ final class TronApi {
         var trxSun: UInt64 = 0
         if let bal = first["balance"] as? NSNumber {
             guard bal.int64Value >= 0 else {
-                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRX 余额响应为负数"])
+                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trx_negative")])
             }
             trxSun = UInt64(bal.int64Value)
         }
@@ -114,7 +114,7 @@ final class TronApi {
     /// empty results, or non-32-byte ABI return values so revert data can never be misread as a balance.
     static func parseTRC20BalanceResponse(data: Data) throws -> U256 {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 余额响应解析失败"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trc20_parse_failed")])
         }
         if let resultDict = json["result"] as? [String: Any] {
             let ok = resultDict["result"] as? Bool
@@ -122,30 +122,30 @@ final class TronApi {
             let rawCode = (resultDict["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let hasErrorCode = !(rawCode?.isEmpty ?? true) && rawCode?.uppercased() != "SUCCESS"
             if ok == false || !(rawMsg?.isEmpty ?? true) || hasErrorCode {
-                let decodedMsg = Self.decodeNodeMessage(rawMsg) ?? rawCode ?? "未知错误"
-                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 余额查询失败: \(decodedMsg)"])
+                let decodedMsg = Self.decodeNodeMessage(rawMsg) ?? rawCode ?? L("net.err.unknown")
+                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trc20_query_failed", decodedMsg)])
             }
         }
         if let tx = json["transaction"] as? [String: Any],
            let retArr = tx["ret"] as? [[String: Any]] {
             for retItem in retArr {
                 if let retStatus = retItem["ret"] as? String, retStatus.uppercased() == "FAILED" {
-                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 余额查询在 TVM 回滚 (FAILED)"])
+                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trc20_tvm_failed")])
                 }
                 if let contractRet = retItem["contractRet"] as? String, contractRet.uppercased() != "SUCCESS" {
-                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 余额查询返回异常状态: \(contractRet)"])
+                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trc20_abnormal_ret", contractRet)])
                 }
             }
         }
         guard let constantResult = json["constant_result"] as? [String],
               let first = constantResult.first else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 余额响应缺少 constant_result"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trc20_missing_result")])
         }
         var hex = first.trimmingCharacters(in: .whitespacesAndNewlines)
         if hex.hasPrefix("0x") || hex.hasPrefix("0X") { hex.removeFirst(2) }
         // ABI-encoded uint256 balanceOf(address) is strictly 32 bytes (64 hex chars).
         guard hex.count == 64, let value = U256(hex: hex) else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 余额返回值长度或格式无效"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.trc20_invalid_len")])
         }
         return value
     }
@@ -213,13 +213,13 @@ final class TronApi {
     /// Queries Energy and Bandwidth resources via `/wallet/getaccountresource` (read-only).
     func accountResource(address: String) async throws -> AccountResource {
         guard let raw21 = TRONAddress.parse(address) else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRON 地址无效"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.invalid_address")])
         }
         let body: [String: Any] = ["address": Hex.encode(raw21)]
         let reqData = try JSONSerialization.data(withJSONObject: body)
         let data = try await HTTP.postJSON(try url("/wallet/getaccountresource"), body: reqData, headers: authHeaders, retryable: true)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRON 资源响应解析失败"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.resource_parse_failed")])
         }
         func int64Field(_ key: String) -> Int64 {
             max(0, (json[key] as? NSNumber)?.int64Value ?? 0)
@@ -246,7 +246,7 @@ final class TronApi {
     /// 32-zero-byte return value on successful transfers.
     static func parseTRC20EnergySimulation(data: Data, contract21: [UInt8]) throws -> Int64 {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 能量预估响应解析失败"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.sim_parse_failed")])
         }
         if let resultDict = json["result"] as? [String: Any] {
             let ok = resultDict["result"] as? Bool
@@ -254,18 +254,18 @@ final class TronApi {
             let rawCode = (resultDict["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let hasErrorCode = !(rawCode?.isEmpty ?? true) && rawCode?.uppercased() != "SUCCESS"
             if ok == false || !(rawMsg?.isEmpty ?? true) || hasErrorCode {
-                let decodedMsg = Self.decodeNodeMessage(rawMsg) ?? rawCode ?? "合约模拟执行失败"
-                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 模拟转出被拒: \(decodedMsg)"])
+                let decodedMsg = Self.decodeNodeMessage(rawMsg) ?? rawCode ?? L("api.tron.sim_exec_failed")
+                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.sim_rejected", decodedMsg)])
             }
         }
         if let tx = json["transaction"] as? [String: Any],
            let retArr = tx["ret"] as? [[String: Any]] {
             for retItem in retArr {
                 if let retStatus = retItem["ret"] as? String, retStatus.uppercased() == "FAILED" {
-                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 合约模拟执行失败 (FAILED)"])
+                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.sim_failed_status")])
                 }
                 if let contractRet = retItem["contractRet"] as? String, contractRet.uppercased() != "SUCCESS" {
-                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 合约模拟返回异常状态: \(contractRet)"])
+                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.sim_abnormal_ret", contractRet)])
                 }
             }
         }
@@ -290,7 +290,7 @@ final class TronApi {
             if trimmed.hasPrefix("0x") { trimmed.removeFirst(2) }
             // Solidity Error(string) (0x08c379a0) or Panic(uint256) (0x4e487b71) revert payload.
             if trimmed.hasPrefix("08c379a0") || trimmed.hasPrefix("4e487b71") {
-                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 合约模拟返回 Revert 错误负载，已中止转出"])
+                throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.sim_revert_payload")])
             }
             // Standard TRC-20 bool return: reject 32 zero bytes UNLESS it is mainnet USDT-TRC20
             // (known non-returning Solidity 0.4.25 quirk) OR a Transfer event log was emitted.
@@ -298,13 +298,13 @@ final class TronApi {
                 let contractHex = TRONAddress.hexForm(contract21).lowercased()
                 let isKnownZeroReturnUSDT = (contractHex == Self.mainnetTronUsdtHex)
                 if !isKnownZeroReturnUSDT && !emittedTransferLog {
-                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 transfer 模拟返回 false 且未产生 Transfer 事件，已中止转出"])
+                    throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.sim_false_no_event")])
                 }
             }
         }
 
         guard let energyUsed = (json["energy_used"] as? NSNumber)?.int64Value, energyUsed > 0 else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "TRC20 能量预估缺少 energy_used 字段"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.sim_missing_energy")])
         }
         return energyUsed
     }
@@ -361,12 +361,12 @@ final class TronApi {
         let data = try await HTTP.getJSON(try url("/wallet/getnowblock"), headers: authHeaders)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let blockIDHex = json["blockID"] as? String else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "区块信息响应解析失败"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.block_parse_failed")])
         }
         var hex = blockIDHex
         if hex.hasPrefix("0x") || hex.hasPrefix("0X") { hex.removeFirst(2) }
         guard let idBytes = Hex.decode(hex), let ref = TronTx.RefBlock.fromBlockID(idBytes) else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "blockID 格式无效"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.invalid_block_id")])
         }
         return ref
     }
@@ -383,7 +383,7 @@ final class TronApi {
             beforeSend: beforeSend
         )
         guard let json = try JSONSerialization.jsonObject(with: resp) as? [String: Any] else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "广播响应解析失败"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.broadcast_parse_failed")])
         }
         if let result = json["result"] as? Bool, result {
             if let txid = json["txid"] as? String, !txid.isEmpty { return txid }
@@ -392,10 +392,10 @@ final class TronApi {
         }
         if (json["result"] as? Bool) == false || json["code"] != nil || json["message"] != nil {
             let message = Self.decodeNodeMessage(json["message"] as? String)
-                ?? (json["code"] as? String) ?? "未知错误"
+                ?? (json["code"] as? String) ?? L("net.err.unknown")
             let code = json["code"] as? String
             let detail = (code != nil && code != message) ? "\(code!): \(message)" : message
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "广播被拒绝: \(detail)"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.broadcast_rejected", detail)])
         }
         if let txid = json["txid"] as? String, !txid.isEmpty {
             return txid
@@ -403,7 +403,7 @@ final class TronApi {
         if let txID = json["txID"] as? String, !txID.isEmpty {
             return txID
         }
-        throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "广播响应无 txid"])
+        throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.tron.broadcast_missing_txid")])
     }
 
     /// TRON full nodes often return `message` as hex-encoded ASCII/UTF-8.
@@ -423,7 +423,7 @@ final class TronApi {
         let data = try await HTTP.getJSON(try url("/v1/accounts/\(address)/transactions?limit=\(limit)"), headers: authHeaders)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = json["data"] as? [[String: Any]] else {
-            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "历史响应解析失败"])
+            throw NSError(domain: "TronApi", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.common.history_parse_failed")])
         }
         var out: [ExplorerTx] = []
         for item in items {

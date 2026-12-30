@@ -50,11 +50,6 @@ struct EthereumTx {
         let body = RLP.encodeList(contents: contents)
         return [0x02] + body
     }
-
-    /// Estimated fee in wei for this tx at the given max fee.
-    var maxFeeWei: U256 {
-        U256(gasLimit).multipliedFull(U256(maxFeePerGas)).1
-    }
 }
 
 /// ERC-20 call data builders.

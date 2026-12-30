@@ -3,24 +3,47 @@
 [![macOS 13+](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple)](https://www.apple.com/macos/)
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#核心功能)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.2.0-blue.svg)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](CHANGELOG.md)
 
-轻量级、**零第三方依赖**的纯 Swift macOS 菜单栏加密钱包监控、资产查询与安全自动转账工具。原生适配 macOS 13+（Apple Silicon `arm64`），支持 **BTC / ETH（及 Arbitrum / Base / Optimism / Polygon / BNB Chain 等 EVM）/ TRON (TRC20)** 多链资产实时估值、向导式安全转出、达阈值自动转账，以及可选的 **AES-256-GCM 本地整文件加密与 iCloud Drive 密文同步**。查看完整变更记录请见 [更新日志 (CHANGELOG.md)](CHANGELOG.md)。
+<p align="center">
+  <strong>简体中文</strong> ·
+  <a href="docs/i18n/README.zh-Hant.md">繁體中文</a> ·
+  <a href="docs/i18n/README.en.md">English</a> ·
+  <a href="docs/i18n/README.ja.md">日本語</a> ·
+  <a href="docs/i18n/README.ko.md">한국어</a> ·
+  <a href="docs/i18n/README.es.md">Español</a> ·
+  <a href="docs/i18n/README.fr.md">Français</a><br />
+  <a href="docs/i18n/README.de.md">Deutsch</a> ·
+  <a href="docs/i18n/README.pt-BR.md">Português (Brasil)</a> ·
+  <a href="docs/i18n/README.ru.md">Русский</a> ·
+  <a href="docs/i18n/README.it.md">Italiano</a> ·
+  <a href="docs/i18n/README.vi.md">Tiếng Việt</a> ·
+  <a href="docs/i18n/README.tr.md">Türkçe</a> ·
+  <a href="docs/i18n/README.id.md">Bahasa Indonesia</a>
+</p>
+
+轻量级、**零第三方依赖**的纯 Swift macOS 菜单栏加密钱包监控、资产查询与安全自动转账工具。原生适配 macOS 13+（Apple Silicon `arm64`），支持 **BTC / ETH（及 Arbitrum / Base / Optimism / Polygon / BNB Chain 等 EVM）/ TRON (TRC20)** 多链资产实时估值、向导式安全转出、达阈值自动转账、**14 种主流语言独立语言包热切换**、**GitHub 自动检查更新与可选一键原子更新（零残留清理旧版本）**，以及可选的 **AES-256-GCM 本地整文件加密与 iCloud Drive 密文同步**。查看完整变更记录请见 [更新日志 (CHANGELOG.md)](CHANGELOG.md)。
 
 ---
 
 ## 界面预览
 
 <p align="center">
-  <img src="./docs/screenshots/popover.jpg" alt="CryptoSweep 菜单栏主面板" width="420" />
+  <img src="./docs/screenshots/popover.jpg" alt="CryptoSweep v1.3.0 菜单栏主面板" width="380" />
 </p>
 
-> 主面板采用原生 macOS 13+ 毛玻璃与卡片视觉规范（含自定义应用图标 `AppIcon.icns`）：顶部展示总资产估值（CNY / USD）、多币种持仓占比条与自动转账总开关，卡片式钱包列表支持自适应高度、拖拽排序 / 按链分组、副持仓汇总、一键复制短地址与「转出」向导入口。
+<p align="center">
+  <img src="./docs/screenshots/settings.jpg" alt="CryptoSweep v1.3.0 原生双栏设置中心（14 语言与更新设置）" width="49%" />
+  <img src="./docs/screenshots/about.jpg" alt="CryptoSweep v1.3.0 关于与 GitHub 版本更新" width="49%" />
+</p>
+
+> 以上均为 `v1.3.0` 脱敏演示截图（示例地址与演示资产）。主面板采用原生 macOS 13+ 卡片视觉规范，顶部集成 iCloud 同步状态、一键锁定与新版本提醒，展示总资产估值（CNY / USD）、多币种持仓占比条与自动转账开关；设置中心采用原生双栏导航布局，支持 14 种语言即时热切换、横向图标分段控件与内置 GitHub 一键更新。
 
 ---
 
+<a id="core-features"></a>
 ## 核心功能
 
 - **菜单栏常驻、状态指示 & 失焦自动收起**
@@ -45,6 +68,12 @@
   - 支持 **全自动广播 / 通知人工确认** 两种策略（通知模式下达阈值仅推送通知并在卡片高亮橙色「确认转出」按钮）、支持顺带转出同地址已识别代币（先代币后原生币）、支持原生币保底 Gas 留存，以及 **连续失败自动熔断暂停**。
 - **直接查询任意地址余额**
   - 一键查询任意 BTC / ETH / TRON 公开地址全部持仓、单价与当前法币总估值，支持「加入监测」与浏览器直达；自动拦截误粘贴的助记词、私钥和 `xprv`。
+- **多语言独立语言包（14 种主流语言 + 跟随系统，零代码扩展）**
+  - 内置 **简体中文 (`zh-Hans`)、繁體中文 (`zh-Hant`)、English (`en`)、日本語 (`ja`)、한국어 (`ko`)、Español (`es`)、Français (`fr`)、Deutsch (`de`)、Português (Brasil) (`pt-BR`)、Русский (`ru`)、Italiano (`it`)、Tiếng Việt (`vi`)、Türkçe (`tr`)、Bahasa Indonesia (`id`)** 共 **14 份独立 JSON 语言包**（位于 `Sources/CryptoSweep/Resources/Locales/`，每份 1,339 条 1:1 完整 UI 与服务词条），支持「跟随系统」与「设置 → 通用与监测」内一键热切换，菜单栏、弹窗、系统菜单、地址查询、智能识别、费用估算、冷钱包校验、错误提示、桌面通知与锁定界面即时生效无需重启。
+  - 运行时自动扫描 `Locales/*.json` 动态注册语言选项，后续新增语种只需添加一个 `<lang>.json` 文件（含 `code`、`name`、`englishName`、`strings`），无需修改任何 Swift 源码。
+- **GitHub 自动检查更新 & 可选一键干净更新**
+  - 可在「设置 → 通用与监测」开启/关闭启动时自动检查 GitHub Releases 新版本（12 小时冷却，仅提示绝不静默安装），也可在「设置 → 关于与更新」或主面板「新版本」徽标处查看更新日志。
+  - **可选一键更新并重启**：严格限制仅允许官方 GitHub 域名，强制校验 `SHA256SUMS.txt`、解压后核验 `CFBundleIdentifier` / SemVer 防降级 / 代码签名 / `arm64` 架构与二进制运行自检，全部通过后原子替换 `.app`（失败自动回滚）并**立即删除旧版本与临时目录**，启动时同时清扫异常中断残留，确保用户机器零垃圾。
 - **多法币、多 EVM 网络、可选加密同步 & 原生 macOS 统一界面**
   - 设置中心采用左侧 6 栏导航 + 右侧卡片详情布局，支持切换 **CNY / USD**、一键填入 **Ethereum / Arbitrum / Base / Optimism / Polygon / BNB Chain** 预设 RPC 与 Chain ID、管理常用地址簿；全应用 10 个视图采用统一 macOS 控件体系（横向图标分段器、焦点边框输入框、原生菜单选择器与自定义开关）。
   - 默认保持明文 `~/.config/cryptosweep/config.json`（便于测试与排查），同时提供**可选**的 **AES-256-GCM 整文件加密**（Touch ID 解锁 + 空闲自动锁定）、**iCloud Drive 密文双向同步**（含多机冲突保护与防双机并发自动转账守卫）及单钱包 macOS 钥匙串存储开关。
@@ -94,7 +123,7 @@ open CryptoSweep.app
 | 命令 | 说明 |
 | --- | --- |
 | `cryptosweep` | 启动菜单栏 GUI 应用 |
-| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**807 项**） |
+| `cryptosweep selftest` | 运行离线密码学与核心逻辑自检（**970 项**） |
 | `cryptosweep lookup <地址>` | 直接查询任意 BTC / ETH / TRON 公开地址持仓与当前法币估值（含 Multicall3） |
 | `cryptosweep check` | 只读复用监测引擎查询所有钱包多币种余额与去重总估值 |
 | `cryptosweep derive` | 校验配置并打印各钱包推导地址 |
@@ -119,12 +148,14 @@ open CryptoSweep.app
 | 配置项 | 默认值 | 最小/范围限制 | 说明 |
 | --- | --- | --- | --- |
 | `settings.fiatCurrency` | `CNY` | `CNY` / `USD` | 界面与 CLI 显示法币单位 |
+| `settings.language` | `"system"` | `"system"` 或独立语言包代码 | 界面语言（内置 14 种主流语言独立 JSON 包，可动态扩展） |
+| `settings.autoCheckUpdates` | `true` | 布尔 | 启动时自动检查 GitHub 新版本（仅提示，不静默安装） |
 | `settings.checkIntervalSeconds` | `120` 秒 | `60...3600` 秒 | 自动轮询间隔；最低 60 秒防止公共节点限流 |
 | `providers.priceCacheSeconds` | `120` 秒 | `60...600` 秒 | CoinGecko 报价缓存时间 |
 | 手动刷新冷却 | `15` 秒 | 固定下限 | 避免连续点击刷新触发突发限流 |
 | `settings.autoTransferMode` | `auto` | `auto` / `confirm` | 达阈值自动广播，或仅通知并高亮等待人工确认 |
 | `settings.maxConsecutiveAutoTransferFailures` | `3` 次 | `1...10` 次 | 连续失败达到上限后自动熔断暂停该钱包自动转账 |
-| `settings.tronFeeLimitSun` | `30000000` sun | `>= 0` | TRC20 合约调用总能量上限（含质押与燃烧，0 将导致 TRC20 失败；未激活目标建议 ≥ 60,000,000） |
+| `settings.tronFeeLimitSun` | `65000000` sun | `>= 0` | TRC20 合约调用总能量上限（含质押与燃烧，0 将导致 TRC20 失败；未激活目标建议 ≥ 65,000,000） |
 | `settings.useKeychainForSecrets` | `false` | 布尔 | 可选开启 macOS 钥匙串存储敏感字段 |
 | `settings.sweepDryRun` | `false` | 布尔 | 建议测试阶段在设置中开启模拟模式 |
 
@@ -147,8 +178,8 @@ open CryptoSweep.app
 - [`.github/workflows/release.yml`](.github/workflows/release.yml)：推送 `v*` 标签或手动触发时，自动写入版本号、打包 `.dmg` / `.zip` / `SHA256SUMS.txt` 并发布 GitHub Release。
 
 ```bash
-git tag -a v1.2.0 -m "CryptoSweep v1.2.0"
-git push origin v1.2.0
+git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
+git push origin v1.3.0
 ```
 
 ---
@@ -158,7 +189,9 @@ git push origin v1.2.0
 ```text
 .
 ├── .github/workflows/              # ci.yml & release.yml（macos-15 + Node 24 Actions）
-├── docs/screenshots/popover.jpg    # README 脱敏截图
+├── docs/
+│   ├── i18n/                       # 13 份多语言 README（与主 README 共 14 种语言）
+│   └── screenshots/                # README v1.3.0 脱敏截图（popover.jpg / settings.jpg / about.jpg）
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # 版本更新日志
@@ -167,7 +200,12 @@ git push origin v1.2.0
 └── Sources/CryptoSweep/
     ├── Config/AppConfig.swift      # 配置、XDG 路径、旧版迁移、地址簿、法币、熔断与依赖解绑
     ├── Crypto/                     # 纯 Swift 密码学与 BTC/ETH/TRON 交易编码签名
+    ├── Resources/
+    │   ├── bip39-english.txt       # BIP-39 英文词表
+    │   └── Locales/                # 14 份主流语言独立语言包 JSON（零代码扩展）
     ├── Services/
+    │   ├── Localization.swift      # 动态语言包加载、系统语种匹配与安全单遍占位符格式化
+    │   ├── UpdateService.swift     # GitHub Release 检查、SHA-256/签名自检、原子替换与零残留清理
     │   ├── TxService.swift         # 统一交易构建、实时手续费/资源预估、安全费率计算与广播
     │   ├── MonitorEngine.swift     # 定时监测、Multicall3 回退、预检/熔断、冷钱包验证与批量转出
     │   ├── WalletGenerator.swift   # BIP-39 冷钱包生成与三重闭环验证（派生/验签/磁盘回读）
@@ -198,6 +236,6 @@ git push origin v1.2.0
     │   ├── AppMain.swift           # 菜单栏状态反馈、休眠唤醒刷新与失焦自动收起
     │   └── AppModel.swift          # 视图模型、配置监听与安全删库联动
     ├── CLI.swift                   # CLI 子命令实现
-    ├── SelfTest.swift              # 807 项离线自检
+    ├── SelfTest.swift              # 970 项离线自检
     └── main.swift                  # 应用入口
 ```

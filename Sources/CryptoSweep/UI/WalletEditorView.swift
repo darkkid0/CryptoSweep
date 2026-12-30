@@ -5,6 +5,7 @@ import AppKit
 
 struct WalletEditorView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     let existing: WalletConfig?
     let initialNotice: String?
     @Environment(\.dismiss) private var dismiss
@@ -224,34 +225,35 @@ struct WalletEditorView: View {
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             SheetHeader(
                 icon: isNewWallet ? "plus.circle.fill" : "pencil.circle.fill",
                 tint: .accentColor,
-                title: isNewWallet ? "添加钱包" : "编辑钱包",
-                subtitle: "粘贴私钥、助记词或公开地址，自动推断钱包类型与链"
+                title: isNewWallet ? L("editor.add_title") : L("editor.edit_title"),
+                subtitle: L("editor.subtitle")
             )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let remoteChangedWarning {
-                        BannerCard(style: .warning, title: "检测到远端配置更新", message: remoteChangedWarning, selectable: false)
+                        BannerCard(style: .warning, title: L("editor.remote_updated"), message: remoteChangedWarning, selectable: false)
                     }
                     if let initialNotice, !initialNotice.isEmpty {
-                        BannerCard(style: .warning, title: "完善自动转账配置", message: initialNotice, selectable: false)
+                        BannerCard(style: .warning, title: L("editor.complete_auto_config"), message: initialNotice, selectable: false)
                     }
 
-                    SettingsSectionCard("基本信息") {
-                        SettingsRow("钱包名称", subtitle: "可选，留空则自动使用地址前几位") {
-                            AppTextField(placeholder: "如 主钱包 / 收款冷钱包", text: $wallet.name)
+                    SettingsSectionCard(L("editor.section.basic")) {
+                        SettingsRow(L("editor.name_label"), subtitle: L("editor.name_sub")) {
+                            AppTextField(placeholder: L("editor.name_placeholder"), text: $wallet.name)
                                 .frame(width: 260)
                         }
                     }
 
-                    SettingsSectionCard("导入钱包（无需先选链，仅保存在本地）") {
+                    SettingsSectionCard(L("editor.section.import")) {
                         VStack(alignment: .leading, spacing: 10) {
                             AppMultilineTextField(
-                                placeholder: "粘贴 WIF、64 位 hex 私钥、助记词、xprv 或公开地址…",
+                                placeholder: L("editor.secret_placeholder"),
                                 text: $rawInput,
                                 monospaced: true,
                                 minLines: 2,
@@ -269,7 +271,7 @@ struct WalletEditorView: View {
                                 Button {
                                     pasteFromClipboard()
                                 } label: {
-                                    Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                                    Label(L("editor.paste_clipboard"), systemImage: "doc.on.clipboard")
                                 }
                                 .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                                 .disabled(isCreatingVault)
@@ -294,7 +296,7 @@ struct WalletEditorView: View {
                                         pasteNotice = nil
                                         scheduleDetect(immediate: true)
                                     } label: {
-                                        Label("清空", systemImage: "xmark.circle")
+                                        Label(L("common.clear"), systemImage: "xmark.circle")
                                     }
                                     .buttonStyle(AppButtonStyle(.subtle, size: .compact))
                                     .disabled(isCreatingVault)
@@ -309,15 +311,15 @@ struct WalletEditorView: View {
                                         if isProbingBalances {
                                             HStack(spacing: 5) {
                                                 ProgressView().controlSize(.mini)
-                                                Text("识别中…")
+                                                Text(L("editor.detecting"))
                                             }
                                         } else {
-                                            Label("联网查余额识别", systemImage: "magnifyingglass")
+                                            Label(L("editor.probe_balance"), systemImage: "magnifyingglass")
                                         }
                                     }
                                     .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                                     .disabled(isProbingBalances || isCreatingVault)
-                                    .help("仅向节点发送推导出的公开地址，不上传私钥或助记词")
+                                    .help(L("editor.probe_privacy_note"))
                                 }
                             }
 
@@ -331,8 +333,8 @@ struct WalletEditorView: View {
 
                         if detection.isMnemonic {
                             SettingsDivider()
-                            SettingsRow("助记词口令（可选）", subtitle: "BIP39 Passphrase，如未设置请留空") {
-                                AppTextField(placeholder: "可选口令", text: $wallet.mnemonicPassphrase)
+                            SettingsRow(L("editor.passphrase_label"), subtitle: L("editor.passphrase_sub")) {
+                                AppTextField(placeholder: L("editor.passphrase_placeholder"), text: $wallet.mnemonicPassphrase)
                                     .frame(width: 260)
                                     .disabled(isCreatingVault)
                                     .onChange(of: wallet.mnemonicPassphrase) { newValue in
@@ -345,11 +347,11 @@ struct WalletEditorView: View {
                         if detection.supportsDerivationPath {
                             SettingsDivider()
                             SettingsRow(
-                                "派生路径（可选）",
-                                subtitle: detection.isMnemonic ? "留空按钱包类型自动选择默认路径" : "留空使用 xprv 本身，或填如 0/0"
+                                L("editor.path_label"),
+                                subtitle: detection.isMnemonic ? L("editor.path_sub_mnemonic") : L("editor.path_sub_xprv")
                             ) {
                                 AppTextField(
-                                    placeholder: detection.isMnemonic ? "如 m/84'/0'/0'/0/0" : "如 0/0",
+                                    placeholder: detection.isMnemonic ? L("editor.path_placeholder_mnemonic") : L("editor.path_placeholder_xprv"),
                                     text: $customDerivationPath,
                                     monospaced: true
                                 )
@@ -364,7 +366,7 @@ struct WalletEditorView: View {
                     }
 
                     if !detection.candidates.isEmpty {
-                        SettingsSectionCard("钱包类型与链（已自动推断）") {
+                        SettingsSectionCard(L("editor.section.chain")) {
                             VStack(spacing: 8) {
                                 ForEach(detection.candidates) { candidate in
                                     CandidateOptionRow(
@@ -383,8 +385,8 @@ struct WalletEditorView: View {
                     }
 
                     if wallet.chain == .erc20 || wallet.chain == .trc20 {
-                        SettingsSectionCard("代币信息") {
-                            SettingsRow("预设代币", subtitle: "一键填入常用稳定币合约与精度") {
+                        SettingsSectionCard(L("editor.section.token")) {
+                            SettingsRow(L("editor.preset_token"), subtitle: L("editor.preset_token_sub")) {
                                 AppSegmentedControl(
                                     selection: tokenPresetBinding,
                                     options: tokenPresetOptions,
@@ -392,16 +394,16 @@ struct WalletEditorView: View {
                                 )
                             }
                             SettingsDivider()
-                            SettingsRow("代币符号", subtitle: "显示在主面板与转账详情中的代币简称") {
-                                AppTextField(placeholder: "如 USDT / USDC", text: tokenSymbolBinding)
+                            SettingsRow(L("editor.token_symbol"), subtitle: L("editor.token_symbol_sub")) {
+                                AppTextField(placeholder: L("editor.token_symbol_placeholder"), text: tokenSymbolBinding)
                                     .frame(width: 176)
                             }
                             SettingsDivider()
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("合约地址")
+                                Text(L("editor.token_contract"))
                                     .font(.system(size: 12.5, weight: .medium))
                                 AppTextField(
-                                    placeholder: wallet.chain == .trc20 ? "TR7… 或 41… hex" : "0x…",
+                                    placeholder: wallet.chain == .trc20 ? L("editor.token_contract_tron_placeholder") : "0x…",
                                     text: tokenContractBinding,
                                     monospaced: true
                                 )
@@ -409,7 +411,7 @@ struct WalletEditorView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             SettingsDivider()
-                            SettingsRow("小数位", subtitle: "代币精度，通常为 6 或 18（范围 0–18）") {
+                            SettingsRow(L("editor.token_decimals"), subtitle: L("editor.token_decimals_sub")) {
                                 AppTextField(placeholder: "0–18", text: $tokenDecimalsInput, alignment: .trailing)
                                     .frame(width: 100)
                                     .onChange(of: tokenDecimalsInput) { newValue in
@@ -425,22 +427,22 @@ struct WalletEditorView: View {
                                     }
                             }
                             SettingsDivider()
-                            SettingsRow("价格 ID（可选）", subtitle: "CoinGecko ID，用于法币估值") {
-                                AppTextField(placeholder: "如 tether / usd-coin", text: tokenPriceIdBinding)
+                            SettingsRow(L("editor.price_id_label"), subtitle: L("editor.price_id_sub")) {
+                                AppTextField(placeholder: L("editor.price_id_placeholder"), text: tokenPriceIdBinding)
                                     .frame(width: 220)
                             }
                         }
                     }
 
-                    SettingsSectionCard("监测与自动转账") {
-                        Toggle("启用监测", isOn: $wallet.enabled)
+                    SettingsSectionCard(L("editor.section.monitor_auto")) {
+                        Toggle(L("editor.enable_monitor"), isOn: $wallet.enabled)
                             .toggleStyle(AppSwitchStyle())
                             .padding(.horizontal, 14)
                             .frame(minHeight: 44)
 
                         SettingsDivider()
 
-                        SettingsRow("设为收款冷钱包", subtitle: "禁止自动转出，作为其他钱包的安全收款目标，防止循环互转") {
+                        SettingsRow(L("editor.mark_vault"), subtitle: L("editor.mark_vault_sub")) {
                             Toggle("", isOn: $wallet.isVault)
                                 .labelsHidden()
                                 .toggleStyle(AppSwitchStyle(expand: false))
@@ -460,7 +462,7 @@ struct WalletEditorView: View {
 
                             SettingsDivider()
 
-                            SettingsRow("触发阈值（币本位）", subtitle: "余额达到该数值时触发自动转账，0 或留空表示仅监控") {
+                            SettingsRow(L("editor.threshold_label"), subtitle: L("editor.threshold_sub")) {
                                 AppTextField(
                                     placeholder: "0",
                                     text: $thresholdInput,
@@ -481,13 +483,13 @@ struct WalletEditorView: View {
                             SettingsDivider()
 
                             VStack(alignment: .leading, spacing: 9) {
+                                Text(L("editor.target_wallet"))
+                                    .font(.system(size: 12.5, weight: .medium))
+
                                 HStack(spacing: 8) {
-                                    Text("收款目标钱包")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                    Spacer(minLength: 6)
                                     if !savedTargets.isEmpty {
                                         AppActionMenuButton(
-                                            title: "选择已保存 (\(savedTargets.count))",
+                                            title: L("editor.choose_saved", savedTargets.count),
                                             icon: "book.closed",
                                             items: savedTargets.map { dest in
                                                 .init(
@@ -506,19 +508,20 @@ struct WalletEditorView: View {
                                         if isCreatingVault {
                                             HStack(spacing: 4) {
                                                 ProgressView().controlSize(.mini)
-                                                Text("创建验证中…")
+                                                Text(L("editor.creating_vault"))
                                             }
                                         } else {
-                                            Label("新建并验证冷钱包", systemImage: "checkmark.shield.fill")
+                                            Label(L("editor.create_verify_vault"), systemImage: "checkmark.shield.fill")
                                         }
                                     }
                                     .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                                     .disabled(isCreatingVault || isProbingBalances || !detection.isRecognized)
                                     .help(
                                         isProbingBalances
-                                            ? "正在联网识别所属链，请稍候…"
-                                            : (detection.isRecognized ? "立即生成并验证同链收款冷钱包" : "请先在上方粘贴并识别当前钱包所属链")
+                                            ? L("editor.probing_chain_wait")
+                                            : (detection.isRecognized ? L("editor.create_vault_help") : L("editor.need_chain_first_help"))
                                     )
+                                    Spacer(minLength: 0)
                                 }
 
                                 AppTextField(
@@ -539,20 +542,20 @@ struct WalletEditorView: View {
                                             Image(systemName: report.isLocallyVerified ? "checkmark.shield.fill" : "xmark.shield.fill")
                                                 .foregroundColor(report.isLocallyVerified ? .green : .red)
                                             Text(report.isLocallyVerified
-                                                 ? "已创建并验证「\(report.wallet.name)」，已自动绑定为收款目标"
-                                                 : "新建冷钱包验证失败，未绑定")
+                                                 ? L("editor.vault_created_bound", report.wallet.name)
+                                                 : L("editor.vault_verify_failed"))
                                                 .font(.system(size: 11.5, weight: .medium))
                                                 .foregroundColor(report.isLocallyVerified ? .green : .red)
                                             Spacer()
                                             if report.isLocallyVerified {
-                                                Button("导出备份…") {
+                                                Button(L("editor.export_backup")) {
                                                     model.exportWalletBackup(report.wallet)
                                                 }
                                                 .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                                             }
                                         }
                                         ForEach(report.steps) { s in
-                                            Text("\(s.passed ? "✓" : (s.isAdvisory ? "ℹ️" : "✗")) \(s.title)：\(s.detail)")
+                                            Text("\(s.passed ? "✓" : (s.isAdvisory ? "ℹ️" : "✗")) \(s.title): \(s.detail)")
                                                 .font(.system(size: 10.5))
                                                 .foregroundColor(.secondary)
                                         }
@@ -579,14 +582,14 @@ struct WalletEditorView: View {
                             SettingsDivider()
 
                             SettingsRow(
-                                "转出模式",
-                                subtitle: wallet.sweepMode == .all ? "达到阈值后转出全部可用余额" : "达到阈值后仅转出超出阈值的部分"
+                                L("editor.sweep_mode"),
+                                subtitle: wallet.sweepMode == .all ? L("editor.sweep_mode_all_sub") : L("editor.sweep_mode_excess_sub")
                             ) {
                                 AppSegmentedControl(
                                     selection: $wallet.sweepMode,
                                     options: [
-                                        .init(value: SweepMode.all, label: "全部转出", icon: "arrow.up.right.circle.fill", tint: .accentColor),
-                                        .init(value: SweepMode.excess, label: "保留阈值", icon: "chart.bar.fill", tint: .orange),
+                                        .init(value: SweepMode.all, label: L("common.all_transfer"), icon: "arrow.up.right.circle.fill", tint: .accentColor),
+                                        .init(value: SweepMode.excess, label: L("common.keep_threshold"), icon: "chart.bar.fill", tint: .orange),
                                     ],
                                     height: 30
                                 )
@@ -598,7 +601,7 @@ struct WalletEditorView: View {
 
                                 SettingsDivider()
 
-                                SettingsRow("顺带转出同地址已识别代币", subtitle: "达阈值时优先转出代币，再转出原生币，避免提前耗尽燃料") {
+                                SettingsRow(L("editor.include_tokens"), subtitle: L("editor.include_tokens_sub")) {
                                     Toggle("", isOn: $wallet.includeExtraTokensOnAutoTransfer)
                                         .labelsHidden()
                                         .toggleStyle(AppSwitchStyle(expand: false))
@@ -606,7 +609,7 @@ struct WalletEditorView: View {
 
                                 SettingsDivider()
 
-                                SettingsRow("原生币保底 Gas 留存", subtitle: "0 或留空表示不额外留存，可保留少量 \(nativeSym) 供后续交易") {
+                                SettingsRow(L("editor.gas_reserve"), subtitle: L("editor.gas_reserve_sub", nativeSym)) {
                                     AppTextField(
                                         placeholder: "0",
                                         text: $nativeGasReserveInput,
@@ -627,7 +630,7 @@ struct WalletEditorView: View {
 
                             SettingsDivider()
 
-                            SettingsRow("启用本钱包自动转账", subtitle: "开启后需同时打开主面板自动转账总开关才会执行") {
+                            SettingsRow(L("editor.enable_auto_wallet"), subtitle: L("editor.enable_auto_wallet_sub")) {
                                 Toggle("", isOn: $wallet.sweepEnabled)
                                     .labelsHidden()
                                     .toggleStyle(AppSwitchStyle(expand: false))
@@ -643,18 +646,18 @@ struct WalletEditorView: View {
 
                         SettingsDivider()
 
-                        SettingsRow("价格 ID 覆盖（可选）", subtitle: "自定义 CoinGecko ID，留空按链自动匹配") {
-                            AppTextField(placeholder: "如 bitcoin / ethereum / tether", text: $wallet.priceId)
+                        SettingsRow(L("editor.price_id_override"), subtitle: L("editor.price_id_override_sub")) {
+                            AppTextField(placeholder: L("editor.price_id_override_placeholder"), text: $wallet.priceId)
                                 .frame(width: 240)
                         }
                     }
 
                     let exportableWallet = currentBackupWalletSnapshot()
                     if !exportableWallet.isQueryOnly {
-                        SettingsSectionCard("凭证备份") {
+                        SettingsSectionCard(L("editor.section.backup")) {
                             VStack(alignment: .leading, spacing: 10) {
                                 if wallet.generated {
-                                    Text("此钱包由系统自动生成（\(wallet.generatedAt)），助记词/私钥已保存。")
+                                    Text(L("editor.generated_note", wallet.generatedAt))
                                         .font(.system(size: 11.5))
                                         .foregroundColor(.secondary)
                                 }
@@ -662,14 +665,14 @@ struct WalletEditorView: View {
                                     Button {
                                         model.exportWalletBackup(exportableWallet)
                                     } label: {
-                                        Label("导出备份文件…", systemImage: "square.and.arrow.up")
+                                        Label(L("editor.export_backup_file"), systemImage: "square.and.arrow.up")
                                     }
                                     .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                                     Spacer()
                                 }
                                 BannerCard(
                                     style: .warning,
-                                    message: "助记词/私钥保存在本机配置文件（权限 0600），请另行离线备份，切勿泄露。",
+                                    message: L("editor.backup_warn"),
                                     selectable: false
                                 )
                             }
@@ -694,7 +697,7 @@ struct WalletEditorView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("取消") {
+                Button(L("common.cancel")) {
                     detectTask?.cancel()
                     probeTask?.cancel()
                     createVaultTask?.cancel()
@@ -704,7 +707,7 @@ struct WalletEditorView: View {
                 .keyboardShortcut(.cancelAction)
                 .disabled(isCreatingVault)
 
-                Button(isNewWallet ? "添加" : "保存") {
+                Button(isNewWallet ? L("common.add") : L("common.save")) {
                     saveWallet()
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -719,10 +722,10 @@ struct WalletEditorView: View {
             guard let existing else { return }
             if let live = model.config.wallets.first(where: { $0.id == existing.id }) {
                 if live != existing {
-                    remoteChangedWarning = "后台同步更新了该钱包的配置；继续点击「保存」将以当前表单内容覆盖远端更改。"
+                    remoteChangedWarning = L("editor.remote_updated_msg")
                 }
             } else {
-                remoteChangedWarning = "后台同步已删除该钱包；继续点击「保存」将重新添加此钱包。"
+                remoteChangedWarning = L("editor.remote_deleted_msg")
             }
         }
         .onDisappear {
@@ -747,13 +750,13 @@ struct WalletEditorView: View {
         if wallet.chain == .trc20 {
             return [
                 .init(value: "usdt", label: "USDT (TRC20)", monogram: "₮", tint: Color(red: 0.15, green: 0.63, blue: 0.48)),
-                .init(value: "custom", label: "自定义", icon: "slider.horizontal.3", tint: .secondary),
+                .init(value: "custom", label: L("common.custom"), icon: "slider.horizontal.3", tint: .secondary),
             ]
         } else {
             return [
                 .init(value: "usdt", label: "USDT", monogram: "₮", tint: Color(red: 0.15, green: 0.63, blue: 0.48)),
                 .init(value: "usdc", label: "USDC", monogram: "$", tint: Color(red: 0.16, green: 0.46, blue: 0.82)),
-                .init(value: "custom", label: "自定义", icon: "slider.horizontal.3", tint: .secondary),
+                .init(value: "custom", label: L("common.custom"), icon: "slider.horizontal.3", tint: .secondary),
             ]
         }
     }
@@ -773,7 +776,7 @@ struct WalletEditorView: View {
         return BannerCard(
             style: style,
             title: detection.badgeText,
-            message: detection.hintText ?? (detection.sourceKind == .empty ? "支持粘贴 WIF、64 位 hex 私钥、BIP39 助记词、xprv 或公开地址" : ""),
+            message: detection.hintText ?? (detection.sourceKind == .empty ? L("editor.import_hint") : ""),
             selectable: false
         )
     }
@@ -783,7 +786,7 @@ struct WalletEditorView: View {
     private func pasteFromClipboard() {
         guard let trimmed = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {
-            pasteNotice = "剪贴板中没有文本内容"
+            pasteNotice = L("common.clipboard_empty")
             return
         }
         pasteNotice = nil
@@ -904,7 +907,7 @@ struct WalletEditorView: View {
             normalizedInput: currentNormalized,
             candidates: snapshotCandidates,
             badgeText: currentBadge,
-            hintText: "正在联网查询各链公开地址余额以自动识别钱包类型…"
+            hintText: L("editor.probing_msg")
         )
 
         let testnet = model.config.settings.testnet
@@ -1106,7 +1109,7 @@ struct WalletEditorView: View {
             } else if let parsed = Double(threshTrim), parsed.isFinite, parsed >= 0 {
                 wallet.threshold = parsed
             } else {
-                validationError = "触发阈值必须是大于等于 0 的有效数字"
+                validationError = L("editor.err_threshold")
                 return
             }
 
@@ -1117,7 +1120,7 @@ struct WalletEditorView: View {
                 } else if let parsed = Double(reserveTrim), parsed.isFinite, parsed >= 0 {
                     wallet.nativeGasReserve = parsed
                 } else {
-                    validationError = "原生币保底 Gas 留存必须是大于等于 0 的有效数字"
+                    validationError = L("editor.err_gas_reserve")
                     return
                 }
             } else {
@@ -1130,7 +1133,7 @@ struct WalletEditorView: View {
         if wallet.chain == .erc20 || wallet.chain == .trc20 {
             let decTrim = tokenDecimalsInput.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let dec = Int(decTrim), (0...18).contains(dec) else {
-                validationError = "代币小数位必须是 0–18 之间的整数"
+                validationError = L("editor.err_decimals")
                 return
             }
             var tok = wallet.token ?? TokenConfig()
@@ -1184,14 +1187,14 @@ struct WalletEditorView: View {
                 addressBook: model.config.addressBook
             )
             if !readiness.isReady {
-                validationError = readiness.issues.first ?? "自动转账配置尚未就绪"
+                validationError = readiness.issues.first ?? L("editor.err_auto_not_ready")
                 return
             }
         }
         if model.saveWallet(wallet) {
             dismiss()
         } else {
-            validationError = model.lastSaveError ?? "配置保存失败，请检查文件权限或钥匙串状态"
+            validationError = model.lastSaveError ?? L("editor.err_save_failed")
         }
     }
 
@@ -1292,9 +1295,9 @@ struct WalletEditorView: View {
         switch chain {
         case .btc:
             let sample = model.config.settings.testnet ? "tb1… / m… / n… / 2…" : "bc1… / 1… / 3…"
-            return "\(sample)（可从上方选择或新建验证冷钱包）"
-        case .eth, .erc20: return "0x…（可从上方选择或新建验证冷钱包）"
-        case .tron, .trc20: return "T…（可从上方选择或新建验证冷钱包）"
+            return L("editor.target_placeholder", sample)
+        case .eth, .erc20: return L("editor.target_placeholder", "0x…")
+        case .tron, .trc20: return L("editor.target_placeholder", "T…")
         }
     }
 
@@ -1443,7 +1446,7 @@ struct WalletEditorView: View {
         let selectedCand = selectedCandidateID.flatMap { id in detection.candidates.first(where: { $0.id == id }) }
         let previewError: String? = {
             if !detection.isRecognized { return detection.badgeText }
-            if selectedCand == nil { return "请选择钱包类型" }
+            if selectedCand == nil { return L("editor.err_choose_chain") }
             return nil
         }()
         let previewResolved = ResolvedWallet(
@@ -1469,21 +1472,21 @@ struct WalletEditorView: View {
         )
         let extraValidationErr: String? = {
             if !previewWallet.threshold.isFinite || previewWallet.threshold < 0 {
-                return "触发阈值必须是大于等于 0 的有效数字"
+                return L("editor.err_threshold")
             }
             if (previewWallet.chain == .eth || previewWallet.chain == .tron)
                 && (!previewWallet.nativeGasReserve.isFinite || previewWallet.nativeGasReserve < 0) {
-                return "原生币保底 Gas 留存必须是大于等于 0 的有效数字"
+                return L("editor.err_gas_reserve")
             }
             if previewWallet.chain == .erc20 || previewWallet.chain == .trc20 {
                 let dec = previewWallet.token?.decimals ?? -1
-                if !(0...18).contains(dec) { return "代币小数位必须是 0–18 之间的整数" }
+                if !(0...18).contains(dec) { return L("editor.err_decimals") }
                 let contract = previewWallet.token?.contract.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if previewWallet.chain == .erc20 && ETHAddress.parse(contract) == nil {
-                    return "ERC20 合约地址无效"
+                    return L("editor.err_erc20_contract")
                 }
                 if previewWallet.chain == .trc20 && TRONAddress.parse(contract) == nil {
-                    return "TRC20 合约地址无效"
+                    return L("editor.err_trc20_contract")
                 }
             }
             return nil
@@ -1493,16 +1496,16 @@ struct WalletEditorView: View {
                 if !detection.isRecognized {
                     BannerCard(
                         style: .warning,
-                        title: "自动转账尚缺前置条件",
-                        message: "请先在上方粘贴有效的私钥/助记词",
+                        title: L("editor.readiness_missing_title"),
+                        message: L("editor.readiness_need_secret"),
                         selectable: false
                     )
                 } else if readiness.isReady && extraValidationErr == nil {
                     BannerCard(
                         style: readiness.warnings.isEmpty ? .success : .warning,
-                        title: "自动转账前置校验已就绪",
+                        title: L("editor.readiness_ok_title"),
                         message: readiness.warnings.isEmpty
-                            ? "已绑定有效收款目标与阈值，将在达到阈值且通过链上燃料预检后执行（策略：\(model.config.settings.autoTransferMode == .confirmNotify ? "通知确认" : "全自动广播")）。"
+                            ? L("editor.readiness_ok_msg", model.config.settings.autoTransferMode == .confirmNotify ? L("common.notify_confirm") : L("common.auto_broadcast"))
                             : readiness.warnings.joined(separator: "\n"),
                         selectable: false
                     )
@@ -1516,7 +1519,7 @@ struct WalletEditorView: View {
                     }()
                     BannerCard(
                         style: .warning,
-                        title: "自动转账尚缺前置条件",
+                        title: L("editor.readiness_missing_title"),
                         message: allIssues.joined(separator: "\n"),
                         selectable: false
                     )

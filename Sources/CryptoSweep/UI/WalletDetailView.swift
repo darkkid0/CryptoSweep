@@ -5,6 +5,7 @@ import AppKit
 
 struct WalletDetailView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     let walletID: String
     let onEdit: (WalletConfig) -> Void
     let onTransfer: (String?, AddressLookupResult?) -> Void
@@ -38,19 +39,20 @@ struct WalletDetailView: View {
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             if let rt = runtime {
                 let holdings = buildHoldings(for: rt)
                 detailPanel(rt: rt, holdings: holdings)
             } else {
-                SheetHeader(icon: "wallet.pass", tint: .secondary, title: "钱包详情")
-                Text("未找到该钱包（可能已被删除）")
+                SheetHeader(icon: "wallet.pass", tint: .secondary, title: L("detail.title"))
+                Text(L("detail.not_found"))
                     .font(.system(size: 13))
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 SheetFooter {
                     Spacer()
-                    Button("关闭") { dismiss() }
+                    Button(L("common.close")) { dismiss() }
                         .buttonStyle(AppButtonStyle(.primary, size: .regular))
                         .keyboardShortcut(.cancelAction)
                 }
@@ -104,7 +106,7 @@ struct WalletDetailView: View {
         let updatedAt = liveSnapshot?.queriedAt ?? rt.lastChecked
         let transferableHoldings = holdings.filter { $0.eligibility.isAvailable }
         let footerDisableReason = transferableHoldings.isEmpty
-            ? (holdings.first?.eligibility.reason ?? "当前没有可转出的资产")
+            ? (holdings.first?.eligibility.reason ?? L("detail.no_transferable"))
             : nil
 
         SheetHeader(
@@ -119,15 +121,15 @@ struct WalletDetailView: View {
                 if isRequerying {
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.mini)
-                        Text("查询中")
+                        Text(L("lookup.querying"))
                     }
                 } else {
-                    Label("重新查询", systemImage: "arrow.clockwise")
+                    Label(L("detail.requery"), systemImage: "arrow.clockwise")
                 }
             }
             .buttonStyle(AppButtonStyle(.secondary, size: .compact))
             .disabled(isRequerying)
-            .help("向链上接口重新拉取该地址全部币种余额与实时报价")
+            .help(L("detail.requery_help"))
         }
 
         ScrollView {
@@ -145,21 +147,26 @@ struct WalletDetailView: View {
                             HStack(spacing: 6) {
                                 PillTag(text: baseStyle.shortLabel, color: baseStyle.color)
                                 if rt.config.isVault {
-                                    PillTag(text: rt.config.verifiedLocally ? "已验证冷钱包" : "收款冷钱包", color: rt.config.verifiedLocally ? .green : .indigo)
+                                    PillTag(text: rt.config.verifiedLocally ? L("common.verified_vault") : L("common.cold_vault"), color: rt.config.verifiedLocally ? .green : .indigo)
                                 }
                                 if liveSnapshot != nil {
-                                    PillTag(text: "实时快照", color: .green)
+                                    PillTag(text: L("detail.live_snapshot"), color: .green)
                                 }
                                 if isTestnet {
-                                    PillTag(text: "测试网", color: .orange)
+                                    PillTag(text: L("common.testnet"), color: .orange)
                                 }
-                                if !rt.config.enabled {
-                                    PillTag(text: "停用", color: .secondary)
-                                } else if !rt.resolved.canSweep {
-                                    PillTag(text: "仅查询", color: .secondary)
-                                }
-                                if let activated = liveSnapshot?.isActivated, !activated {
-                                    PillTag(text: "未激活", color: .orange)
+                            }
+                            let isUnactivated = (liveSnapshot?.isActivated == false)
+                            if !rt.config.enabled || !rt.resolved.canSweep || isUnactivated {
+                                HStack(spacing: 6) {
+                                    if !rt.config.enabled {
+                                        PillTag(text: L("common.disabled"), color: .secondary)
+                                    } else if !rt.resolved.canSweep {
+                                        PillTag(text: L("common.query_only"), color: .secondary)
+                                    }
+                                    if isUnactivated {
+                                        PillTag(text: L("common.unactivated"), color: .orange)
+                                    }
                                 }
                             }
                             HStack(spacing: 6) {
@@ -179,12 +186,12 @@ struct WalletDetailView: View {
                     // Full address box
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 2) {
-                            Text("完整地址")
+                            Text(L("detail.full_address"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
                             if !rt.resolved.address.isEmpty {
-                                CopyIconButton(textToCopy: rt.resolved.address, help: "复制完整地址")
+                                CopyIconButton(textToCopy: rt.resolved.address, help: L("lookup.copy_full_help"))
                                 ExplorerLinkButton(
                                     url: ExplorerURL.address(
                                         rt.resolved.address,
@@ -192,7 +199,7 @@ struct WalletDetailView: View {
                                         testnet: isTestnet,
                                         evmChainId: activeEvmChainId
                                     ),
-                                    help: "在区块浏览器中查看该地址"
+                                    help: L("lookup.view_addr_help")
                                 )
                             }
                         }
@@ -223,7 +230,7 @@ struct WalletDetailView: View {
                                     Image(systemName: "bolt.fill")
                                         .font(.system(size: 10.5))
                                         .foregroundColor(energyColor)
-                                    Text("能量 \(res.energyAvailable) / \(res.energyLimit)")
+                                    Text(L("detail.energy", res.energyAvailable, res.energyLimit))
                                         .font(.system(size: 11, weight: .medium, design: .rounded))
                                         .monospacedDigit()
                                 }
@@ -231,13 +238,13 @@ struct WalletDetailView: View {
                                     Image(systemName: "waveform.path")
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.accentColor)
-                                    Text("单笔可用带宽 \(res.singleTxBandwidthAvailable)")
+                                    Text(L("detail.bandwidth", res.singleTxBandwidthAvailable))
                                         .font(.system(size: 11, design: .rounded))
                                         .monospacedDigit()
                                 }
                                 Spacer()
                                 if res.energyAvailable >= 65_000 {
-                                    PillTag(text: "能量充足", color: .green)
+                                    PillTag(text: L("detail.energy_ok"), color: .green)
                                 }
                             }
                             if res.energyLimit > 0 {
@@ -257,17 +264,17 @@ struct WalletDetailView: View {
 
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("地址总估值（已识别币种 · \(displayFiat.rawValue)）")
+                            Text(L("detail.total_known", displayFiat.rawValue))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundColor(.secondary)
                             Text(unpriced.isEmpty
-                                 ? "共 \(holdings.count) 个已识别币种"
-                                 : "共 \(holdings.count) 个已识别 · \(unpriced.count) 个未识别/未定价")
+                                 ? L("detail.recognized_count", holdings.count)
+                                 : L("detail.recognized_and_unpriced", holdings.count, unpriced.count))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary.opacity(0.85))
                         }
                         Spacer()
-                        Text(isTestnet ? "测试网（无真实市值）" : Format.fiat(totalFiat, currency: displayFiat))
+                        Text(isTestnet ? L("lookup.testnet_no_value") : Format.fiat(totalFiat, currency: displayFiat))
                             .font(.system(size: isTestnet ? 14 : 26, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(isTestnet ? .secondary : .primary)
@@ -277,10 +284,10 @@ struct WalletDetailView: View {
                 .surfaceCard(cornerRadius: 12, fillOpacity: 0.85)
 
                 if let err = rt.lastError, liveSnapshot == nil {
-                    BannerCard(style: .error, title: "最近查询异常", message: err)
+                    BannerCard(style: .error, title: L("detail.recent_error"), message: err)
                 }
                 if let queryError {
-                    BannerCard(style: .error, title: "重新查询失败", message: queryError)
+                    BannerCard(style: .error, title: L("detail.requery_failed"), message: queryError)
                 }
                 if let warning = liveSnapshot?.priceWarning {
                     BannerCard(style: .warning, message: warning)
@@ -296,13 +303,13 @@ struct WalletDetailView: View {
                 // All recognized holdings
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("全部已识别持仓")
+                        Text(L("detail.all_holdings"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.secondary)
                         PillTag(text: "\(holdings.count)", color: .secondary)
                         Spacer()
                         if !isTestnet && totalFiat > 0 {
-                            Text("按价值降序")
+                            Text(L("detail.sort_desc"))
                                 .font(.system(size: 10))
                                 .foregroundColor(.secondary.opacity(0.75))
                         }
@@ -329,11 +336,11 @@ struct WalletDetailView: View {
                             Image(systemName: "questionmark.diamond.fill")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.orange)
-                            Text("未识别 / 未定价代币")
+                            Text(L("detail.unpriced_title"))
                                 .font(.system(size: 12, weight: .semibold))
                             PillTag(text: "\(unpriced.count)", color: .orange)
                             Spacer()
-                            Text("不计入总市值")
+                            Text(L("detail.unpriced_excluded"))
                                 .font(.system(size: 10))
                                 .foregroundColor(.orange)
                         }
@@ -341,7 +348,7 @@ struct WalletDetailView: View {
                         .padding(.top, 10)
                         .padding(.bottom, 4)
 
-                        Text("谨防空投或仿盘假币，以下合约资产未纳入总市值计算。")
+                        Text(L("detail.unpriced_warn"))
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 12)
@@ -355,23 +362,23 @@ struct WalletDetailView: View {
                                     if let sym = item.symbol, !sym.isEmpty {
                                         PillTag(text: sym, color: .secondary)
                                     } else {
-                                        PillTag(text: "未知合约", color: .orange)
+                                        PillTag(text: L("detail.unknown_contract"), color: .orange)
                                     }
                                     Text(item.amountText)
                                         .font(.system(size: 11.5, weight: .medium, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.primary.opacity(0.88))
                                     Spacer()
-                                    Text("暂无估值")
+                                    Text(L("detail.no_valuation"))
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.secondary)
-                                    Button("转出") {}
+                                    Button(L("wallet.transfer")) {}
                                         .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                                         .disabled(true)
-                                        .help("未识别合约或缺少小数位，暂不支持转出")
+                                        .help(L("detail.unpriced_disabled_help"))
                                 }
                                 HStack(alignment: .top, spacing: 4) {
-                                    Text("合约")
+                                    Text(L("common.contract"))
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundColor(.secondary)
                                         .padding(.top, 1)
@@ -381,13 +388,13 @@ struct WalletDetailView: View {
                                         .textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 4)
-                                    CopyIconButton(textToCopy: item.contract, help: "复制完整合约地址")
+                                    CopyIconButton(textToCopy: item.contract, help: L("detail.copy_contract_help"))
                                     ExplorerLinkButton(
                                         url: ExplorerURL.contract(item.contract, baseChain: baseChain, testnet: isTestnet, evmChainId: activeEvmChainId),
-                                        help: "在区块浏览器中查看该合约"
+                                        help: L("detail.view_contract_help")
                                     )
                                 }
-                                Text("不可转出：未识别合约或缺少小数位")
+                                Text(L("detail.unpriced_reason"))
                                     .font(.system(size: 10))
                                     .foregroundColor(.secondary.opacity(0.85))
                             }
@@ -419,7 +426,7 @@ struct WalletDetailView: View {
                 queryTask?.cancel()
                 onEdit(rt.config)
             } label: {
-                Label("编辑钱包", systemImage: "pencil")
+                Label(L("wallet.edit_help"), systemImage: "pencil")
             }
             .buttonStyle(AppButtonStyle(.secondary, size: .regular))
 
@@ -442,13 +449,13 @@ struct WalletDetailView: View {
                 queryTask?.cancel()
                 onTransfer(nil, liveSnapshot)
             } label: {
-                Label("转出资产…", systemImage: "paperplane.fill")
+                Label(L("detail.transfer_assets_btn"), systemImage: "paperplane.fill")
             }
             .buttonStyle(AppButtonStyle(.primary, size: .regular))
             .disabled(transferableHoldings.isEmpty)
-            .help(footerDisableReason ?? "进入 4 步转出向导：选择币种 → 选择或创建收款钱包 → 确认转入")
+            .help(footerDisableReason ?? L("detail.transfer_assets_help"))
 
-            Button("关闭") {
+            Button(L("common.close")) {
                 queryTask?.cancel()
                 dismiss()
             }
@@ -473,19 +480,19 @@ struct WalletDetailView: View {
                         Text(item.symbol)
                             .font(.system(size: 13, weight: .semibold))
                         if item.isPrimary {
-                            PillTag(text: "主监测", color: .accentColor)
+                            PillTag(text: L("common.primary_monitor"), color: .accentColor)
                         }
-                        PillTag(text: item.typeLabel, color: item.typeLabel == "原生" ? baseStyle.color : .secondary)
+                        PillTag(text: item.typeLabel, color: item.asset.isNative ? baseStyle.color : .secondary)
                     }
                     HStack(spacing: 6) {
                         if !isTestnet, let price = item.priceCNY {
-                            Text("单价 " + Format.unitPrice(price, currency: displayFiat))
+                            Text(L("common.unit_price") + Format.unitPrice(price, currency: displayFiat))
                                 .font(.system(size: 10.5, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(.secondary)
                         }
                         if let share {
-                            Text(String(format: "占比 %.1f%%", share * 100))
+                            Text(L("detail.share_pct", String(format: "%.1f", share * 100)))
                                 .font(.system(size: 10.5, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(.secondary.opacity(0.85))
@@ -506,7 +513,7 @@ struct WalletDetailView: View {
                             .monospacedDigit()
                             .foregroundColor(.secondary)
                     } else if !isTestnet {
-                        Text("暂无报价")
+                        Text(L("common.no_price"))
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary.opacity(0.75))
                     }
@@ -520,7 +527,7 @@ struct WalletDetailView: View {
 
             if !item.contract.isEmpty {
                 HStack(alignment: .top, spacing: 4) {
-                    Text("合约")
+                    Text(L("common.contract"))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.secondary)
                         .padding(.top, 1)
@@ -530,7 +537,7 @@ struct WalletDetailView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    CopyIconButton(textToCopy: item.contract, help: "复制完整合约地址")
+                    CopyIconButton(textToCopy: item.contract, help: L("detail.copy_contract_help"))
                     ExplorerLinkButton(
                         url: ExplorerURL.contract(
                             item.contract,
@@ -538,7 +545,7 @@ struct WalletDetailView: View {
                             testnet: isTestnet,
                             evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId
                         ),
-                        help: "在区块浏览器中查看该合约"
+                        help: L("detail.view_contract_help")
                     )
                 }
                 .padding(.leading, 38)
@@ -556,7 +563,7 @@ struct WalletDetailView: View {
                             .foregroundColor(.orange)
                             .lineLimit(2)
                     } else {
-                        Text("支持转出到已保存钱包或新冷钱包")
+                        Text(L("detail.can_transfer_hint"))
                             .font(.system(size: 10))
                             .foregroundColor(.secondary.opacity(0.75))
                     }
@@ -565,21 +572,21 @@ struct WalletDetailView: View {
                         queryTask?.cancel()
                         onTransfer(item.asset.id, liveSnapshot)
                     } label: {
-                        Label("转出", systemImage: "paperplane")
+                        Label(L("wallet.transfer"), systemImage: "paperplane")
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .compact))
-                    .help("将 \(item.symbol) 转出到收款钱包")
+                    .help(L("detail.transfer_symbol_help", item.symbol))
                 case .unavailable(let reason):
                     Image(systemName: "info.circle")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
-                    Text("不可转出：\(reason)")
+                    Text(L("detail.cannot_transfer_reason", reason))
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                         .lineLimit(2)
                     Spacer(minLength: 8)
                     Button {} label: {
-                        Label("转出", systemImage: "paperplane")
+                        Label(L("wallet.transfer"), systemImage: "paperplane")
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                     .disabled(true)
@@ -601,22 +608,22 @@ struct WalletDetailView: View {
                 Image(systemName: "arrow.left.arrow.right.circle")
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
-                Text("达阈值自动转账配置")
+                Text(L("detail.auto_config_title"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.secondary)
                 PillTag(
-                    text: isPaused ? "已熔断暂停" : (readiness.isReady ? "已就绪" : "待补全"),
+                    text: isPaused ? L("detail.status_paused") : (readiness.isReady ? L("detail.status_ready") : L("detail.status_incomplete")),
                     color: isPaused ? .orange : (readiness.isReady ? .green : .orange)
                 )
                 Spacer()
-                Text(rt.config.sweepMode == .all ? "全部转出" : "保留阈值，转出超出部分")
+                Text(rt.config.sweepMode == .all ? L("common.all_transfer") : L("detail.mode_excess_desc"))
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
             }
 
             if rt.config.threshold > 0 {
                 HStack {
-                    Text("触发阈值")
+                    Text(L("detail.threshold_label"))
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -629,7 +636,7 @@ struct WalletDetailView: View {
 
             if rt.config.nativeGasReserve > 0 && (rt.config.chain == .eth || rt.config.chain == .tron) {
                 HStack {
-                    Text("原生币保底 Gas 留存")
+                    Text(L("detail.gas_reserve_label"))
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -640,7 +647,7 @@ struct WalletDetailView: View {
             }
 
             if rt.config.includeExtraTokensOnAutoTransfer && (rt.config.chain == .eth || rt.config.chain == .tron) {
-                Text("顺带转出同地址已识别代币（执行顺序：先代币，后原生币）")
+                Text(L("detail.include_tokens_note"))
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
             }
@@ -648,14 +655,14 @@ struct WalletDetailView: View {
             if !target.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text("收款目标")
+                        Text(L("detail.target_label"))
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                         if let label = readiness.resolvedTargetLabel {
                             PillTag(text: label, color: .accentColor)
                         }
                         Spacer()
-                        CopyIconButton(textToCopy: target, help: "复制完整收款地址")
+                        CopyIconButton(textToCopy: target, help: L("detail.copy_target_help"))
                         ExplorerLinkButton(
                             url: ExplorerURL.address(
                                 target,
@@ -663,7 +670,7 @@ struct WalletDetailView: View {
                                 testnet: isTestnet,
                                 evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId
                             ),
-                            help: "在区块浏览器中查看收款地址"
+                            help: L("detail.view_target_help")
                         )
                     }
                     Text(target)
@@ -675,14 +682,14 @@ struct WalletDetailView: View {
             }
 
             if let paused = rt.config.autoTransferPausedReason, !paused.isEmpty {
-                Text("熔断暂停：\(paused)")
+                Text(L("detail.paused_prefix", paused))
                     .font(.system(size: 10.5))
                     .foregroundColor(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if !readiness.issues.isEmpty {
-                Text("未就绪：\(readiness.issues.joined(separator: "；"))")
+                Text(L("detail.not_ready_prefix", readiness.issues.joined(separator: "; ")))
                     .font(.system(size: 10.5))
                     .foregroundColor(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -690,7 +697,7 @@ struct WalletDetailView: View {
 
             let extraWarnings = readiness.warnings.filter { $0 != rt.config.autoTransferPausedReason }
             if !extraWarnings.isEmpty {
-                Text("提示：\(extraWarnings.joined(separator: "；"))")
+                Text(L("detail.hint_prefix", extraWarnings.joined(separator: "; ")))
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -722,7 +729,7 @@ struct WalletDetailView: View {
             return DisplayHolding(
                 id: asset.id,
                 symbol: asset.symbol,
-                typeLabel: asset.isNative ? "原生" : tokenTypeLabel,
+                typeLabel: asset.isNative ? L("common.native") : tokenTypeLabel,
                 contract: asset.contract,
                 balanceText: asset.balanceText,
                 priceCNY: asset.priceCNY,
@@ -805,14 +812,14 @@ struct WalletDetailView: View {
     }
 
     private func statusText(for rt: WalletRuntime) -> String {
-        if rt.pendingAutoTransferApproval { return "已达阈值 · 待确认转出" }
+        if rt.pendingAutoTransferApproval { return L("wallet.status_pending_full") }
         switch rt.status {
-        case .error: return "查询异常"
-        case .queryOnly: return "仅查询（无私钥）"
-        case .disabled: return "已停用"
-        case .ready: return "已达阈值" + (rt.config.sweepEnabled ? "" : "（未开启自动转账）")
-        case .sweeping: return "转账中…"
-        case .idle: return "监测正常"
+        case .error: return L("wallet.status_error")
+        case .queryOnly: return L("wallet.status_query_only_full")
+        case .disabled: return L("wallet.status_disabled")
+        case .ready: return L("wallet.status_threshold") + (rt.config.sweepEnabled ? "" : L("wallet.status_threshold_auto_off_suffix"))
+        case .sweeping: return L("wallet.status_transferring")
+        case .idle: return L("detail.status_normal")
         }
     }
 }

@@ -91,15 +91,15 @@ enum AddressLookupService {
         if trimmed.contains(where: { $0.isWhitespace }) {
             let normalized = BIP39.normalize(trimmed)
             if BIP39.validate(normalized) {
-                return .rejectedSecret("检测到助记词；查询框仅接受公开地址。如需导入钱包，请使用「＋ 添加钱包」。")
+                return .rejectedSecret(L("lookup.svc.err_mnemonic"))
             }
-            return .invalid("地址不应包含空格；请粘贴单个 BTC / ETH / TRON 公开地址。")
+            return .invalid(L("lookup.svc.err_whitespace"))
         }
         if trimmed.hasPrefix("xprv") || trimmed.hasPrefix("tprv") {
-            return .rejectedSecret("检测到扩展私钥 (xprv/tprv)；查询框仅接受公开地址。如需导入，请使用「＋ 添加钱包」。")
+            return .rejectedSecret(L("lookup.svc.err_xprv"))
         }
         if trimmed.hasPrefix("xpub") || trimmed.hasPrefix("tpub") {
-            return .invalid("暂不支持直接查询扩展公钥 (xpub/tpub)，请粘贴单个 BTC 地址。")
+            return .invalid(L("lookup.svc.err_xpub"))
         }
 
         // Valid public addresses (including BTC P2WSH, Taproot bc1p…, and uppercase Bech32).
@@ -124,10 +124,10 @@ enum AddressLookupService {
 
         // Detect accidental WIF / 64-char hex private key input.
         if BTCAddress.parsePrivateKeyInfo(trimmed) != nil {
-            return .rejectedSecret("检测到私钥；查询框仅接受公开地址。如需导入并自动识别余额，请使用「＋ 添加钱包」。")
+            return .rejectedSecret(L("lookup.svc.err_privkey"))
         }
 
-        return .invalid("无法识别地址格式（支持 BTC bc1/1/3/tb1、ETH 0x…、TRON T…/41…）")
+        return .invalid(L("lookup.svc.err_unrecognized"))
     }
 
     static func lookupError(_ message: String) -> NSError {
@@ -155,7 +155,7 @@ enum AddressLookupService {
         let target: ParsedTarget
         switch parseAddress(rawAddress) {
         case .empty:
-            throw lookupError("请输入钱包地址")
+            throw lookupError(L("lookup.svc.err_empty"))
         case .rejectedSecret(let msg), .invalid(let msg):
             throw lookupError(msg)
         case .valid(let t):
@@ -188,13 +188,13 @@ enum AddressLookupService {
                     holding.priceCNY = p
                     holding.valueCNY = btcDisplay * p
                 } else {
-                    priceWarning = "暂时无法获取 BTC \(fiat.rawValue) 报价（可能触发价格接口限流）"
+                    priceWarning = L("lookup.svc.btc_price_warn", fiat.rawValue)
                 }
             }
-            let label = isTestnet ? "Bitcoin 测试网 · \(typeLabel)" : "Bitcoin · \(typeLabel)"
+            let label = isTestnet ? L("lookup.svc.chain_btc_testnet", typeLabel) : "Bitcoin · \(typeLabel)"
             let note = isTestnet
-                ? "测试网 BTC 无真实市值"
-                : (utxos.isEmpty ? "当前地址暂无 UTXO" : "共 \(utxos.count) 个 UTXO")
+                ? L("lookup.svc.note_btc_testnet")
+                : (utxos.isEmpty ? L("lookup.svc.note_btc_no_utxo") : L("lookup.svc.note_btc_utxo_count", utxos.count))
             return AddressLookupResult(
                 address: address,
                 baseChain: .btc,
@@ -278,7 +278,7 @@ enum AddressLookupService {
                 } else {
                     // Fallback to direct RPC Multicall3 for verified Ethereum mainnet tokens when Blockscout is unavailable.
                     let fallbackTokens = TokenCatalog.ethTokens
-                    note = "Blockscout 暂不可用，当前已通过 RPC Multicall3 查询 ETH 及常见代币（\(fallbackTokens.map(\.symbol).joined(separator: " / "))）"
+                    note = L("lookup.svc.note_multicall_fallback", fallbackTokens.map(\.symbol).joined(separator: " / "))
                     let contractPairs: [(TokenCatalog.Entry, [UInt8])] = fallbackTokens.compactMap { entry in
                         guard let cBytes = ETHAddress.parse(entry.contract) else { return nil }
                         return (entry, cBytes)
@@ -333,8 +333,8 @@ enum AddressLookupService {
             } else {
                 // Non-mainnet EVM chain: do NOT probe Ethereum L1 USDT/USDC contracts!
                 note = isEvmTestnet
-                    ? "当前 RPC 为测试网 \(chainMeta.name) (Chain ID=\(chainId))，测试网原生币无真实市值"
-                    : "当前 RPC 为 \(chainMeta.name) (Chain ID=\(chainId))，仅查询原生币 \(chainMeta.nativeSymbol)；如需监测该链 ERC-20 代币请通过「＋ 添加钱包」指定合约地址"
+                    ? L("lookup.svc.note_evm_testnet_native", chainMeta.name, chainId)
+                    : L("lookup.svc.note_evm_nonmainnet_native", chainMeta.name, chainId, chainMeta.nativeSymbol)
             }
 
             if let hint = primaryToken,
@@ -373,8 +373,8 @@ enum AddressLookupService {
                 ))
                 if chainId != 1 {
                     note = isEvmTestnet
-                        ? "当前 RPC 为测试网 \(chainMeta.name) (Chain ID=\(chainId))，测试网资产无真实市值"
-                        : "当前 RPC 为 \(chainMeta.name) (Chain ID=\(chainId))，已查询原生币 \(chainMeta.nativeSymbol) 与主监测代币 \(resolvedSym)（其余 ERC-20 代币未自动扫描）"
+                        ? L("lookup.svc.note_evm_testnet_assets", chainMeta.name, chainId)
+                        : L("lookup.svc.note_evm_nonmainnet_primary", chainMeta.name, chainId, chainMeta.nativeSymbol, resolvedSym)
                 }
             }
 
@@ -433,7 +433,7 @@ enum AddressLookupService {
                             id: key,
                             contract: displayContract,
                             symbol: nil,
-                            amountText: "原始值 \(item.raw.decimalString)"
+                            amountText: L("lookup.svc.raw_value", item.raw.decimalString)
                         ))
                     }
                 }
@@ -508,25 +508,25 @@ enum AddressLookupService {
             let note: String?
             if testnet {
                 note = overview.isActivated
-                    ? "当前处于测试网模式，TRON 测试网资产无真实市值"
-                    : "该波场测试网地址尚未在链上激活（测试网资产无真实市值）"
+                    ? L("lookup.svc.note_tron_testnet")
+                    : L("lookup.svc.note_tron_testnet_unactivated")
             } else if overview.isActivated {
                 note = nil
             } else {
                 let nonZeroTokens = holdings.filter { $0.id != "native" && !$0.balanceRaw.isZero }
                 if !nonZeroTokens.isEmpty {
                     let syms = nonZeroTokens.map(\.symbol).joined(separator: "/")
-                    note = "该波场地址尚未在链上激活（已通过合约直查发现 \(syms) 余额；转出前需先转入少量 TRX 激活）"
+                    note = L("lookup.svc.note_tron_unactivated_tokens", syms)
                 } else {
                     note = primaryToken != nil
-                        ? "该波场地址尚未在链上激活（已直查主监测代币及 USDT/USDC 均无余额）"
-                        : "该波场地址尚未在链上激活（已直查 USDT/USDC 均无余额）"
+                        ? L("lookup.svc.note_tron_unactivated_primary_empty")
+                        : L("lookup.svc.note_tron_unactivated_empty")
                 }
             }
             return AddressLookupResult(
                 address: base58,
                 baseChain: .tron,
-                chainLabel: testnet ? "TRON 测试网" : "TRON",
+                chainLabel: testnet ? L("lookup.svc.chain_tron_testnet") : "TRON",
                 isTestnet: testnet,
                 isActivated: overview.isActivated,
                 fiat: fiat,
@@ -594,7 +594,7 @@ enum AddressLookupService {
 
         let total = out.reduce(0.0) { $0 + ($1.valueCNY ?? 0) }
         let warning = missingQuotes > 0
-            ? "有 \(missingQuotes) 种代币暂时未获取到 \(fiat.rawValue) 报价（可能触发价格接口限流）"
+            ? L("lookup.svc.missing_quotes_warn", missingQuotes, fiat.rawValue)
             : nil
         return (out, total, warning)
     }

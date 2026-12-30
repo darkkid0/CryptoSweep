@@ -10,9 +10,6 @@ struct BTCUTXO {
     let valueSats: UInt64
     let height: Int? // nil = unconfirmed
 
-    /// Explorer-style (reversed) txid hex.
-    var txidHex: String { Hex.encode(txidRaw.reversed()) }
-
     static func fromDisplayHex(_ hex: String, vout: UInt32, valueSats: UInt64, height: Int? = nil) -> BTCUTXO? {
         guard let raw = Hex.decode(hex), raw.count == 32 else { return nil }
         return BTCUTXO(txidRaw: Array(raw.reversed()), vout: vout, valueSats: valueSats, height: height)
@@ -114,12 +111,6 @@ struct Transaction {
         out += Transaction.le32(lockTime)
         return out
     }
-
-    /// txid (sha256d of legacy serialization), serialization order.
-    var txidRaw: [UInt8] { Hashing.sha256d(serializeLegacy()) }
-
-    /// Explorer-style txid hex (reversed).
-    var txidHex: String { Hex.encode(txidRaw.reversed()) }
 }
 
 /// Common Bitcoin script builders.

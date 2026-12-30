@@ -19,10 +19,8 @@ struct U256: Equatable, Hashable, Comparable, CustomStringConvertible {
         self.w = [0, 0, 0, v]
     }
 
-    static var zero: U256 { U256(limbsMSB: [0, 0, 0, 0]) }
-    static var one: U256 { U256(limbsMSB: [0, 0, 0, 1]) }
-    private static let zeroCached = U256(limbsMSB: [0, 0, 0, 0])
-    private static let oneCached = U256(limbsMSB: [0, 0, 0, 1])
+    static let zero = U256(limbsMSB: [0, 0, 0, 0])
+    static let one = U256(limbsMSB: [0, 0, 0, 1])
 
     /// Parse a hex string (optional 0x prefix, case insensitive, leading zeros allowed).
     init?(hex: String) {

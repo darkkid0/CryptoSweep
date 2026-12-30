@@ -11,7 +11,8 @@ let package = Package(
             name: "cryptosweep",
             path: "Sources/CryptoSweep",
             resources: [
-                .copy("Resources/bip39-english.txt")
+                .copy("Resources/bip39-english.txt"),
+                .copy("Resources/Locales")
             ]
         )
     ]

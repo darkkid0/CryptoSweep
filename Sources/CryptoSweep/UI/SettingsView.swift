@@ -16,23 +16,23 @@ struct SettingsView: View {
 
         var title: String {
             switch self {
-            case .general: return "通用与监测"
-            case .transfer: return "自动转账"
-            case .network: return "节点与接口"
-            case .addressBook: return "常用地址簿"
-            case .security: return "加密与同步"
-            case .about: return "关于"
+            case .general: return L("settings.tab.general")
+            case .transfer: return L("settings.tab.transfer")
+            case .network: return L("settings.tab.network")
+            case .addressBook: return L("settings.tab.address_book")
+            case .security: return L("settings.tab.security")
+            case .about: return L("settings.tab.about")
             }
         }
 
         var subtitle: String {
             switch self {
-            case .general: return "显示法币、轮询频率、菜单栏展示与系统提醒"
-            case .transfer: return "达阈值执行策略、连续失败熔断与链上手续费参数"
-            case .network: return "自定义 BTC / EVM / TRON 节点接口与报价缓存"
-            case .addressBook: return "管理常用公开收款地址，供转出向导快速选用"
-            case .security: return "AES-256-GCM 整文件加密、iCloud 密文同步与配置文件"
-            case .about: return "应用版本、核心安全能力与开源协议"
+            case .general: return L("settings.tab.general.sub")
+            case .transfer: return L("settings.tab.transfer.sub")
+            case .network: return L("settings.tab.network.sub")
+            case .addressBook: return L("settings.tab.address_book.sub")
+            case .security: return L("settings.tab.security.sub")
+            case .about: return L("settings.tab.about.sub")
             }
         }
 
@@ -60,6 +60,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: Tab
@@ -112,6 +113,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 sidebarView
@@ -136,20 +138,20 @@ struct SettingsView: View {
                         Circle()
                             .fill(Color.orange)
                             .frame(width: 7, height: 7)
-                        Text("有未保存的设置更改")
+                        Text(L("settings.unsaved_changes"))
                             .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
                     }
                 } else if selectedTab == .security {
-                    Text("加密与 iCloud 同步选项立即生效")
+                    Text(L("settings.security_instant_hint"))
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                 }
                 Spacer(minLength: 8)
-                Button("取消") { dismiss() }
+                Button(L("common.cancel")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
-                Button("保存") {
+                Button(L("common.save")) {
                     if save() {
                         dismiss()
                     }
@@ -158,7 +160,7 @@ struct SettingsView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .frame(width: 740, height: 600)
+        .frame(width: 788, height: 620)
         .onChange(of: model.isLocked) { locked in
             if locked {
                 vaultModal = nil
@@ -179,20 +181,20 @@ struct SettingsView: View {
                 syncDraftsFromModel()
             }
         }
-        .alert("放弃未保存的设置并锁定？", isPresented: $showLockUnsavedAlert) {
-            Button("取消", role: .cancel) {}
-            Button("放弃修改并锁定", role: .destructive) {
+        .alert(L("settings.lock_unsaved_title"), isPresented: $showLockUnsavedAlert) {
+            Button(L("common.cancel"), role: .cancel) {}
+            Button(L("settings.lock_unsaved_confirm"), role: .destructive) {
                 storageNotice = nil
                 model.lockVault()
                 if !model.isLocked {
-                    storageNotice = "正在执行转账，完成后才可锁定"
+                    storageNotice = L("settings.lock_busy_transfer")
                 }
             }
         } message: {
-            Text("当前设置页中有未点击「保存」的更改，立即锁定将放弃这些更改。")
+            Text(L("settings.lock_unsaved_msg"))
         }
         .sheet(isPresented: $showAbout) {
-            AboutView()
+            AboutView(model: model)
         }
         .sheet(item: $vaultModal, onDismiss: {
             if dismissAfterRestore {
@@ -224,7 +226,7 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 IconWell(systemName: "gearshape.fill", color: .gray, size: 30, iconScale: 0.5)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("设置")
+                    Text(L("settings.title"))
                         .font(.system(size: 14, weight: .semibold))
                     Text("v\(AppInfo.shortVersion)")
                         .font(.system(size: 10.5))
@@ -250,7 +252,7 @@ struct SettingsView: View {
 
             Spacer(minLength: 0)
         }
-        .frame(width: 190)
+        .frame(width: 228)
         .frame(maxHeight: .infinity)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
     }
@@ -326,6 +328,12 @@ struct SettingsView: View {
                     .fill(Color.green)
                     .frame(width: 7.5, height: 7.5)
             }
+        case .about:
+            if model.hasVisibleUpdateBadge {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 7.5, height: 7.5)
+            }
         default:
             EmptyView()
         }
@@ -345,8 +353,8 @@ struct SettingsView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
             .padding(.vertical, 13)
             .background(Color(nsColor: .windowBackgroundColor).opacity(0.55))
@@ -354,11 +362,11 @@ struct SettingsView: View {
             if hasPendingRemoteUpdate {
                 BannerCard(
                     style: .info,
-                    title: "后台已同步最新配置",
-                    message: "检测到 iCloud 或磁盘配置已更新；当前页面有未保存修改，已暂缓覆盖。",
+                    title: L("settings.remote_sync_title"),
+                    message: L("settings.remote_sync_msg"),
                     selectable: false
                 ) {
-                    Button("加载最新配置") {
+                    Button(L("settings.remote_sync_load")) {
                         syncDraftsFromModel()
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .mini))
@@ -400,13 +408,32 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var generalTabContent: some View {
-        SettingsSectionCard("资产显示与轮询") {
-            SettingsRow("显示法币", subtitle: "用于主面板、菜单栏及 CLI 的总资产法币估值") {
+        SettingsSectionCard(L("settings.section.display_polling")) {
+            SettingsRow(
+                L("settings.language"),
+                subtitle: L("settings.language_sub", LocalizationManager.shared.availableLocales.count)
+            ) {
+                let languageOptions: [AppMenuPicker<String>.Option] =
+                    [.init(value: LocalizationManager.systemLanguageCode, label: L("settings.language_system"))]
+                    + LocalizationManager.shared.availableLocales.map {
+                        .init(value: $0.code, label: $0.nativeName)
+                    }
+                AppMenuPicker(
+                    selection: $settings.language,
+                    options: languageOptions,
+                    icon: "globe",
+                    width: 210
+                )
+            }
+
+            SettingsDivider()
+
+            SettingsRow(L("settings.fiat"), subtitle: L("settings.fiat_sub")) {
                 AppSegmentedControl(
                     selection: $settings.fiatCurrency,
                     options: [
-                        .init(value: .cny, label: "人民币 CNY", icon: "yensign.circle.fill", tint: .orange),
-                        .init(value: .usd, label: "美元 USD", icon: "dollarsign.circle.fill", tint: .green),
+                        .init(value: .cny, label: L("common.fiat_cny"), icon: "yensign.circle.fill", tint: .orange),
+                        .init(value: .usd, label: L("common.fiat_usd"), icon: "dollarsign.circle.fill", tint: .green),
                     ]
                 )
             }
@@ -414,13 +441,13 @@ struct SettingsView: View {
             SettingsDivider()
 
             SettingsRow(
-                "检查频率",
-                subtitle: "最低 \(Settings.minCheckInterval) 秒（默认 \(Settings.defaultCheckInterval) 秒）；自动限速与重试防 429。"
+                L("settings.check_interval"),
+                subtitle: L("settings.check_interval_sub", Settings.minCheckInterval, Settings.defaultCheckInterval)
             ) {
                 AppTextField(
                     placeholder: "\(Settings.minCheckInterval)–\(Settings.maxCheckInterval)",
                     text: $intervalInput,
-                    suffix: "秒",
+                    suffix: L("settings.unit_seconds"),
                     alignment: .trailing
                 )
                 .frame(width: 116)
@@ -428,11 +455,11 @@ struct SettingsView: View {
 
             SettingsDivider()
 
-            SettingsRow("最小连续触发次数", subtitle: "余额连续满足阈值达到该次数后才触发自动转账") {
+            SettingsRow(L("settings.min_triggers"), subtitle: L("settings.min_triggers_sub")) {
                 AppStepperField(
                     value: $settings.minConsecutiveTriggers,
                     range: 1...10,
-                    suffix: " 次",
+                    suffix: L("settings.unit_times"),
                     valueWidth: 56
                 )
             }
@@ -442,55 +469,63 @@ struct SettingsView: View {
             let currencyChangedNotice: String? = (
                 settings.fiatCurrency != model.config.settings.fiatCurrency
                 && !totalTriggerText.trimmingCharacters(in: .whitespaces).isEmpty
-            ) ? "法币已切换为 \(settings.fiatCurrency.rawValue)，请确认该提醒线是否需要同步调整。"
-              : "达到该总估值时发送一次提醒（留空或填 0 不启用）"
+            ) ? L("settings.total_trigger_fiat_changed", settings.fiatCurrency.rawValue)
+              : L("settings.total_trigger_sub")
 
             SettingsRow(
-                "组合总值提醒线",
+                L("settings.total_trigger"),
                 subtitle: currencyChangedNotice,
                 subtitleColor: (settings.fiatCurrency != model.config.settings.fiatCurrency
                                 && !totalTriggerText.trimmingCharacters(in: .whitespaces).isEmpty) ? .orange : .secondary
             ) {
                 AppTextField(
-                    placeholder: "可选",
+                    placeholder: L("common.optional"),
                     text: $totalTriggerText,
                     prefix: settings.fiatCurrency.symbol,
                     alignment: .trailing
                 )
-                .frame(width: 130)
+                .frame(width: 146)
             }
         }
 
-        SettingsSectionCard("菜单栏与系统提醒") {
-            Toggle("菜单栏显示总价值", isOn: $settings.showValueInMenuBar)
+        SettingsSectionCard(L("settings.section.menubar_alerts")) {
+            Toggle(L("settings.show_menubar_value"), isOn: $settings.showValueInMenuBar)
                 .toggleStyle(AppSwitchStyle())
                 .padding(.horizontal, 14)
                 .frame(height: 44)
 
             SettingsDivider()
 
-            Toggle("登录时启动", isOn: $settings.launchAtLogin)
+            Toggle(L("settings.launch_at_login"), isOn: $settings.launchAtLogin)
                 .toggleStyle(AppSwitchStyle())
                 .padding(.horizontal, 14)
                 .frame(height: 44)
 
             SettingsDivider()
 
-            Toggle("桌面通知", isOn: $settings.notifyEnabled)
+            SettingsRow(L("settings.auto_check_updates"), subtitle: L("settings.auto_check_updates_sub")) {
+                Toggle("", isOn: $settings.autoCheckUpdates)
+                    .labelsHidden()
+                    .toggleStyle(AppSwitchStyle(expand: false))
+            }
+
+            SettingsDivider()
+
+            Toggle(L("settings.desktop_notify"), isOn: $settings.notifyEnabled)
                 .toggleStyle(AppSwitchStyle())
                 .padding(.horizontal, 14)
                 .frame(height: 44)
 
             SettingsDivider()
 
-            Toggle("余额变动声音提醒", isOn: $settings.soundAlertEnabled)
+            Toggle(L("settings.sound_alert"), isOn: $settings.soundAlertEnabled)
                 .toggleStyle(AppSwitchStyle())
                 .padding(.horizontal, 14)
                 .frame(height: 44)
 
             SettingsDivider()
 
-            SettingsRow("提醒声音") {
+            SettingsRow(L("settings.alert_sound_name")) {
                 HStack(spacing: 8) {
                     AppMenuPicker(
                         selection: $settings.soundAlertName,
@@ -505,7 +540,7 @@ struct SettingsView: View {
                     Button {
                         previewSound(settings.soundAlertName)
                     } label: {
-                        Label("试听", systemImage: "speaker.wave.2")
+                        Label(L("settings.preview_sound"), systemImage: "speaker.wave.2")
                     }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 }
@@ -517,54 +552,54 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var transferTabContent: some View {
-        SettingsSectionCard("执行策略与安全防护") {
+        SettingsSectionCard(L("settings.section.transfer_policy")) {
             SettingsRow(
-                "达阈值执行策略",
+                L("settings.transfer_mode"),
                 subtitle: settings.autoTransferMode == .autoBroadcast
-                    ? "达到阈值且通过前置校验与链上燃料预检后直接签名广播。"
-                    : "达到阈值后发送桌面通知并在卡片高亮「确认转出」，点击核对后再广播。"
+                    ? L("settings.transfer_mode_auto_sub")
+                    : L("settings.transfer_mode_confirm_sub")
             ) {
                 AppSegmentedControl(
                     selection: $settings.autoTransferMode,
                     options: [
-                        .init(value: .autoBroadcast, label: "全自动广播", icon: "bolt.fill", tint: .green),
-                        .init(value: .confirmNotify, label: "人工确认", icon: "bell.badge.fill", tint: .orange),
+                        .init(value: .autoBroadcast, label: L("common.auto_broadcast"), icon: "bolt.fill", tint: .green),
+                        .init(value: .confirmNotify, label: L("common.manual_confirm"), icon: "bell.badge.fill", tint: .orange),
                     ]
                 )
             }
 
             SettingsDivider()
 
-            SettingsRow("连续失败自动熔断", subtitle: "单钱包连续转账失败达上限后自动暂停该钱包自动转账") {
+            SettingsRow(L("settings.circuit_breaker"), subtitle: L("settings.circuit_breaker_sub")) {
                 AppStepperField(
                     value: $settings.maxConsecutiveAutoTransferFailures,
                     range: 1...10,
-                    suffix: " 次后暂停",
-                    valueWidth: 78
+                    suffix: L("settings.unit_times_pause"),
+                    valueWidth: 88
                 )
             }
 
             SettingsDivider()
 
-            Toggle("dry-run 模式（只记录，不真正广播交易）", isOn: $settings.sweepDryRun)
+            Toggle(L("settings.dry_run"), isOn: $settings.sweepDryRun)
                 .toggleStyle(AppSwitchStyle())
                 .padding(.horizontal, 14)
                 .frame(height: 44)
 
             SettingsDivider()
 
-            Toggle("使用测试网地址（BTC Testnet / Nile / Sepolia）", isOn: $settings.testnet)
+            Toggle(L("settings.use_testnet"), isOn: $settings.testnet)
                 .toggleStyle(AppSwitchStyle())
                 .padding(.horizontal, 14)
                 .frame(height: 44)
         }
 
-        SettingsSectionCard("链上手续费参数") {
-            SettingsRow("BTC 手续费安全系数", subtitle: "在 mempool 估算费率基础上乘以该系数（1.0–3.0）") {
+        SettingsSectionCard(L("settings.section.chain_fees")) {
+            SettingsRow(L("settings.btc_fee_factor"), subtitle: L("settings.btc_fee_factor_sub")) {
                 AppTextField(
                     placeholder: "1.15",
                     text: $factorInput,
-                    suffix: "倍",
+                    suffix: L("settings.unit_multiplier"),
                     alignment: .trailing
                 )
                 .frame(width: 112)
@@ -572,7 +607,7 @@ struct SettingsView: View {
 
             SettingsDivider()
 
-            SettingsRow("BTC 备用费率", subtitle: "无法获取在线费率时使用的兜底单价") {
+            SettingsRow(L("settings.btc_fallback_fee"), subtitle: L("settings.btc_fallback_fee_sub")) {
                 AppStepperField(
                     value: $settings.feeRateSatPerVByte,
                     range: 1...200,
@@ -584,8 +619,8 @@ struct SettingsView: View {
             SettingsDivider()
 
             SettingsRow(
-                "TRON 手续费上限",
-                subtitle: "1 TRX = 1,000,000 sun；限制 TRC20 合约调用能量上限（默认 65 TRX，向未激活地址转 USDT 约需 30–60 TRX）。"
+                L("settings.tron_fee_limit"),
+                subtitle: L("settings.tron_fee_limit_sub")
             ) {
                 AppTextField(
                     placeholder: "65000000",
@@ -602,7 +637,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var networkTabContent: some View {
-        SettingsSectionCard("Bitcoin & TRON 节点") {
+        SettingsSectionCard(L("settings.section.btc_tron_nodes")) {
             endpointFieldRow(
                 title: "BTC API",
                 placeholder: "https://mempool.space/api",
@@ -619,15 +654,15 @@ struct SettingsView: View {
             SettingsDivider()
             endpointFieldRow(
                 title: "TRON API Key",
-                placeholder: "可选，TRON-PRO-API-KEY",
+                placeholder: L("settings.tron_api_key_placeholder"),
                 text: $providers.tronApiKey,
                 monospaced: true
             )
         }
 
-        SettingsSectionCard("Ethereum / EVM 节点") {
+        SettingsSectionCard(L("settings.section.evm_nodes")) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("EVM 网络预设（点击快速填入 RPC 与 Chain ID）")
+                Text(L("settings.evm_presets"))
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -665,9 +700,9 @@ struct SettingsView: View {
 
             SettingsDivider()
 
-            SettingsRow("EVM Chain ID 覆盖", subtitle: "留空时自动向 RPC 调用 eth_chainId 检测") {
+            SettingsRow(L("settings.evm_chain_id"), subtitle: L("settings.evm_chain_id_sub")) {
                 AppTextField(
-                    placeholder: "自动检测",
+                    placeholder: L("settings.auto_detect"),
                     text: $chainIdInput,
                     alignment: .trailing
                 )
@@ -677,37 +712,37 @@ struct SettingsView: View {
             SettingsDivider()
 
             endpointFieldRow(
-                title: "浏览器 API Key",
-                placeholder: "可选，如 Etherscan API Key",
+                title: L("settings.explorer_api_key"),
+                placeholder: L("settings.explorer_api_key_placeholder"),
                 text: $providers.explorerApiKey,
                 monospaced: true
             )
         }
 
-        SettingsSectionCard("法币报价接口") {
+        SettingsSectionCard(L("settings.section.price_api")) {
             endpointFieldRow(
-                title: "价格 API",
+                title: L("settings.price_api"),
                 placeholder: "https://api.coingecko.com/api/v3",
                 text: $providers.priceApiBase,
                 monospaced: true
             )
             SettingsDivider()
             endpointFieldRow(
-                title: "价格 API Key",
-                placeholder: "可选，CoinGecko demo / pro",
+                title: L("settings.price_api_key"),
+                placeholder: L("settings.price_api_key_placeholder"),
                 text: $providers.priceApiKey,
                 monospaced: true
             )
             SettingsDivider()
             SettingsRow(
-                "价格缓存时长",
-                subtitle: "最低 \(ProviderConfig.minPriceCacheSeconds) 秒（默认 \(ProviderConfig.defaultPriceCacheSeconds) 秒），防止报价限流。"
+                L("settings.price_cache"),
+                subtitle: L("settings.price_cache_sub", ProviderConfig.minPriceCacheSeconds, ProviderConfig.defaultPriceCacheSeconds)
             ) {
                 AppStepperField(
                     value: $providers.priceCacheSeconds,
                     range: ProviderConfig.minPriceCacheSeconds...ProviderConfig.maxPriceCacheSeconds,
                     step: 30,
-                    suffix: " 秒",
+                    suffix: " " + L("settings.unit_seconds"),
                     valueWidth: 64
                 )
             }
@@ -724,7 +759,7 @@ struct SettingsView: View {
             Text(title)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundColor(.primary)
-                .frame(width: 112, alignment: .leading)
+                .frame(width: 148, alignment: .leading)
             AppTextField(
                 placeholder: placeholder,
                 text: text,
@@ -739,12 +774,12 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var addressBookTabContent: some View {
-        SettingsSectionCard("已保存地址（\(draftAddressBook.count)）") {
+        SettingsSectionCard(L("settings.saved_addresses", draftAddressBook.count)) {
             if draftAddressBook.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("暂无常用地址")
+                    Text(L("settings.no_saved_addresses"))
                         .font(.system(size: 12.5, weight: .medium))
-                    Text("添加常用的冷钱包或交易所充值地址后，可在转出向导与编辑钱包页一键选用（仅存公开地址，不含私钥）。")
+                    Text(L("settings.no_saved_addresses_sub"))
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -768,7 +803,7 @@ struct SettingsView: View {
                                 .truncationMode(.middle)
                         }
                         Spacer()
-                        CopyIconButton(textToCopy: entry.address, help: "复制地址")
+                        CopyIconButton(textToCopy: entry.address, help: L("settings.copy_address_help"))
                         Button(role: .destructive) {
                             draftAddressBook.removeAll { $0.id == entry.id }
                         } label: {
@@ -778,7 +813,7 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundColor(.secondary)
-                        .help("删除常用地址（保存设置后生效）")
+                        .help(L("settings.delete_contact_help"))
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -786,7 +821,7 @@ struct SettingsView: View {
             }
         }
 
-        SettingsSectionCard("新增常用地址") {
+        SettingsSectionCard(L("settings.add_contact_section")) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     AppSegmentedControl(
@@ -799,19 +834,19 @@ struct SettingsView: View {
                         compact: true
                     )
 
-                    AppTextField(placeholder: "备注名（如：冷钱包）", text: $newContactLabel) {
+                    AppTextField(placeholder: L("settings.contact_label_placeholder"), text: $newContactLabel) {
                         if !newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             addContact()
                         }
                     }
 
-                    Button("添加") { addContact() }
+                    Button(L("common.add")) { addContact() }
                         .buttonStyle(AppButtonStyle(.primary, size: .regular))
                         .disabled(newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
                 AppTextField(
-                    placeholder: "输入公开地址（BTC / ETH / TRON）…",
+                    placeholder: L("settings.contact_address_placeholder"),
                     text: $newContactAddress,
                     monospaced: true
                 ) {
@@ -834,16 +869,16 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var securityTabContent: some View {
-        SettingsSectionCard("本地整文件加密") {
+        SettingsSectionCard(L("settings.section.local_encryption")) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     Label(
-                        "加密状态",
+                        L("settings.encryption_status"),
                         systemImage: model.storageConfig.encryptionEnabled ? "lock.shield.fill" : "lock.open"
                     )
                     .font(.system(size: 12.5, weight: .medium))
                     PillTag(
-                        text: model.storageConfig.encryptionEnabled ? "已加密 · AES-256-GCM" : "明文存储（默认）",
+                        text: model.storageConfig.encryptionEnabled ? L("settings.encrypted_badge") : L("settings.plaintext_badge"),
                         color: model.storageConfig.encryptionEnabled ? .green : .secondary
                     )
                     Spacer()
@@ -851,20 +886,20 @@ struct SettingsView: View {
 
                 if model.storageConfig.encryptionEnabled {
                     HStack(spacing: 8) {
-                        Button("修改主密码…") {
+                        Button(L("settings.change_password")) {
                             storageNotice = nil
                             vaultModal = .changePassword
                         }
                         .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
-                        Button("立即锁定") {
+                        Button(L("settings.lock_now")) {
                             storageNotice = nil
                             if hasUnsavedDraftChanges {
                                 showLockUnsavedAlert = true
                             } else {
                                 model.lockVault()
                                 if !model.isLocked {
-                                    storageNotice = "正在执行转账，完成后才可锁定"
+                                    storageNotice = L("settings.lock_busy_transfer")
                                 }
                             }
                         }
@@ -873,7 +908,7 @@ struct SettingsView: View {
 
                         Spacer()
 
-                        Button("关闭加密…") {
+                        Button(L("settings.disable_encryption")) {
                             storageNotice = nil
                             vaultModal = .disableEncryption
                         }
@@ -885,7 +920,7 @@ struct SettingsView: View {
                             storageNotice = nil
                             vaultModal = .enableEncryption
                         } label: {
-                            Label("启用整文件加密…", systemImage: "lock.shield.fill")
+                            Label(L("settings.enable_encryption"), systemImage: "lock.shield.fill")
                         }
                         .buttonStyle(AppButtonStyle(.primary, size: .regular))
 
@@ -893,7 +928,7 @@ struct SettingsView: View {
                             storageNotice = nil
                             vaultModal = .restoreFromICloud
                         } label: {
-                            Label("从 iCloud 恢复…", systemImage: "icloud.fill")
+                            Label(L("settings.restore_from_icloud"), systemImage: "icloud.fill")
                         }
                         .buttonStyle(AppButtonStyle(.secondary, size: .regular))
 
@@ -907,7 +942,7 @@ struct SettingsView: View {
                 SettingsDivider()
 
                 Toggle(
-                    "记住解锁密钥（\(model.biometryDisplayName) / 本机钥匙串）",
+                    L("settings.remember_unlock", model.biometryDisplayName),
                     isOn: Binding(
                         get: { model.storageConfig.rememberUnlockInKeychain },
                         set: { newValue in
@@ -921,29 +956,39 @@ struct SettingsView: View {
 
                 SettingsDivider()
 
-                SettingsRow("空闲自动锁定", subtitle: "无操作或系统休眠达到时长后自动清零内存密钥") {
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("settings.idle_auto_lock"))
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text(L("settings.idle_auto_lock_sub"))
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     AppSegmentedControl(
                         selection: Binding(
                             get: { model.storageConfig.autoLockMinutes },
                             set: { model.setAutoLockMinutes($0) }
                         ),
                         options: [
-                            .init(value: 0, label: "关闭", icon: "lock.open", tint: .secondary),
-                            .init(value: 5, label: "5分", icon: "clock", tint: .accentColor),
-                            .init(value: 15, label: "15分", icon: "clock", tint: .accentColor),
-                            .init(value: 30, label: "30分", icon: "clock", tint: .accentColor),
-                            .init(value: 60, label: "60分", icon: "clock", tint: .accentColor),
+                            .init(value: 0, label: L("settings.autolock_off"), icon: "lock.open", tint: .secondary),
+                            .init(value: 5, label: L("settings.autolock_5m"), icon: "clock", tint: .accentColor),
+                            .init(value: 15, label: L("settings.autolock_15m"), icon: "clock", tint: .accentColor),
+                            .init(value: 30, label: L("settings.autolock_30m"), icon: "clock", tint: .accentColor),
+                            .init(value: 60, label: L("settings.autolock_60m"), icon: "clock", tint: .accentColor),
                         ],
                         compact: true
                     )
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
         }
 
-        SettingsSectionCard("iCloud Drive 密文同步") {
+        SettingsSectionCard(L("settings.section.icloud_sync")) {
             VStack(alignment: .leading, spacing: 10) {
                 Toggle(
-                    "同步加密配置到 iCloud Drive",
+                    L("settings.icloud_toggle"),
                     isOn: Binding(
                         get: { model.storageConfig.iCloudSyncEnabled },
                         set: { newValue in
@@ -960,7 +1005,7 @@ struct SettingsView: View {
                 .disabled(!model.storageConfig.encryptionEnabled || model.isSyncingCloud)
 
                 if !model.storageConfig.encryptionEnabled {
-                    Text("为保护私钥安全，必须先启用本地整文件加密，才允许同步密文（config.enc.json）到 iCloud Drive。")
+                    Text(L("settings.icloud_require_enc"))
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -968,49 +1013,56 @@ struct SettingsView: View {
                     let customPathTrim = model.storageConfig.customICloudDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
                     let customValidationErr = customPathTrim.isEmpty ? nil : CloudSyncService.validateCustomDirectoryPath(customPathTrim).error
                     let targetDir = CloudSyncService.syncDirectoryURL(for: model.storageConfig)?.path
-                        ?? (customValidationErr.map { "自定义目录无效（\($0)）" } ?? "未检测到 iCloud Drive")
-                    Text("同步目录：\(targetDir)（仅同步密文 config.enc.json，事件日志留在本机）")
+                        ?? (customValidationErr.map { L("settings.icloud_invalid_dir", $0) } ?? L("settings.icloud_not_detected"))
+                    Text(L("settings.icloud_dir_hint", targetDir))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundColor(customValidationErr != nil ? .red : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
-                        Button("选择目录…") {
-                            model.chooseCustomICloudDirectory { err in
-                                storageNotice = err
-                            }
-                        }
-                        .buttonStyle(AppButtonStyle(.secondary, size: .compact))
-
-                        if !model.storageConfig.customICloudDirectoryPath.isEmpty {
-                            Button("恢复默认目录") {
-                                model.resetCustomICloudDirectory()
-                            }
-                            .buttonStyle(AppButtonStyle(.secondary, size: .compact))
-                        }
-
+                    VStack(alignment: .leading, spacing: 8) {
                         if model.storageConfig.iCloudSyncEnabled {
-                            Button {
-                                Task { await model.syncWithICloudNow() }
-                            } label: {
-                                if model.isSyncingCloud {
-                                    HStack(spacing: 5) {
-                                        ProgressView().controlSize(.mini)
-                                        Text("同步中…")
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task { await model.syncWithICloudNow() }
+                                } label: {
+                                    if model.isSyncingCloud {
+                                        HStack(spacing: 5) {
+                                            ProgressView().controlSize(.mini)
+                                            Text(L("settings.syncing"))
+                                        }
+                                    } else {
+                                        Label(L("settings.sync_now"), systemImage: "arrow.triangle.2.circlepath")
                                     }
-                                } else {
-                                    Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                                .buttonStyle(AppButtonStyle(.primary, size: .compact))
+                                .disabled(model.isSyncingCloud)
+
+                                Button(L("settings.open_dir")) {
+                                    model.revealCloudFolderInFinder()
+                                }
+                                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+
+                                Spacer(minLength: 0)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button(L("settings.choose_dir")) {
+                                model.chooseCustomICloudDirectory { err in
+                                    storageNotice = err
                                 }
                             }
-                            .buttonStyle(AppButtonStyle(.primary, size: .compact))
-                            .disabled(model.isSyncingCloud)
-
-                            Button("打开目录") {
-                                model.revealCloudFolderInFinder()
-                            }
                             .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+
+                            if !model.storageConfig.customICloudDirectoryPath.isEmpty {
+                                Button(L("settings.reset_default_dir")) {
+                                    model.resetCustomICloudDirectory()
+                                }
+                                .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                            }
+
+                            Spacer(minLength: 0)
                         }
-                        Spacer()
                     }
 
                     if let status = model.cloudSyncStatusText {
@@ -1026,7 +1078,7 @@ struct SettingsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             if model.pendingCloudConflict != nil {
                                 Spacer()
-                                Button("处理冲突…") {
+                                Button(L("popover.conflict_action")) {
                                     vaultModal = .cloudConflict
                                 }
                                 .buttonStyle(AppButtonStyle(.primary, size: .mini))
@@ -1045,52 +1097,58 @@ struct SettingsView: View {
             .padding(14)
         }
 
-        SettingsSectionCard("配置文件与单钱包钥匙串") {
+        SettingsSectionCard(L("settings.section.config_keychain")) {
             VStack(alignment: .leading, spacing: 11) {
-                Toggle("将私钥/助记词存入 macOS 钥匙串（可选）", isOn: $settings.useKeychainForSecrets)
+                Toggle(L("settings.per_wallet_keychain"), isOn: $settings.useKeychainForSecrets)
                     .toggleStyle(AppSwitchStyle())
                     .disabled(model.storageConfig.encryptionEnabled)
 
                 Text(model.storageConfig.encryptionEnabled
-                     ? "已启用整文件加密：所有密钥统一保存在 AES-256-GCM 密文信封内，无需单独拆分至钥匙串（确保 iCloud 多机同步完整）。"
+                     ? L("settings.per_wallet_keychain_enc_sub")
                      : (settings.useKeychainForSecrets
-                        ? "开启后，敏感字段将从 config.json 剥离并存入本机系统钥匙串（WhenUnlockedThisDeviceOnly）。"
-                        : "默认关闭：私钥/助记词以明文保存在 ~/.config/cryptosweep/config.json（目录 0700 / 文件 0600）。"))
+                        ? L("settings.per_wallet_keychain_on_sub")
+                        : L("settings.per_wallet_keychain_off_sub")))
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 8) {
-                    Button {
-                        model.openConfigFile()
-                    } label: {
-                        Label("打开配置文件", systemImage: "doc.text")
-                    }
-                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            model.openConfigFile()
+                        } label: {
+                            Label(L("settings.open_config"), systemImage: "doc.text")
+                        }
+                        .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
-                    Button {
-                        model.revealConfigInFinder()
-                    } label: {
-                        Label("在访达中显示", systemImage: "folder")
-                    }
-                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+                        Button {
+                            model.revealConfigInFinder()
+                        } label: {
+                            Label(L("settings.reveal_in_finder"), systemImage: "folder")
+                        }
+                        .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
-                    Spacer()
-
-                    Button {
-                        model.reloadConfigFromDisk()
-                        dismiss()
-                    } label: {
-                        Label("从磁盘重载", systemImage: "arrow.clockwise")
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+
+                    HStack(spacing: 8) {
+                        Button {
+                            model.reloadConfigFromDisk()
+                            dismiss()
+                        } label: {
+                            Label(L("settings.reload_from_disk"), systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(AppButtonStyle(.secondary, size: .compact))
+
+                        Spacer(minLength: 0)
+                    }
                 }
 
                 BannerCard(
                     style: model.storageConfig.encryptionEnabled ? .info : .warning,
                     message: model.storageConfig.encryptionEnabled
-                        ? "当前 config.json 为 AES-256-GCM 密文信封（权限 0600），但仍建议妥善保管主密码并定期离线备份助记词。"
-                        : "明文模式下请勿将 ~/.config/cryptosweep/ 同步到公开 dotfiles 仓库或网盘。",
+                        ? L("settings.config_enc_note")
+                        : L("settings.config_plain_warn"),
                     selectable: false
                 )
             }
@@ -1120,7 +1178,7 @@ struct SettingsView: View {
                         PillTag(text: AppInfo.versionLabel, color: .accentColor)
                         PillTag(text: AppInfo.licenseShortName, color: .red)
                     }
-                    Text("纯 Swift 零依赖 macOS 菜单栏多链加密钱包监控、任意地址余额直查与安全自动转账工具。")
+                    Text(L("settings.about_summary"))
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1130,20 +1188,22 @@ struct SettingsView: View {
             .padding(16)
         }
 
-        SettingsSectionCard("核心安全模型") {
-            SettingsRow("支持网络") {
-                Text("BTC · Ethereum / 主流 EVM L2 · TRON (TRX / TRC20)")
+        SoftwareUpdateCard(model: model)
+
+        SettingsSectionCard(L("settings.about_security_model")) {
+            SettingsRow(L("settings.about_networks")) {
+                Text(L("settings.about_networks_val"))
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
             }
             SettingsDivider()
-            SettingsRow("本地加密") {
+            SettingsRow(L("settings.about_local_enc")) {
                 Text("PBKDF2-HMAC-SHA512 (600k) + AES-256-GCM")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundColor(.secondary)
             }
             SettingsDivider()
-            SettingsRow("开源协议") {
+            SettingsRow(L("settings.about_license")) {
                 Text(AppInfo.licenseSPDX)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundColor(.secondary)
@@ -1151,7 +1211,7 @@ struct SettingsView: View {
             SettingsDivider()
             HStack {
                 Spacer()
-                Button("查看完整关于与开源协议全文…") {
+                Button(L("settings.about_full_btn")) {
                     showAbout = true
                 }
                 .buttonStyle(AppButtonStyle(.secondary, size: .compact))
@@ -1205,7 +1265,7 @@ struct SettingsView: View {
         if draftAddressBook.contains(where: {
             $0.chain == newContactChain && TokenCatalog.canonicalAddressKey($0.address, baseChain: newContactChain) == targetKey
         }) {
-            contactError = "该地址已存在于常用地址簿中"
+            contactError = L("settings.err.contact_exists")
             return false
         }
         let entry = AddressBookEntry(
@@ -1224,7 +1284,7 @@ struct SettingsView: View {
         if !newContactAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if !addContact() {
                 selectedTab = .addressBook
-                validationError = contactError ?? "新增常用地址无效，请修正或清空后再保存"
+                validationError = contactError ?? L("settings.err.contact_invalid")
                 return false
             }
         }
@@ -1232,7 +1292,7 @@ struct SettingsView: View {
               parsedInterval >= Settings.minCheckInterval,
               parsedInterval <= Settings.maxCheckInterval else {
             selectedTab = .general
-            validationError = "检查频率必须是 \(Settings.minCheckInterval)–\(Settings.maxCheckInterval) 秒之间的整数"
+            validationError = L("settings.err.interval", Settings.minCheckInterval, Settings.maxCheckInterval)
             return false
         }
 
@@ -1241,7 +1301,7 @@ struct SettingsView: View {
         if !triggerTrim.isEmpty {
             guard let v = Double(triggerTrim), v.isFinite, v >= 0 else {
                 selectedTab = .general
-                validationError = "组合总值提醒线必须是大于等于 0 的数字"
+                validationError = L("settings.err.total_trigger")
                 return false
             }
             parsedTrigger = v > 0 ? v : nil
@@ -1250,14 +1310,14 @@ struct SettingsView: View {
         guard let parsedFactor = Double(factorInput.trimmingCharacters(in: .whitespacesAndNewlines)),
               parsedFactor.isFinite, parsedFactor >= 1.0, parsedFactor <= 3.0 else {
             selectedTab = .transfer
-            validationError = "BTC 手续费安全系数必须在 1.0–3.0 之间"
+            validationError = L("settings.err.fee_factor")
             return false
         }
 
         guard let parsedSun = Int(tronFeeLimitInput.trimmingCharacters(in: .whitespacesAndNewlines)),
               parsedSun >= 0 else {
             selectedTab = .transfer
-            validationError = "TRON 手续费上限必须是大于等于 0 的整数 (sun)"
+            validationError = L("settings.err.tron_fee")
             return false
         }
 
@@ -1266,7 +1326,7 @@ struct SettingsView: View {
         if !chainTrim.isEmpty {
             guard let id = Int(chainTrim), id > 0 else {
                 selectedTab = .network
-                validationError = "EVM Chain ID 必须是正整数"
+                validationError = L("settings.err.chain_id")
                 return false
             }
             parsedChainId = id
@@ -1287,7 +1347,7 @@ struct SettingsView: View {
         validationError = nil
         let saved = model.updateSettingsAndProviders(newSettings, providers: newProviders, addressBook: draftAddressBook)
         if !saved {
-            validationError = model.lastSaveError ?? "设置保存失败，请检查文件权限或钥匙串状态"
+            validationError = model.lastSaveError ?? L("settings.err.save_failed")
             return false
         }
         return true

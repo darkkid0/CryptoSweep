@@ -9,7 +9,7 @@ enum ActiveSheet: Identifiable {
     case transfer(walletID: String, preselectedAssetID: String?, jumpToConfirm: Bool, initialSnapshot: AddressLookupResult? = nil)
     case editor(WalletConfig?, initialNotice: String? = nil)
     case lookup
-    case settings
+    case settings(SettingsView.Tab = .general)
     case events
     case about
     case cloudConflict
@@ -21,7 +21,7 @@ enum ActiveSheet: Identifiable {
         case .transfer(let walletID, let assetID, let jump, _): return "transfer-\(walletID)-\(assetID ?? "all")-\(jump)"
         case .editor(let cfg, _): return "editor-\(cfg?.id ?? "new")"
         case .lookup: return "lookup"
-        case .settings: return "settings"
+        case .settings(let tab): return "settings-\(tab.rawValue)"
         case .events: return "events"
         case .about: return "about"
         case .cloudConflict: return "cloudConflict"
@@ -34,6 +34,7 @@ enum ActiveSheet: Identifiable {
 
 struct PopoverRootView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @State private var activeSheet: ActiveSheet?
     @State private var pendingSheet: ActiveSheet?
     @State private var listContentHeight: CGFloat = 128
@@ -81,6 +82,7 @@ struct PopoverRootView: View {
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             header
             Divider()
@@ -99,11 +101,11 @@ struct PopoverRootView: View {
                 if model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster {
                     BannerCard(
                         style: .warning,
-                        title: "多设备同步保护：已暂停本机自动转账",
-                        message: "当前配置从另一台 Mac 的 iCloud 同步而来。为防止多台 Mac 同时发起重复转账，已暂停本机自动转账总开关。",
+                        title: L("popover.guard_title"),
+                        message: L("popover.guard_msg"),
                         selectable: false
                     ) {
-                        Button("允许本机运行") {
+                        Button(L("popover.guard_allow")) {
                             model.approveLocalAutoSweepAfterSync()
                         }
                         .buttonStyle(AppButtonStyle(.secondary, size: .mini))
@@ -115,11 +117,11 @@ struct PopoverRootView: View {
                 if model.pendingCloudConflict != nil {
                     BannerCard(
                         style: .warning,
-                        title: "iCloud 配置存在冲突",
-                        message: model.cloudSyncError ?? "检测到本机与另一台设备同时修改了加密配置，请选择要保留的版本。",
+                        title: L("popover.conflict_title"),
+                        message: model.cloudSyncError ?? L("popover.conflict_msg"),
                         selectable: false
                     ) {
-                        Button("处理冲突…") {
+                        Button(L("popover.conflict_action")) {
                             activeSheet = .cloudConflict
                         }
                         .buttonStyle(AppButtonStyle(.secondary, size: .mini))
@@ -132,15 +134,15 @@ struct PopoverRootView: View {
                     let targetWallet = model.firstConfigurableSpendableWallet
                     let msg: String = {
                         if model.runtimes.isEmpty {
-                            return "已开启总开关，但尚未添加任何钱包。请先添加被监控钱包并绑定收款目标。"
+                            return L("popover.auto_not_ready_no_wallets")
                         }
                         if targetWallet != nil {
-                            return "已开启总开关，但尚无配置就绪的钱包（请先设置触发阈值并选择/新建收款冷钱包）。"
+                            return L("popover.auto_not_ready_need_config")
                         }
-                        return "已开启总开关，但当前仅有仅查询钱包或收款冷钱包，暂无可供自动转出的钱包。"
+                        return L("popover.auto_not_ready_no_spendable")
                     }()
-                    BannerCard(style: .warning, title: "自动转账尚未生效", message: msg, selectable: false) {
-                        Button(targetWallet != nil ? "去配置" : "添加钱包") {
+                    BannerCard(style: .warning, title: L("popover.auto_not_ready_title"), message: msg, selectable: false) {
+                        Button(targetWallet != nil ? L("popover.go_configure") : L("popover.add_wallet")) {
                             if let targetWallet {
                                 activeSheet = .editor(targetWallet.config)
                             } else {
@@ -161,8 +163,8 @@ struct PopoverRootView: View {
                 }
 
                 if let loadErr = model.configLoadError {
-                    BannerCard(style: .warning, title: "配置加载异常", message: loadErr) {
-                        Button("重载") { model.reloadConfigFromDisk() }
+                    BannerCard(style: .warning, title: L("popover.config_load_error"), message: loadErr) {
+                        Button(L("common.reload")) { model.reloadConfigFromDisk() }
                             .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                     }
                     .padding(.horizontal, 12)
@@ -174,7 +176,7 @@ struct PopoverRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.16), value: model.refreshNotice)
-        .frame(width: 444)
+        .frame(width: 460)
         .onChange(of: model.isLocked) { locked in
             draggingWalletID = nil
             dragOrderIDs = nil
@@ -261,12 +263,12 @@ struct PopoverRootView: View {
                     pendingSheet = .editor(suggested)
                     activeSheet = nil
                 }
-            case .settings:
-                SettingsView(model: model)
+            case .settings(let tab):
+                SettingsView(model: model, initialTab: tab)
             case .events:
                 EventsView(model: model)
             case .about:
-                AboutView()
+                AboutView(model: model)
             case .cloudConflict:
                 CloudConflictSheet(model: model)
             case .restoreFromICloud:
@@ -281,7 +283,7 @@ struct PopoverRootView: View {
                 Button("") { model.refresh() }.keyboardShortcut("r", modifiers: .command)
                 Button("") { activeSheet = .lookup }.keyboardShortcut("f", modifiers: .command)
                 Button("") { activeSheet = .editor(nil) }.keyboardShortcut("n", modifiers: .command)
-                Button("") { activeSheet = .settings }.keyboardShortcut(",", modifiers: .command)
+                Button("") { activeSheet = .settings(.general) }.keyboardShortcut(",", modifiers: .command)
                 Button("") { activeSheet = .events }.keyboardShortcut("e", modifiers: .command)
             } else if activeSheet == nil && model.isLocked {
                 Button("") { activeSheet = .lookup }.keyboardShortcut("f", modifiers: .command)
@@ -305,14 +307,30 @@ struct PopoverRootView: View {
             HStack(spacing: 6) {
                 Text("CryptoSweep")
                     .font(.system(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if model.isLocked {
-                    PillTag(text: "已锁定", color: .accentColor)
+                    PillTag(text: L("popover.locked_tag"), color: .accentColor)
                 } else if model.config.settings.testnet {
-                    PillTag(text: "测试网", color: .orange)
+                    PillTag(text: L("common.testnet"), color: .orange)
+                }
+                if model.hasVisibleUpdateBadge, let rel = model.availableUpdate {
+                    Button {
+                        activeSheet = model.isLocked ? .about : .settings(.about)
+                    } label: {
+                        PillTag(
+                            text: L("popover.update_pill", rel.tagName),
+                            color: .accentColor,
+                            icon: "arrow.down.circle.fill",
+                            filled: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("popover.update_pill_help", rel.tagName))
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 2)
 
             HStack(spacing: 2) {
                 if !model.isLocked && model.storageConfig.iCloudSyncEnabled {
@@ -322,8 +340,8 @@ struct PopoverRootView: View {
                         return "checkmark.icloud"
                     }()
                     let cloudHelp = model.pendingCloudConflict != nil
-                        ? "存在 iCloud 同步冲突，点击处理"
-                        : (model.cloudSyncError ?? model.cloudSyncStatusText ?? "立即与 iCloud Drive 同步")
+                        ? L("popover.icloud_conflict_help")
+                        : (model.cloudSyncError ?? model.cloudSyncStatusText ?? L("popover.icloud_sync_now_help"))
                     ToolbarIconButton(
                         systemName: cloudIcon,
                         help: cloudHelp,
@@ -340,20 +358,20 @@ struct PopoverRootView: View {
                 if !model.isLocked && model.storageConfig.encryptionEnabled {
                     ToolbarIconButton(
                         systemName: "lock",
-                        help: "立即锁定配置文件",
+                        help: L("popover.lock_now_help"),
                         isDisabled: model.isTransferBusy,
                         action: { model.lockVault() }
                     )
                 }
                 ToolbarIconButton(
                     systemName: "magnifyingglass",
-                    help: "查询任意地址余额 (⌘F)",
+                    help: L("popover.lookup_help"),
                     action: { activeSheet = .lookup }
                 )
                 if !model.isLocked {
                     ToolbarIconButton(
                         systemName: "arrow.clockwise",
-                        help: "立即刷新余额 (⌘R，间隔 ≥ \(Int(Settings.manualRefreshCooldownSeconds)) 秒)",
+                        help: L("popover.refresh_help", Int(Settings.manualRefreshCooldownSeconds)),
                         isDisabled: model.isRefreshing,
                         isSpinning: model.isRefreshing,
                         action: { model.refresh() }
@@ -361,7 +379,7 @@ struct PopoverRootView: View {
                 }
                 ToolbarIconButton(
                     systemName: "info.circle",
-                    help: "关于 CryptoSweep",
+                    help: L("popover.about_help"),
                     action: { activeSheet = .about }
                 )
             }
@@ -415,7 +433,7 @@ struct PopoverRootView: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("总资产估值")
+                        Text(L("popover.total_value"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(.secondary)
                         PillTag(text: fiat.rawValue, color: .secondary)
@@ -430,10 +448,10 @@ struct PopoverRootView: View {
                         Circle()
                             .fill(model.hasAnyError ? Color.red : (model.hasAnyPendingApproval ? Color.orange : Color.green))
                             .frame(width: 6, height: 6)
-                        Text("\(enabledCount) 个启用")
+                        Text(L("popover.enabled_count", enabledCount))
                         if let updated = model.lastUpdated {
                             Text("·")
-                            Text("更新于 " + Format.timeAgo(updated))
+                            Text(L("popover.updated_at", Format.timeAgo(updated)))
                         }
                     }
                     .font(.system(size: 10.5))
@@ -444,26 +462,26 @@ struct PopoverRootView: View {
 
                 VStack(alignment: .trailing, spacing: 6) {
                     Toggle(isOn: masterBinding) {
-                        Text("自动转账")
+                        Text(L("popover.auto_transfer"))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .toggleStyle(AppSwitchStyle(compact: true, expand: false))
-                    .help("开启后，达到阈值且配置就绪的钱包将按策略执行自动转账")
+                    .help(L("popover.auto_transfer_help"))
 
                     if model.config.settings.sweepDryRun {
-                        PillTag(text: "DRY-RUN 模拟", color: .orange, icon: "testtube.2")
+                        PillTag(text: L("popover.dry_run_tag"), color: .orange, icon: "testtube.2")
                     } else if model.localAutoSweepGuardActive && model.config.settings.autoSweepMaster {
-                        PillTag(text: "同步保护已暂停", color: .orange, icon: "icloud")
+                        PillTag(text: L("popover.guard_paused_tag"), color: .orange, icon: "icloud")
                     } else if model.config.settings.autoSweepMaster {
                         if readyAutoCount == 0 {
-                            PillTag(text: "待配置钱包", color: .orange, icon: "exclamationmark.triangle.fill")
+                            PillTag(text: L("popover.pending_config_tag"), color: .orange, icon: "exclamationmark.triangle.fill")
                         } else if model.config.settings.autoTransferMode == .confirmNotify {
-                            PillTag(text: "通知确认", color: .orange, icon: "bell.badge.fill")
+                            PillTag(text: L("common.notify_confirm"), color: .orange, icon: "bell.badge.fill")
                         } else {
-                            PillTag(text: "全自动广播", color: .green, icon: "bolt.fill")
+                            PillTag(text: L("common.auto_broadcast"), color: .green, icon: "bolt.fill")
                         }
                     } else {
-                        PillTag(text: "已暂停", color: .secondary, icon: "pause.fill")
+                        PillTag(text: L("popover.paused_tag"), color: .secondary, icon: "pause.fill")
                     }
                 }
             }
@@ -493,18 +511,18 @@ struct PopoverRootView: View {
                 }
                 if newValue {
                     if model.runtimes.isEmpty {
-                        let msg = "请先添加钱包并设置收款目标，再开启自动转账"
+                        let msg = L("popover.need_wallet_first")
                         model.showRefreshNotice(msg)
                         activeSheet = .editor(nil, initialNotice: msg)
                         return
                     }
                     if model.readyAutoTransferRuntimes.isEmpty {
                         if let target = model.firstConfigurableSpendableWallet {
-                            let msg = "请先为「\(target.displayName)」设置触发阈值并选择或新建收款冷钱包，再开启自动转账"
+                            let msg = L("popover.need_config_target", target.displayName)
                             model.showRefreshNotice(msg)
                             activeSheet = .editor(target.config, initialNotice: msg)
                         } else {
-                            let msg = "当前没有带私钥的可转出钱包，请先添加监控钱包"
+                            let msg = L("popover.no_spendable_wallet")
                             model.showRefreshNotice(msg)
                             activeSheet = .editor(nil, initialNotice: msg)
                         }
@@ -528,7 +546,7 @@ struct PopoverRootView: View {
         } else {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Text("监测钱包")
+                    Text(L("popover.monitored_wallets"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.secondary)
                     PillTag(text: "\(model.runtimes.count)", color: .secondary)
@@ -542,14 +560,14 @@ struct PopoverRootView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: groupByChain ? "square.stack.3d.up.fill" : "square.stack.3d.up")
                                     .font(.system(size: 10))
-                                Text(groupByChain ? "按链分组" : "拖拽排序")
+                                Text(groupByChain ? L("popover.group_by_chain") : L("popover.drag_sort"))
                             }
                             .foregroundColor(groupByChain ? .accentColor : nil)
                         }
                         .buttonStyle(AppButtonStyle(.subtle, size: .mini))
-                        .help(groupByChain ? "点击切换回自定义拖拽排序" : "点击按基础链分组显示")
+                        .help(groupByChain ? L("popover.switch_to_drag_help") : L("popover.switch_to_group_help"))
                     } else {
-                        Text("点击卡片查看详情")
+                        Text(L("popover.click_card_hint"))
                             .font(.system(size: 10))
                             .foregroundColor(.secondary.opacity(0.75))
                     }
@@ -669,10 +687,10 @@ struct PopoverRootView: View {
         VStack(spacing: 10) {
             IconWell(systemName: "wallet.pass", color: .secondary, size: 42, iconScale: 0.46)
             VStack(spacing: 3) {
-                Text("还没有监测钱包")
+                Text(L("popover.empty_title"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundColor(.primary)
-                Text("粘贴私钥、助记词或公开地址即可自动识别链与余额")
+                Text(L("popover.empty_subtitle"))
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -681,14 +699,14 @@ struct PopoverRootView: View {
                 Button {
                     activeSheet = .editor(nil)
                 } label: {
-                    Label("添加钱包", systemImage: "plus")
+                    Label(L("popover.add_wallet"), systemImage: "plus")
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular))
 
                 Button {
                     activeSheet = .lookup
                 } label: {
-                    Label("查询地址余额", systemImage: "magnifyingglass")
+                    Label(L("popover.lookup_balance"), systemImage: "magnifyingglass")
                 }
                 .buttonStyle(AppButtonStyle(.secondary, size: .regular))
             }
@@ -730,24 +748,28 @@ struct PopoverRootView: View {
         }
     }
 
+    private var quitBlocked: Bool {
+        model.isTransferBusy || model.isVaultMutationBusy || model.isUpdateDownloadOrInstallActive
+    }
+
     private var lockedFooter: some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 2) {
-                FooterActionButton(title: "查地址", systemName: "magnifyingglass") {
+                FooterActionButton(title: L("popover.footer_lookup"), systemName: "magnifyingglass") {
                     activeSheet = .lookup
                 }
-                .help("无需解锁即可查询任意公开地址余额 (⌘F)")
-                FooterActionButton(title: "关于", systemName: "info.circle") {
+                .help(L("popover.footer_lookup_locked_help"))
+                FooterActionButton(title: L("popover.footer_about"), systemName: "info.circle") {
                     activeSheet = .about
                 }
                 Spacer(minLength: 4)
-                FooterActionButton(title: "退出", systemName: "power", isSubtle: true) {
+                FooterActionButton(title: L("popover.footer_quit"), systemName: "power", isSubtle: true) {
                     NSApplication.shared.terminate(nil)
                 }
-                .disabled(model.isTransferBusy || model.isVaultMutationBusy)
-                .opacity((model.isTransferBusy || model.isVaultMutationBusy) ? 0.45 : 1.0)
-                .help((model.isTransferBusy || model.isVaultMutationBusy) ? "正在执行转账或安全存储操作，请稍后再退出" : "退出 CryptoSweep (⌘Q)")
+                .disabled(quitBlocked)
+                .opacity(quitBlocked ? 0.45 : 1.0)
+                .help(quitBlocked ? L("popover.footer_quit_busy_help") : L("popover.footer_quit_help"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -759,29 +781,29 @@ struct PopoverRootView: View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 2) {
-                FooterActionButton(title: "添加钱包", systemName: "plus.circle.fill", tint: .accentColor) {
+                FooterActionButton(title: L("popover.add_wallet"), systemName: "plus.circle.fill", tint: .accentColor) {
                     activeSheet = .editor(nil)
                 }
-                .help("添加新钱包 (⌘N)")
-                FooterActionButton(title: "查地址", systemName: "magnifyingglass") {
+                .help(L("popover.footer_add_help"))
+                FooterActionButton(title: L("popover.footer_lookup"), systemName: "magnifyingglass") {
                     activeSheet = .lookup
                 }
-                .help("查询任意地址余额 (⌘F)")
-                FooterActionButton(title: "设置", systemName: "gearshape") {
-                    activeSheet = .settings
+                .help(L("popover.lookup_help"))
+                FooterActionButton(title: L("popover.footer_settings"), systemName: "gearshape") {
+                    activeSheet = .settings(.general)
                 }
-                .help("打开设置 (⌘,)")
-                FooterActionButton(title: "事件", systemName: "list.bullet.rectangle") {
+                .help(L("popover.footer_settings_help"))
+                FooterActionButton(title: L("popover.footer_events"), systemName: "list.bullet.rectangle") {
                     activeSheet = .events
                 }
-                .help("查看事件日志 (⌘E)")
+                .help(L("popover.footer_events_help"))
                 Spacer(minLength: 4)
-                FooterActionButton(title: "退出", systemName: "power", isSubtle: true) {
+                FooterActionButton(title: L("popover.footer_quit"), systemName: "power", isSubtle: true) {
                     NSApplication.shared.terminate(nil)
                 }
-                .disabled(model.isTransferBusy || model.isVaultMutationBusy)
-                .opacity((model.isTransferBusy || model.isVaultMutationBusy) ? 0.45 : 1.0)
-                .help((model.isTransferBusy || model.isVaultMutationBusy) ? "正在执行转账或安全存储操作，请稍后再退出" : "退出 CryptoSweep (⌘Q)")
+                .disabled(quitBlocked)
+                .opacity(quitBlocked ? 0.45 : 1.0)
+                .help(quitBlocked ? L("popover.footer_quit_busy_help") : L("popover.footer_quit_help"))
             }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
@@ -896,6 +918,7 @@ private struct WalletOutsideCancelDropDelegate: DropDelegate {
 struct WalletRowView: View {
     let rt: WalletRuntime
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     let onSelect: () -> Void
     let onTransfer: (Bool) -> Void
     let onEdit: (String?) -> Void
@@ -908,6 +931,7 @@ struct WalletRowView: View {
     private var readiness: AutoTransferReadiness { model.autoTransferReadiness(for: rt) }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 10) {
                 ChainBadge(
@@ -923,18 +947,11 @@ struct WalletRowView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .layoutPriority(1)
                         PillTag(
                             text: rt.displaySymbol,
                             color: ChainStyle.tokenColor(symbol: rt.displaySymbol, fallback: chainStyle.color)
                         )
-                        if rt.config.isVault {
-                            PillTag(text: rt.config.verifiedLocally ? "已验证冷钱包" : "收款冷钱包", color: rt.config.verifiedLocally ? .green : .indigo)
-                        }
-                        if !rt.config.enabled {
-                            PillTag(text: "停用", color: .secondary)
-                        } else if !rt.resolved.canSweep {
-                            PillTag(text: "仅查询", color: .secondary)
-                        }
                     }
 
                     HStack(spacing: 6) {
@@ -945,21 +962,38 @@ struct WalletRowView: View {
                             )
                             .padding(.leading, -5)
                         } else {
-                            Text("地址未解析")
+                            Text(L("wallet.address_unresolved"))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.red.opacity(0.8))
                         }
 
                         if rt.config.threshold > 0 {
-                            Text("阈值 \(formatThreshold(rt.config.threshold))")
+                            Text(L("wallet.threshold_tag", formatThreshold(rt.config.threshold)))
                                 .font(.system(size: 10, weight: rt.isAboveThreshold ? .semibold : .regular))
                                 .foregroundColor(rt.isAboveThreshold ? .orange : .secondary)
                                 .monospacedDigit()
+                                .lineLimit(1)
                         }
                     }
-                }
 
-                Spacer(minLength: 8)
+                    if rt.config.isVault || !rt.config.enabled || !rt.resolved.canSweep {
+                        HStack(spacing: 4) {
+                            if rt.config.isVault {
+                                PillTag(
+                                    text: rt.config.verifiedLocally ? L("common.verified_vault") : L("common.cold_vault"),
+                                    color: rt.config.verifiedLocally ? .green : .indigo
+                                )
+                            }
+                            if !rt.config.enabled {
+                                PillTag(text: L("common.disabled"), color: .secondary)
+                            } else if !rt.resolved.canSweep {
+                                PillTag(text: L("common.query_only"), color: .secondary)
+                            }
+                        }
+                        .padding(.top, 1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(rt.balanceText)
@@ -967,15 +1001,20 @@ struct WalletRowView: View {
                         .monospacedDigit()
                         .foregroundColor(.primary)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     if let value = rt.valueCNY {
                         Text("≈ " + Format.fiat(value, currency: fiat))
                             .font(.system(size: 11, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     } else if rt.config.enabled {
-                        Text("暂无报价")
+                        Text(L("common.no_price"))
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary.opacity(0.75))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 
@@ -985,13 +1024,13 @@ struct WalletRowView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { onSelect() }
-            .help("点击查看该地址全部币种详情、完整地址与转账入口")
+            .help(L("wallet.click_detail_help"))
 
             if !rt.extraHoldings.isEmpty || rt.unpricedTokenCount > 0 {
                 extraHoldingsView
                     .contentShape(Rectangle())
                     .onTapGesture { onSelect() }
-                    .help("点击查看全部币种与合约地址详情")
+                    .help(L("wallet.click_tokens_help"))
             }
 
             if let err = rt.lastError, rt.status == .error {
@@ -1023,7 +1062,7 @@ struct WalletRowView: View {
                         .foregroundColor(.orange)
                         .lineLimit(2)
                     Spacer(minLength: 4)
-                    Button("编辑") { onEdit(nil) }
+                    Button(L("common.edit")) { onEdit(nil) }
                         .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                 }
                 .padding(.horizontal, 8)
@@ -1037,12 +1076,12 @@ struct WalletRowView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
                         .foregroundColor(.orange)
-                    Text("自动转账未就绪：\(readiness.issues.first ?? "")")
+                    Text(L("wallet.auto_not_ready_inline", readiness.issues.first ?? ""))
                         .font(.system(size: 10))
                         .foregroundColor(.orange)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Button("去配置") { onEdit(readiness.issues.first) }
+                    Button(L("popover.go_configure")) { onEdit(readiness.issues.first) }
                         .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                 }
                 .padding(.horizontal, 8)
@@ -1077,24 +1116,24 @@ struct WalletRowView: View {
                 if rt.resolved.canSweep {
                     if !rt.config.isVault {
                         Toggle(isOn: sweepBinding) {
-                            Text("自动")
+                            Text(L("wallet.auto_toggle_label"))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
                         .toggleStyle(AppSwitchStyle(compact: true, expand: false))
                         .help(readiness.isReady
-                              ? "余额达到阈值时按策略自动转账（需打开顶部总开关）"
-                              : "开启自动转账（当前待补全：\(readiness.issues.joined(separator: "；"))）")
+                              ? L("wallet.auto_toggle_ready_help")
+                              : L("wallet.auto_toggle_incomplete_help", readiness.issues.joined(separator: "; ")))
                     }
 
                     if rt.pendingAutoTransferApproval {
-                        Button("确认转出") { onTransfer(true) }
+                        Button(L("wallet.confirm_transfer")) { onTransfer(true) }
                             .buttonStyle(AppButtonStyle(.primary, size: .mini, accent: .orange))
-                            .help("已达阈值，点击核对信息并确认转出")
+                            .help(L("wallet.confirm_transfer_help"))
                     } else {
-                        Button("转出") { onTransfer(false) }
+                        Button(L("wallet.transfer")) { onTransfer(false) }
                             .buttonStyle(AppButtonStyle(.secondary, size: .mini))
-                            .help("诊断可转币种，选择已保存收款钱包或新建冷钱包后转出")
+                            .help(L("wallet.transfer_help"))
                     }
 
                     Rectangle()
@@ -1106,7 +1145,7 @@ struct WalletRowView: View {
                 HStack(spacing: 1) {
                     ToolbarIconButton(
                         systemName: "clock.arrow.circlepath",
-                        help: showingHistory ? "收起交易历史" : "查看交易历史",
+                        help: showingHistory ? L("wallet.collapse_history_help") : L("wallet.expand_history_help"),
                         size: 22,
                         isActive: showingHistory,
                         action: {
@@ -1120,13 +1159,13 @@ struct WalletRowView: View {
                     )
                     ToolbarIconButton(
                         systemName: "pencil",
-                        help: "编辑钱包",
+                        help: L("wallet.edit_help"),
                         size: 22,
                         action: { onEdit(nil) }
                     )
                     ToolbarIconButton(
                         systemName: "trash",
-                        help: "删除钱包",
+                        help: L("wallet.delete_help"),
                         hoverTint: .red,
                         size: 22,
                         action: { confirmDelete = true }
@@ -1156,18 +1195,18 @@ struct WalletRowView: View {
                 isHovered = hovering
             }
         }
-        .confirmationDialog("删除钱包「\(rt.displayName)」？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("确认删除", role: .destructive) { model.deleteWallet(id: rt.id) }
-            Button("取消", role: .cancel) {}
+        .confirmationDialog(L("wallet.delete_title", rt.displayName), isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button(L("wallet.delete_confirm"), role: .destructive) { model.deleteWallet(id: rt.id) }
+            Button(L("common.cancel"), role: .cancel) {}
         } message: {
             let dependents = model.walletsTargeting(walletID: rt.id)
             if !dependents.isEmpty {
-                let names = dependents.map { $0.name.isEmpty ? $0.id : $0.name }.joined(separator: "、")
-                Text("⚠️ 该钱包正被「\(names)」设为自动转账收款目标。删除后将自动暂停相关钱包的自动转账并清空其目标地址，防止资金误转至已删除钱包。")
+                let names = dependents.map { $0.name.isEmpty ? $0.id : $0.name }.joined(separator: ", ")
+                Text(L("wallet.delete_msg_referenced", names))
             } else if rt.config.isVault {
-                Text("这是一个本地收款冷钱包，请确保已妥善备份助记词/私钥后再删除。")
+                Text(L("wallet.delete_msg_vault"))
             } else {
-                Text("将从本机配置中移除该钱包记录（不会影响链上资产）。")
+                Text(L("wallet.delete_msg_default"))
             }
         }
     }
@@ -1193,7 +1232,7 @@ struct WalletRowView: View {
                             .monospacedDigit()
                             .foregroundColor(.secondary)
                     } else {
-                        Text("暂无报价")
+                        Text(L("common.no_price"))
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary.opacity(0.75))
                     }
@@ -1207,14 +1246,14 @@ struct WalletRowView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "questionmark.circle")
                                 .font(.system(size: 9.5))
-                            Text("另含 \(rt.unpricedTokenCount) 个未识别/未定价代币")
+                            Text(L("wallet.unpriced_extra", rt.unpricedTokenCount))
                                 .font(.system(size: 10))
                         }
                         .foregroundColor(.secondary.opacity(0.85))
                     }
                     Spacer()
                     if rt.extraValueCNY > 0 {
-                        Text("地址合计 ≈ " + Format.fiat(rt.combinedValueCNY, currency: fiat))
+                        Text(L("wallet.address_subtotal") + Format.fiat(rt.combinedValueCNY, currency: fiat))
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(.primary.opacity(0.82))
@@ -1237,7 +1276,7 @@ struct WalletRowView: View {
     private var historyList: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("近期交易")
+                Text(L("wallet.recent_txs"))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(.secondary)
                 Spacer()
@@ -1247,12 +1286,12 @@ struct WalletRowView: View {
             }
 
             if rt.historyLoading && rt.history.isEmpty {
-                Text("加载中…")
+                Text(L("common.loading"))
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .padding(.vertical, 4)
             } else if rt.history.isEmpty {
-                Text("暂无交易记录")
+                Text(L("wallet.no_txs"))
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .padding(.vertical, 4)
@@ -1264,8 +1303,8 @@ struct WalletRowView: View {
                             displayText: String(tx.hash.prefix(12)) + "…",
                             showIcon: false,
                             font: .system(size: 10.5, design: .monospaced),
-                            copiedText: "已复制哈希",
-                            helpText: "点击复制完整交易哈希"
+                            copiedText: L("wallet.copied_hash"),
+                            helpText: L("wallet.click_copy_hash")
                         )
                         .padding(.leading, -5)
                         ExplorerLinkButton(
@@ -1275,7 +1314,7 @@ struct WalletRowView: View {
                                 testnet: model.config.settings.testnet,
                                 evmChainId: model.effectiveEvmChainId
                             ),
-                            help: "在区块浏览器中查看该交易"
+                            help: L("wallet.view_tx_explorer")
                         )
                         Spacer()
                         if let ts = tx.timestamp {
@@ -1311,7 +1350,7 @@ struct WalletRowView: View {
             set: { newValue in
                 let result = model.setWalletSweep(id: rt.id, enabled: newValue)
                 if newValue && !result.allowed {
-                    onEdit(result.reason ?? "请先完善自动转账前置条件（触发阈值与收款目标钱包）")
+                    onEdit(result.reason ?? L("wallet.prereq_fallback"))
                 }
             }
         )
@@ -1339,34 +1378,34 @@ struct WalletRowView: View {
     }
 
     private var compactStatusText: String {
-        if rt.pendingAutoTransferApproval { return "待确认转出" }
+        if rt.pendingAutoTransferApproval { return L("wallet.status_pending") }
         switch rt.status {
-        case .error: return "查询异常"
-        case .queryOnly: return "仅查询"
-        case .disabled: return "已停用"
-        case .ready: return rt.config.sweepEnabled ? "已达阈值" : "已达阈值 · 未开启自动"
-        case .sweeping: return "转账中…"
+        case .error: return L("wallet.status_error")
+        case .queryOnly: return L("wallet.status_query_only")
+        case .disabled: return L("wallet.status_disabled")
+        case .ready: return rt.config.sweepEnabled ? L("wallet.status_threshold") : L("wallet.status_threshold_auto_off")
+        case .sweeping: return L("wallet.status_transferring")
         case .idle:
             if let checked = rt.lastChecked {
-                return "正常 · " + Format.timeAgo(checked)
+                return L("wallet.status_ok_prefix") + Format.timeAgo(checked)
             }
-            return "等待查询…"
+            return L("wallet.status_waiting")
         }
     }
 
     private var statusText: String {
-        if rt.pendingAutoTransferApproval { return "已达阈值 · 待确认转出" }
+        if rt.pendingAutoTransferApproval { return L("wallet.status_pending_full") }
         switch rt.status {
-        case .error: return rt.lastError ?? "错误"
-        case .queryOnly: return "仅查询（无私钥）"
-        case .disabled: return "已停用"
-        case .ready: return "已达阈值" + (rt.config.sweepEnabled ? "" : "（未开启自动转账）")
-        case .sweeping: return "转账中…"
+        case .error: return rt.lastError ?? L("wallet.status_error_short")
+        case .queryOnly: return L("wallet.status_query_only_full")
+        case .disabled: return L("wallet.status_disabled")
+        case .ready: return L("wallet.status_threshold") + (rt.config.sweepEnabled ? "" : L("wallet.status_threshold_auto_off_suffix"))
+        case .sweeping: return L("wallet.status_transferring")
         case .idle:
             if let checked = rt.lastChecked {
-                return "正常 · " + Format.timeAgo(checked)
+                return L("wallet.status_ok_prefix") + Format.timeAgo(checked)
             }
-            return "等待首次查询…"
+            return L("wallet.status_waiting_first")
         }
     }
 

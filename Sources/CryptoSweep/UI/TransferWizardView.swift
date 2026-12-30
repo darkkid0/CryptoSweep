@@ -12,15 +12,16 @@ struct TransferWizardView: View {
 
         var title: String {
             switch self {
-            case .selectAssets: return "选择币种"
-            case .selectTarget: return "收款钱包"
-            case .confirm: return "确认转入"
-            case .execute: return "执行结果"
+            case .selectAssets: return L("wizard.step.select_assets")
+            case .selectTarget: return L("wizard.step.select_target")
+            case .confirm: return L("wizard.step.confirm")
+            case .execute: return L("wizard.step.execute")
             }
         }
     }
 
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     let walletID: String
     let preselectedAssetID: String?
     let jumpToConfirmIfReady: Bool
@@ -93,13 +94,14 @@ struct TransferWizardView: View {
     private var displayFiat: FiatCurrency { liveSnapshot?.fiat ?? fiat }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             if step == .execute && executionStarted {
                 SheetHeader(
                     icon: "paperplane.fill",
                     tint: ChainStyle.forChain(executedBaseChain).color,
-                    title: "转出资产 · \(executedDisplayName)",
-                    subtitle: "正在执行 / 展示本次转出结果"
+                    title: L("wizard.title", executedDisplayName),
+                    subtitle: L("wizard.executing_sub")
                 )
                 stepIndicatorBar
                 Divider()
@@ -108,7 +110,7 @@ struct TransferWizardView: View {
                     .background(Color(nsColor: .windowBackgroundColor))
                 SheetFooter {
                     Spacer()
-                    Button(executionFinished ? "完成" : "发送中…") {
+                    Button(executionFinished ? L("common.done") : L("wizard.sending")) {
                         dismiss()
                     }
                     .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -144,15 +146,15 @@ struct TransferWizardView: View {
 
                 wizardFooter(rt: rt, entries: entries, destinations: destinations)
             } else {
-                SheetHeader(icon: "paperplane.fill", tint: .secondary, title: "转出资产")
-                Text("未找到该钱包（可能已被删除）")
+                SheetHeader(icon: "paperplane.fill", tint: .secondary, title: L("wizard.title_generic"))
+                Text(L("detail.not_found"))
                     .font(.system(size: 13))
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .windowBackgroundColor))
                 SheetFooter {
                     Spacer()
-                    Button("关闭") { dismiss() }
+                    Button(L("common.close")) { dismiss() }
                         .buttonStyle(AppButtonStyle(.primary, size: .regular))
                         .keyboardShortcut(.cancelAction)
                 }
@@ -360,7 +362,7 @@ struct TransferWizardView: View {
         return SheetHeader(
             icon: "paperplane.circle.fill",
             tint: ChainStyle.tokenColor(symbol: rt.displaySymbol, fallback: baseStyle.color),
-            title: "转出资产 · \(rt.displayName)",
+            title: L("wizard.title", rt.displayName),
             subtitle: "\(Format.chainName(rt.config.chain)) · \(Format.shortAddress(rt.resolved.address))"
         ) {
             if step == .selectAssets {
@@ -370,10 +372,10 @@ struct TransferWizardView: View {
                     if isRequerying {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
-                            Text("刷新中")
+                            Text(L("wizard.refreshing"))
                         }
                     } else {
-                        Label("刷新余额", systemImage: "arrow.clockwise")
+                        Label(L("wizard.refresh_balance"), systemImage: "arrow.clockwise")
                     }
                 }
                 .buttonStyle(AppButtonStyle(.secondary, size: .compact))
@@ -389,10 +391,10 @@ struct TransferWizardView: View {
                     if isEstimatingFees {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
-                            Text("估算中")
+                            Text(L("wizard.estimating"))
                         }
                     } else {
-                        Label("刷新费用", systemImage: "arrow.clockwise")
+                        Label(L("wizard.refresh_fee"), systemImage: "arrow.clockwise")
                     }
                 }
                 .buttonStyle(AppButtonStyle(.secondary, size: .compact))
@@ -460,44 +462,44 @@ struct TransferWizardView: View {
                 if rt.config.isVault {
                     BannerCard(
                         style: .info,
-                        title: "收款冷钱包手动提币",
-                        message: "该钱包已标记为收款冷钱包（自动转出已锁定），您正在进行一次性手动提币，请仔细核对目标地址。",
+                        title: L("wizard.vault_manual_title"),
+                        message: L("wizard.vault_manual_msg"),
                         selectable: false
                     )
                 }
                 if let queryError {
-                    BannerCard(style: .error, title: "刷新余额失败", message: queryError)
+                    BannerCard(style: .error, title: L("wizard.refresh_failed"), message: queryError)
                 }
 
                 if eligible.isEmpty {
-                    let primaryReason = entries.first?.eligibility.reason ?? "当前钱包暂无可转出的资产"
+                    let primaryReason = entries.first?.eligibility.reason ?? L("wizard.no_eligible_assets")
                     BannerCard(
                         style: .error,
-                        title: "当前没有可转出的币种",
+                        title: L("wizard.no_eligible_short"),
                         message: primaryReason,
                         selectable: false
                     )
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
-                            Text("可转出币种")
+                            Text(L("wizard.eligible_section"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.secondary)
-                            PillTag(text: "\(eligible.count) 可转", color: .green)
+                            PillTag(text: L("wizard.eligible_count", eligible.count), color: .green)
                             if !orderedSelected.isEmpty {
                                 let selectedFiat = orderedSelected.reduce(0.0) { acc, a in
                                     acc + (parseAmount(for: a).estimatedFiat ?? 0)
                                 }
                                 let summary = selectedFiat > 0
-                                    ? "已选 \(orderedSelected.count) 项 · ≈ \(Format.fiat(selectedFiat, currency: displayFiat))"
-                                    : "已选 \(orderedSelected.count) 项"
+                                    ? L("wizard.selected_with_fiat", orderedSelected.count, Format.fiat(selectedFiat, currency: displayFiat))
+                                    : L("wizard.selected_count", orderedSelected.count)
                                 PillTag(text: summary, color: .accentColor)
                             }
                             Spacer()
                             if eligible.count > 1 {
                                 let eligibleIDs = Set(eligible.map(\.asset.id))
                                 let allEligibleSelected = !eligibleIDs.isEmpty && eligibleIDs.isSubset(of: selectedAssetIDs)
-                                Button(allEligibleSelected ? "取消全选" : "全选可转币种") {
+                                Button(allEligibleSelected ? L("wizard.deselect_all") : L("wizard.select_all")) {
                                     if allEligibleSelected {
                                         selectedAssetIDs.removeAll()
                                         btcExcessReserveSats = nil
@@ -519,12 +521,12 @@ struct TransferWizardView: View {
                 }
 
                 if hasTokenAndNative {
-                    let tokenSyms = orderedSelected.filter { !$0.isNative }.map(\.symbol).joined(separator: "、")
+                    let tokenSyms = orderedSelected.filter { !$0.isNative }.map(\.symbol).joined(separator: ", ")
                     let nativeSym = orderedSelected.first(where: \.isNative)?.symbol ?? ""
                     BannerCard(
                         style: .info,
-                        title: "安全执行顺序已自动编排",
-                        message: "将优先转出代币（\(tokenSyms)），完成后再转出原生币（\(nativeSym)），防止提前耗尽 Gas/能量导致代币滞留。",
+                        title: L("wizard.safe_order_title"),
+                        message: L("wizard.safe_order_msg", tokenSyms, nativeSym),
                         selectable: false
                     )
                 }
@@ -535,7 +537,7 @@ struct TransferWizardView: View {
                    isSendAll(for: nativeAsset.id) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("原生币保底 Gas 留存（可选）")
+                            Text(L("wizard.gas_reserve_opt"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
@@ -548,7 +550,7 @@ struct TransferWizardView: View {
                             )
                             .frame(width: 136)
                         }
-                        Text("留空或填 0 表示全部转出；填写如 \(baseChain == .tron ? "20" : "0.005") 可保留少量 \(nativeAsset.symbol) 用于后续交易燃料。")
+                        Text(L("wizard.gas_reserve_hint", baseChain == .tron ? "20" : "0.005", nativeAsset.symbol))
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                         if let reserveErr = nativeGasReserveError(for: nativeAsset) {
@@ -570,7 +572,7 @@ struct TransferWizardView: View {
                     if let strandedWarn = strandedTokenWarning(entries: entries, selected: orderedSelected, baseChain: baseChain) {
                         BannerCard(
                             style: .warning,
-                            title: "留心燃料风险",
+                            title: L("wizard.fuel_risk_title"),
                             message: strandedWarn,
                             selectable: false
                         )
@@ -581,7 +583,7 @@ struct TransferWizardView: View {
                 if !ineligible.isEmpty || !unpriced.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
-                            Text("不可转出资产")
+                            Text(L("wizard.ineligible_section"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             PillTag(text: "\(ineligible.count + unpriced.count)", color: .secondary)
@@ -597,9 +599,9 @@ struct TransferWizardView: View {
                                             Text(entry.asset.symbol)
                                                 .font(.system(size: 12, weight: .medium))
                                                 .foregroundColor(.secondary)
-                                            PillTag(text: entry.asset.isNative ? "原生" : (baseChain == .tron ? "TRC20" : "ERC20"), color: .secondary)
+                                            PillTag(text: entry.asset.isNative ? L("common.native") : (baseChain == .tron ? "TRC20" : "ERC20"), color: .secondary)
                                         }
-                                        Text(entry.eligibility.reason ?? "暂不可转")
+                                        Text(entry.eligibility.reason ?? L("wizard.temporarily_ineligible"))
                                             .font(.system(size: 10.5))
                                             .foregroundColor(.secondary.opacity(0.85))
                                     }
@@ -623,10 +625,10 @@ struct TransferWizardView: View {
                                         .foregroundColor(.orange.opacity(0.75))
                                         .frame(width: 24)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(item.symbol ?? "未识别合约")
+                                        Text(item.symbol ?? L("wizard.unrecognized_contract"))
                                             .font(.system(size: 11.5, weight: .medium))
                                             .foregroundColor(.secondary)
-                                        Text("未识别合约或缺少小数位，禁止转出（\(Format.shortAddress(item.contract))）")
+                                        Text(L("wizard.unrecognized_contract_msg", Format.shortAddress(item.contract)))
                                             .font(.system(size: 10))
                                             .foregroundColor(.secondary.opacity(0.85))
                                     }
@@ -703,10 +705,10 @@ struct TransferWizardView: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.primary)
                             if entry.isPrimary {
-                                PillTag(text: "主监测", color: .accentColor)
+                                PillTag(text: L("common.primary_monitor"), color: .accentColor)
                             }
                             PillTag(
-                                text: asset.isNative ? "原生" : (baseChain == .tron ? "TRC20" : "ERC20"),
+                                text: asset.isNative ? L("common.native") : (baseChain == .tron ? "TRC20" : "ERC20"),
                                 color: asset.isNative ? baseStyle.color : .secondary
                             )
                         }
@@ -743,8 +745,8 @@ struct TransferWizardView: View {
                     AppSegmentedControl(
                         selection: sendAllBinding,
                         options: [
-                            .init(value: true, label: "全部转出", icon: "arrow.up.right.circle.fill", tint: .accentColor),
-                            .init(value: false, label: "指定金额", icon: "slider.horizontal.3", tint: .orange),
+                            .init(value: true, label: L("common.all_transfer"), icon: "arrow.up.right.circle.fill", tint: .accentColor),
+                            .init(value: false, label: L("wizard.custom_amount"), icon: "slider.horizontal.3", tint: .orange),
                         ],
                         height: 28,
                         compact: true
@@ -752,7 +754,7 @@ struct TransferWizardView: View {
 
                     if !sendAllBinding.wrappedValue {
                         AppTextField(
-                            placeholder: "输入 \(asset.symbol) 数量",
+                            placeholder: L("wizard.amount_placeholder", asset.symbol),
                             text: amountBinding,
                             suffix: asset.symbol,
                             height: 28
@@ -760,13 +762,13 @@ struct TransferWizardView: View {
                     } else {
                         Spacer()
                         if asset.baseChain == .btc && asset.isNative, let btcRes = btcExcessReserveSats, !btcRes.isZero {
-                            Text("超额转出（保留 \(Self.formatExactDecimal(btcRes, decimals: 8)) BTC，自动扣矿工费）")
+                            Text(L("wizard.btc_excess_hint", Self.formatExactDecimal(btcRes, decimals: 8)))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.orange)
                         } else {
                             Text(asset.isNative && (baseChain == .btc || baseChain == .eth)
-                                 ? "将自动扣除网络手续费"
-                                 : "转出全部可用余额")
+                                 ? L("wizard.auto_deduct_fee")
+                                 : L("wizard.send_all_available"))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
@@ -780,7 +782,7 @@ struct TransferWizardView: View {
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.red)
                         } else {
-                            Text("可用：\(asset.balanceText)")
+                            Text(L("wizard.available_balance", asset.balanceText))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
@@ -823,9 +825,9 @@ struct TransferWizardView: View {
                             HStack(spacing: 10) {
                                 IconWell(systemName: "checkmark.shield.fill", color: .accentColor, size: 38, iconScale: 0.5)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("本地还没有已保存的 \(chainLabel) 收款钱包")
+                                    Text(L("wizard.no_saved_target_title", chainLabel))
                                         .font(.system(size: 13.5, weight: .semibold))
-                                    Text("建议立即创建一个本地收款冷钱包：系统将自动保存、从磁盘回读并执行密码学签名验签校验，确认完全可用后再转入。")
+                                    Text(L("wizard.no_saved_target_msg"))
                                         .font(.system(size: 11))
                                         .foregroundColor(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -836,14 +838,14 @@ struct TransferWizardView: View {
                                 Button {
                                     beginCreateVaultFlow()
                                 } label: {
-                                    Label("立即创建并验证新冷钱包", systemImage: "plus.circle.fill")
+                                    Label(L("wizard.create_verify_now"), systemImage: "plus.circle.fill")
                                 }
                                 .buttonStyle(AppButtonStyle(.primary, size: .regular))
 
                                 Button {
                                     useManualAddress = true
                                 } label: {
-                                    Text("改为手动输入外部地址")
+                                    Text(L("wizard.manual_input_instead"))
                                 }
                                 .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                             }
@@ -861,7 +863,7 @@ struct TransferWizardView: View {
                         // Saved destinations list
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text("已保存的 \(chainLabel) 收款钱包 / 地址")
+                                Text(L("wizard.saved_targets_title", chainLabel))
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(.secondary)
                                 PillTag(text: "\(destinations.count)", color: .secondary)
@@ -869,7 +871,7 @@ struct TransferWizardView: View {
                                 Button {
                                     beginCreateVaultFlow()
                                 } label: {
-                                    Label("新建并验证冷钱包", systemImage: "plus.circle")
+                                    Label(L("editor.create_verify_vault"), systemImage: "plus.circle")
                                 }
                                 .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                             }
@@ -933,7 +935,7 @@ struct TransferWizardView: View {
                                 Image(systemName: useManualAddress ? "checkmark.circle.fill" : "circle")
                                     .font(.system(size: 14))
                                     .foregroundColor(useManualAddress ? .accentColor : .secondary.opacity(0.55))
-                                Text("手动输入外部 \(chainLabel) 地址")
+                                Text(L("wizard.manual_input_title", chainLabel))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundColor(.primary)
                                 Spacer()
@@ -964,7 +966,7 @@ struct TransferWizardView: View {
                                         savedContactNotice = nil
                                     }
                                 } label: {
-                                    Label("粘贴", systemImage: "doc.on.clipboard")
+                                    Label(L("common.paste"), systemImage: "doc.on.clipboard")
                                 }
                                 .buttonStyle(AppButtonStyle(.secondary, size: .compact))
                             }
@@ -976,7 +978,7 @@ struct TransferWizardView: View {
                                         .foregroundColor(.secondary)
                                 } else if validation.isSelfTransfer {
                                     Image(systemName: "xmark.circle.fill").foregroundColor(.red).font(.system(size: 10.5))
-                                    Text("不能转入当前源钱包自身")
+                                    Text(L("wizard.cannot_self_transfer"))
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.red)
                                 } else if validation.isValid {
@@ -992,9 +994,9 @@ struct TransferWizardView: View {
                                     if !dup {
                                         Button {
                                             model.saveContact(AddressBookEntry(label: Format.shortAddress(trimmed), chain: baseChain, address: trimmed))
-                                            savedContactNotice = "已存入常用地址簿"
+                                            savedContactNotice = L("wizard.saved_in_book")
                                         } label: {
-                                            Label("存为常用", systemImage: "bookmark")
+                                            Label(L("wizard.save_to_book"), systemImage: "bookmark")
                                         }
                                         .buttonStyle(AppButtonStyle(.secondary, size: .mini))
                                     }
@@ -1024,7 +1026,7 @@ struct TransferWizardView: View {
 
                     let target = currentTargetAddress(rt: rt, destinations: destinations)
                     if !rt.config.isVault && !target.isEmpty && !addressesMatch(target, rt.config.targetAddress, baseChain: baseChain) {
-                        Toggle("同时将该收款钱包设为「\(rt.displayName)」的默认自动转账目标（确认转入时生效）", isOn: $saveAsDefaultTarget)
+                        Toggle(L("wizard.bind_default_target", rt.displayName), isOn: $saveAsDefaultTarget)
                             .toggleStyle(AppSwitchStyle())
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
@@ -1043,7 +1045,7 @@ struct TransferWizardView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("创建并验证 \(chainLabel) 收款冷钱包", systemImage: "lock.shield.fill")
+                Label(L("wizard.create_vault_title", chainLabel), systemImage: "lock.shield.fill")
                     .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
                 if !isCreatingVault {
@@ -1055,7 +1057,7 @@ struct TransferWizardView: View {
                         showCreateVaultPanel = false
                         vaultReport = nil
                     } label: {
-                        Label("返回选择列表", systemImage: "chevron.left")
+                        Label(L("wizard.back_to_list"), systemImage: "chevron.left")
                     }
                     .buttonStyle(AppButtonStyle(.subtle, size: .mini))
                 }
@@ -1065,15 +1067,15 @@ struct TransferWizardView: View {
                 if report.isLocallyVerified {
                     BannerCard(
                         style: .success,
-                        title: "新钱包已保存到本地并通过可用性验证",
-                        message: "助记词/私钥已落盘并完成回读与签名验签闭环验证，确认可以安全收款及未来转出。",
+                        title: L("wizard.vault_verified_title"),
+                        message: L("wizard.vault_verified_msg"),
                         selectable: false
                     )
                 } else {
                     BannerCard(
                         style: .error,
-                        title: "钱包验证未通过",
-                        message: "为保障资金安全，未通过本地持久化与密码学验签的钱包不可作为收款目标。",
+                        title: L("wizard.vault_failed_title"),
+                        message: L("wizard.vault_failed_msg"),
                         selectable: false
                     )
                 }
@@ -1084,9 +1086,9 @@ struct TransferWizardView: View {
                         HStack {
                             Text(report.wallet.name)
                                 .font(.system(size: 12, weight: .semibold))
-                            PillTag(text: report.isLocallyVerified ? "已验证冷钱包" : "验证失败", color: report.isLocallyVerified ? .green : .red)
+                            PillTag(text: report.isLocallyVerified ? L("common.verified_vault") : L("wizard.verify_failed_tag"), color: report.isLocallyVerified ? .green : .red)
                             Spacer()
-                            CopyIconButton(textToCopy: report.address, help: "复制新钱包完整地址")
+                            CopyIconButton(textToCopy: report.address, help: L("wizard.copy_new_addr_help"))
                         }
                         Text(report.address)
                             .font(.system(size: 11.5, design: .monospaced))
@@ -1102,7 +1104,7 @@ struct TransferWizardView: View {
 
                 // Verification checklist
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("可用性验证明细")
+                    Text(L("wizard.verify_steps_title"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.secondary)
                     ForEach(report.steps) { s in
@@ -1116,7 +1118,7 @@ struct TransferWizardView: View {
                                     Text(s.title)
                                         .font(.system(size: 11.5, weight: .medium))
                                     if s.isAdvisory {
-                                        PillTag(text: "参考", color: .secondary)
+                                        PillTag(text: L("wizard.advisory_tag"), color: .secondary)
                                     }
                                 }
                                 Text(s.detail)
@@ -1138,12 +1140,12 @@ struct TransferWizardView: View {
                 )
 
                 if let warn = report.warning {
-                    BannerCard(style: .warning, title: "链上提示", message: warn, selectable: false)
+                    BannerCard(style: .warning, title: L("wizard.onchain_note"), message: warn, selectable: false)
                 }
 
                 if report.isLocallyVerified {
                     if !rt.config.isVault {
-                        Toggle("同时设为「\(rt.displayName)」的默认自动转账收款目标（确认转入时生效）", isOn: $saveAsDefaultTarget)
+                        Toggle(L("wizard.bind_new_default", rt.displayName), isOn: $saveAsDefaultTarget)
                             .toggleStyle(AppSwitchStyle())
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
@@ -1154,11 +1156,11 @@ struct TransferWizardView: View {
                         Button {
                             model.exportWalletBackup(report.wallet)
                         } label: {
-                            Label("导出备份文件…", systemImage: "square.and.arrow.up")
+                            Label(L("editor.export_backup_file"), systemImage: "square.and.arrow.up")
                         }
-                        .buttonStyle(AppButtonStyle(.secondary, size: .regular))
+                        .buttonStyle(AppButtonStyle(.secondary, size: .compact))
 
-                        Spacer()
+                        Spacer(minLength: 4)
 
                         Button {
                             selectedDestinationID = "wallet-\(report.wallet.id)"
@@ -1171,14 +1173,14 @@ struct TransferWizardView: View {
                             step = .confirm
                             refreshAllFeeEstimates(rt: rt, entries: entries, destinations: dests)
                         } label: {
-                            Label("确认可用，进入转入确认 →", systemImage: "checkmark.shield.fill")
+                            Label(L("wizard.proceed_verified"), systemImage: "checkmark.shield.fill")
                         }
-                        .buttonStyle(AppButtonStyle(.primary, size: .regular))
+                        .buttonStyle(AppButtonStyle(.primary, size: .compact))
                     }
                 } else {
                     HStack {
                         Spacer()
-                        Button("重试生成与验证") {
+                        Button(L("wizard.retry_generate")) {
                             runCreateAndVerifyVault(rt: rt)
                         }
                         .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -1186,21 +1188,21 @@ struct TransferWizardView: View {
                     }
                 }
             } else {
-                Text("将生成全新的 12 词 BIP-39 收款冷钱包（默认禁止自动转出以防循环转账），并依次执行：")
+                Text(L("wizard.generate_desc"))
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("1. 助记词与私钥独立派生一致性校验")
-                    Text("2. Secp256k1 离线签名、验签与公钥恢复自检")
-                    Text("3. 写入本地配置并从磁盘回读还原校验")
-                    Text("4. 链上只读节点连通性与激活状态检查")
+                    Text(L("wizard.generate_step1"))
+                    Text(L("wizard.generate_step2"))
+                    Text(L("wizard.generate_step3"))
+                    Text(L("wizard.generate_step4"))
                 }
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
                 .padding(.leading, 4)
 
-                AppTextField(placeholder: "冷钱包名称（可选，留空自动按链与时间命名）", text: $newVaultNameInput)
+                AppTextField(placeholder: L("wizard.vault_name_placeholder"), text: $newVaultNameInput)
 
                 HStack {
                     Spacer()
@@ -1210,10 +1212,10 @@ struct TransferWizardView: View {
                         if isCreatingVault {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini)
-                                Text("正在生成、保存并验证…")
+                                Text(L("wizard.generating"))
                             }
                         } else {
-                            Label("创建并开始验证", systemImage: "checkmark.shield.fill")
+                            Label(L("wizard.start_generate"), systemImage: "checkmark.shield.fill")
                         }
                     }
                     .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -1243,16 +1245,16 @@ struct TransferWizardView: View {
         let plan = buildPlanItems(rt: rt, entries: entries)
         let targetAddr = currentTargetAddress(rt: rt, destinations: destinations)
         let targetDest = (!useManualAddress) ? destinations.first(where: { $0.id == selectedDestinationID }) : nil
-        let targetTitle = targetDest?.label ?? "外部收款地址"
-        let targetBadge = targetDest?.sourceBadge ?? "手动输入"
+        let targetTitle = targetDest?.label ?? L("wizard.external_recipient")
+        let targetBadge = targetDest?.sourceBadge ?? L("wizard.manual_tag")
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if model.config.settings.sweepDryRun {
                     BannerCard(
                         style: .warning,
-                        title: "DRY-RUN 模拟模式",
-                        message: "当前设置开启了 dry-run，点击确认后仅完成签名与日志记录，不会真正广播上链。",
+                        title: L("wizard.dry_run_title"),
+                        message: L("wizard.dry_run_msg"),
                         selectable: false
                     )
                 }
@@ -1261,7 +1263,7 @@ struct TransferWizardView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text("转出钱包")
+                            Text(L("wizard.from_wallet"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
@@ -1284,14 +1286,14 @@ struct TransferWizardView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text("收款钱包")
+                            Text(L("wizard.to_wallet"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             PillTag(text: targetBadge, color: (targetDest?.isVerified ?? false) ? .green : .accentColor)
                             Spacer()
                             Text(targetTitle)
                                 .font(.system(size: 11.5, weight: .semibold))
-                            CopyIconButton(textToCopy: targetAddr, help: "复制收款完整地址")
+                            CopyIconButton(textToCopy: targetAddr, help: L("wizard.copy_to_help"))
                             ExplorerLinkButton(
                                 url: ExplorerURL.address(
                                     targetAddr,
@@ -1299,7 +1301,7 @@ struct TransferWizardView: View {
                                     testnet: (liveSnapshot?.isTestnet ?? false) || model.config.settings.testnet,
                                     evmChainId: liveSnapshot?.chainId ?? model.effectiveEvmChainId
                                 ),
-                                help: "在区块浏览器中查看收款地址"
+                                help: L("wizard.view_to_help")
                             )
                         }
                         Text(targetAddr)
@@ -1315,15 +1317,15 @@ struct TransferWizardView: View {
                 // Ordered transfer items with live fee estimates
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("转出清单与执行顺序")
+                        Text(L("wizard.plan_title"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.secondary)
-                        PillTag(text: "共 \(plan.count) 笔", color: .accentColor)
+                        PillTag(text: L("wizard.plan_count", plan.count), color: .accentColor)
                         Spacer()
                         if isEstimatingFees {
                             HStack(spacing: 4) {
                                 ProgressView().controlSize(.mini)
-                                Text("估算费用中…")
+                                Text(L("wizard.estimating_fees"))
                                     .font(.system(size: 10.5))
                                     .foregroundColor(.secondary)
                             }
@@ -1334,7 +1336,7 @@ struct TransferWizardView: View {
                         let est = feeEstimates[item.asset.id]
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 8) {
-                                PillTag(text: "第 \(idx + 1) 笔", color: item.asset.isNative ? .secondary : .accentColor)
+                                PillTag(text: L("wizard.tx_index", idx + 1), color: item.asset.isNative ? .secondary : .accentColor)
                                 ChainBadge(symbol: item.asset.symbol, chain: baseChain, size: 24)
                                 Text(item.asset.symbol)
                                     .font(.system(size: 12.5, weight: .semibold))
@@ -1346,7 +1348,7 @@ struct TransferWizardView: View {
 
                             if let est {
                                 HStack {
-                                    Text("预估费用：\(est.feeText)")
+                                    Text(L("wizard.est_fee", est.feeText))
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.secondary)
                                     Spacer()
@@ -1358,7 +1360,7 @@ struct TransferWizardView: View {
                                     }
                                 }
                                 if let net = est.netReceiveText {
-                                    Text("预计实到：\(net)")
+                                    Text(L("wizard.est_net", net))
                                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(.primary.opacity(0.88))
@@ -1369,7 +1371,7 @@ struct TransferWizardView: View {
                                         .foregroundColor(.secondary)
                                 }
                             } else if !isEstimatingFees {
-                                Text("暂未获取到链上实时费率（广播时将使用实时/安全默认费率）")
+                                Text(L("wizard.fee_unavailable"))
                                     .font(.system(size: 10))
                                     .foregroundColor(.secondary)
                             }
@@ -1388,9 +1390,9 @@ struct TransferWizardView: View {
 
                 if let res = tronResource, baseChain == .tron {
                     HStack(spacing: 12) {
-                        Label("当前可用能量 \(res.energyAvailable) / \(res.energyLimit)", systemImage: "bolt.fill")
+                        Label(L("wizard.tron_energy_avail", res.energyAvailable, res.energyLimit), systemImage: "bolt.fill")
                             .foregroundColor(res.energyAvailable >= 65_000 ? .green : .orange)
-                        Label("单笔可用带宽 \(res.singleTxBandwidthAvailable)", systemImage: "waveform.path")
+                        Label(L("wizard.tron_bw_avail", res.singleTxBandwidthAvailable), systemImage: "waveform.path")
                             .foregroundColor(.secondary)
                     }
                     .font(.system(size: 10.5, design: .rounded))
@@ -1400,7 +1402,7 @@ struct TransferWizardView: View {
                 if let strandedWarn = strandedTokenWarning(entries: entries, selected: plan.map(\.asset), baseChain: baseChain) {
                     BannerCard(
                         style: .warning,
-                        title: "留心燃料风险",
+                        title: L("wizard.fuel_risk_title"),
                         message: strandedWarn,
                         selectable: false
                     )
@@ -1409,8 +1411,8 @@ struct TransferWizardView: View {
                 if !model.config.settings.sweepDryRun {
                     BannerCard(
                         style: .warning,
-                        title: "请核对收款地址与金额",
-                        message: "区块链交易一旦广播不可撤回。点击下方「确认立即转入」后将按顺序依次签名并广播。",
+                        title: L("wizard.confirm_warn_title"),
+                        message: L("wizard.confirm_warn_msg"),
                         selectable: false
                     )
                 }
@@ -1434,29 +1436,29 @@ struct TransferWizardView: View {
                     if failCount == 0 && successCount > 0 {
                         BannerCard(
                             style: .success,
-                            title: executedDryRun ? "模拟转出全部完成（未广播）" : "转出已全部广播至链上",
-                            message: "共完成 \(successCount) 笔转出 → \(targetAddr)",
+                            title: executedDryRun ? L("wizard.done_dry_run") : L("wizard.done_broadcast"),
+                            message: L("wizard.done_summary", successCount, targetAddr),
                             selectable: true
                         )
                     } else if successCount > 0 {
                         BannerCard(
                             style: .warning,
-                            title: "部分转出成功（成功 \(successCount) 笔，失败 \(failCount) 笔）",
-                            message: "请查看下方每笔明细与错误原因。",
+                            title: L("wizard.partial_title", successCount, failCount),
+                            message: L("wizard.partial_msg"),
                             selectable: false
                         )
                     } else {
                         BannerCard(
                             style: .error,
-                            title: "转出未能完成",
-                            message: "请检查下方具体错误原因（余额、手续费或网络）。",
+                            title: L("wizard.failed_title"),
+                            message: L("wizard.failed_msg"),
                             selectable: false
                         )
                     }
                 } else {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
-                        Text("正在按安全顺序依次签名并发送交易，请勿关闭窗口…")
+                        Text(L("wizard.in_progress_msg"))
                             .font(.system(size: 12, weight: .medium))
                     }
                     .padding(12)
@@ -1478,7 +1480,7 @@ struct TransferWizardView: View {
                             } else {
                                 ProgressView().controlSize(.mini)
                             }
-                            PillTag(text: "第 \(idx + 1) 笔", color: .secondary)
+                            PillTag(text: L("wizard.tx_index", idx + 1), color: .secondary)
                             Text(item.asset.symbol)
                                 .font(.system(size: 12.5, weight: .semibold))
                             Spacer()
@@ -1489,7 +1491,7 @@ struct TransferWizardView: View {
 
                         if let outcome = res?.outcome {
                             HStack(spacing: 4) {
-                                Text(outcome.dryRun ? "模拟标记：" : "txid：")
+                                Text(outcome.dryRun ? L("wizard.dry_run_marker") : "txid: ")
                                     .font(.system(size: 10.5))
                                     .foregroundColor(.secondary)
                                 Text(outcome.txid)
@@ -1498,7 +1500,7 @@ struct TransferWizardView: View {
                                     .truncationMode(.middle)
                                     .textSelection(.enabled)
                                 Spacer()
-                                CopyIconButton(textToCopy: outcome.txid, help: "复制交易哈希")
+                                CopyIconButton(textToCopy: outcome.txid, help: L("wizard.copy_tx_hash"))
                                 if !outcome.dryRun {
                                     ExplorerLinkButton(
                                         url: ExplorerURL.transaction(
@@ -1508,7 +1510,7 @@ struct TransferWizardView: View {
                                             evmChainId: executedEvmChainId,
                                             isDryRun: outcome.dryRun
                                         ),
-                                        help: "在区块浏览器中查看该交易"
+                                        help: L("wallet.view_tx_explorer")
                                     )
                                 }
                             }
@@ -1518,7 +1520,7 @@ struct TransferWizardView: View {
                                 .foregroundColor(.red)
                                 .textSelection(.enabled)
                         } else {
-                            Text("正在处理…")
+                            Text(L("wizard.processing"))
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
@@ -1557,10 +1559,10 @@ struct TransferWizardView: View {
                     }
                 }
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(L("common.cancel")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
-                Button("下一步：选择收款钱包") {
+                Button(L("wizard.next_target")) {
                     queryTask?.cancel()
                     isRequerying = false
                     let validIDs = Set(entries.filter { $0.eligibility.isAvailable }.map(\.asset.id))
@@ -1574,7 +1576,7 @@ struct TransferWizardView: View {
                 .disabled(!check.ok)
 
             case .selectTarget:
-                Button("上一步") {
+                Button(L("common.previous")) {
                     showCreateVaultPanel = false
                     vaultReport = nil
                     let validIDs = Set(entries.filter { $0.eligibility.isAvailable }.map(\.asset.id))
@@ -1589,7 +1591,7 @@ struct TransferWizardView: View {
 
                 Spacer()
 
-                Button("取消") { dismiss() }
+                Button(L("common.cancel")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isCreatingVault)
@@ -1603,7 +1605,7 @@ struct TransferWizardView: View {
                         testnet: model.config.settings.testnet
                     )
                     let targetOK = v.isValid && !v.isSelfTransfer
-                    Button("下一步：确认转入") {
+                    Button(L("wizard.next_confirm")) {
                         step = .confirm
                         refreshAllFeeEstimates(rt: rt, entries: entries, destinations: destinations)
                     }
@@ -1625,7 +1627,7 @@ struct TransferWizardView: View {
                     testnet: model.config.settings.testnet
                 )
                 let canConfirm = planComplete && targetCheck.isValid && !targetCheck.isSelfTransfer && !executionStarted
-                Button("上一步") {
+                Button(L("common.previous")) {
                     estimateTask?.cancel()
                     estimateToken += 1
                     isEstimatingFees = false
@@ -1634,18 +1636,18 @@ struct TransferWizardView: View {
                 .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                 .disabled(executionStarted)
                 if !planComplete {
-                    Text(step1Check.error ?? "所选币种余额已变化或不可转，请返回第 1 步重新选择")
+                    Text(step1Check.error ?? L("wizard.err_balance_changed"))
                         .font(.system(size: 10.5))
                         .foregroundColor(.orange)
                         .lineLimit(1)
                 } else if !targetCheck.isValid || targetCheck.isSelfTransfer {
-                    Text(targetCheck.isSelfTransfer ? "收款地址不能为当前源钱包，请返回第 2 步重选" : "收款目标已失效或被删除，请返回第 2 步重新选择")
+                    Text(targetCheck.isSelfTransfer ? L("wizard.err_target_self") : L("wizard.err_target_invalid"))
                         .font(.system(size: 10.5))
                         .foregroundColor(.orange)
                         .lineLimit(1)
                 }
                 Spacer()
-                Button("取消") {
+                Button(L("common.cancel")) {
                     estimateTask?.cancel()
                     estimateToken += 1
                     isEstimatingFees = false
@@ -1658,14 +1660,14 @@ struct TransferWizardView: View {
                 Button {
                     startExecution(rt: rt, entries: entries, destinations: destinations)
                 } label: {
-                    Text(model.config.settings.sweepDryRun ? "确认执行模拟转入" : "确认立即转入")
+                    Text(model.config.settings.sweepDryRun ? L("wizard.confirm_dry_run") : L("wizard.confirm_now"))
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular, accent: model.config.settings.sweepDryRun ? .orange : .accentColor))
                 .disabled(!canConfirm)
 
             case .execute:
                 Spacer()
-                Button(executionFinished ? "完成" : "发送中…") {
+                Button(executionFinished ? L("common.done") : L("wizard.sending")) {
                     dismiss()
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -1706,16 +1708,16 @@ struct TransferWizardView: View {
         }
         let trimmed = (amountTextByAsset[asset.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return (nil, "请输入 \(asset.symbol) 转出金额", nil)
+            return (nil, L("wizard.err_enter_amount", asset.symbol), nil)
         }
         guard let raw = U256(decimalString: trimmed, decimals: asset.decimals), !raw.isZero else {
-            return (nil, "\(asset.symbol) 金额格式无效或超出 \(asset.decimals) 位小数精度", nil)
+            return (nil, L("wizard.err_invalid_amount", asset.symbol, asset.decimals), nil)
         }
         if raw > asset.balanceRaw {
-            return (nil, "\(asset.symbol) 超过可用余额", nil)
+            return (nil, L("wizard.err_exceeds_balance", asset.symbol), nil)
         }
         if asset.baseChain == .btc && asset.isNative && raw < U256(546) {
-            return (nil, "BTC 转账金额不能低于 546 sat", nil)
+            return (nil, L("wizard.err_btc_dust"), nil)
         }
         let estDisplay = raw.toDouble(decimals: asset.decimals)
         return (.exact(raw), nil, asset.priceCNY.map { estDisplay * $0 })
@@ -1737,11 +1739,11 @@ struct TransferWizardView: View {
         let trimmed = nativeGasReserveInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard let raw = U256(decimalString: trimmed, decimals: asset.decimals) else {
-            return "保底 Gas 留存必须是大于等于 0 且不超过 \(asset.decimals) 位小数的有效数字"
+            return L("wizard.err_reserve_invalid", asset.decimals)
         }
         guard !raw.isZero else { return nil }
         if raw >= asset.balanceRaw {
-            return "保底留存不能大于或等于当前可用余额（\(asset.balanceText)）"
+            return L("wizard.err_reserve_too_high", asset.balanceText)
         }
         return nil
     }
@@ -1762,19 +1764,19 @@ struct TransferWizardView: View {
             .map(\.asset)
             .filter { !$0.isNative && $0.isKnown && !$0.balanceRaw.isZero && !selectedIDs.contains($0.id) }
         guard !leftoverTokens.isEmpty else { return nil }
-        let syms = leftoverTokens.map(\.symbol).joined(separator: "、")
-        return "该地址还持有未勾选转出的代币（\(syms)）。若不设置保底 Gas 而全部转空 \(nativeAsset.symbol)，剩余代币可能因缺少燃料无法转出；建议同时勾选代币（将自动先转代币后转原生币）或填写保底留存。"
+        let syms = leftoverTokens.map(\.symbol).joined(separator: ", ")
+        return L("wizard.fuel_risk_msg", syms, nativeAsset.symbol)
     }
 
     private func validateStep1(entries: [WalletTransferAssetEntry]) -> (ok: Bool, error: String?) {
         let selected = orderedSelectedAssets(from: entries)
         guard !selected.isEmpty else {
-            return (false, "请至少勾选 1 个可转出币种")
+            return (false, L("wizard.err_select_one"))
         }
         for asset in selected {
             let check = parseAmount(for: asset)
             if check.mode == nil {
-                return (false, check.error ?? "请填写有效的转出金额")
+                return (false, check.error ?? L("wizard.err_valid_amount"))
             }
             if asset.isNative, let resErr = nativeGasReserveError(for: asset) {
                 return (false, resErr)
@@ -1783,7 +1785,7 @@ struct TransferWizardView: View {
                let btcRes = btcExcessReserveSats, !btcRes.isZero {
                 guard asset.balanceRaw > btcRes,
                       asset.balanceRaw.subtracting(btcRes) >= U256(TxService.btcDustSats) else {
-                    return (false, "BTC 可转超额部分不足（需高于保留阈值与 546 sat 粉尘下限）")
+                    return (false, L("wizard.err_btc_excess_low"))
                 }
             }
         }
@@ -1813,13 +1815,13 @@ struct TransferWizardView: View {
         case .all:
             if let btcRes = item.btcExcessReserveSats, !btcRes.isZero {
                 let resText = Self.formatExactDecimal(btcRes, decimals: 8)
-                return "超额转出（保留 \(resText) BTC）"
+                return L("wizard.excess_summary", resText)
             }
             if let res = item.nativeGasReserveRaw, !res.isZero {
                 let resText = String(format: "%.6g", res.toDouble(decimals: item.asset.decimals))
-                return "全部（保留 \(resText) \(item.asset.symbol)）"
+                return L("wizard.all_keep_summary", resText, item.asset.symbol)
             }
-            return "全部（\(item.asset.balanceText)）"
+            return L("wizard.all_summary", item.asset.balanceText)
         case .exact(let raw):
             return String(format: "%.8g %@", raw.toDouble(decimals: item.asset.decimals), item.asset.symbol)
         }
@@ -1847,8 +1849,8 @@ struct TransferWizardView: View {
         switch baseChain {
         case .btc: return model.config.settings.testnet ? "tb1… / m… / n… / 2…" : "bc1… / 1… / 3…"
         case .eth: return "0x…"
-        case .tron: return "T… 或 41… hex"
-        default: return "输入收款地址"
+        case .tron: return L("wizard.tron_addr_placeholder")
+        default: return L("wizard.enter_recipient")
         }
     }
 

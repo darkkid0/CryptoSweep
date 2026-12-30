@@ -5,6 +5,7 @@ import AppKit
 
 struct LockedVaultPopoverView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     var onRestoreFromICloud: () -> Void
     @State private var password = ""
     @State private var isUnlocking = false
@@ -12,14 +13,15 @@ struct LockedVaultPopoverView: View {
     @FocusState private var passwordFocused: Bool
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 14) {
             IconWell(systemName: "lock.shield.fill", color: .accentColor, size: 52, iconScale: 0.48)
                 .padding(.top, 8)
 
             VStack(spacing: 4) {
-                Text("CryptoSweep 已锁定")
+                Text(L("vault.locked_title"))
                     .font(.system(size: 16, weight: .semibold))
-                Text("本地配置文件已启用 AES-256-GCM 整文件加密，解锁后恢复余额监控与自动转账。")
+                Text(L("vault.locked_sub"))
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -32,14 +34,14 @@ struct LockedVaultPopoverView: View {
                     PillTag(text: "AES-256-GCM", color: .accentColor)
                     PillTag(text: "rev #\(env.revision)", color: .secondary)
                     if model.storageConfig.iCloudSyncEnabled {
-                        PillTag(text: "iCloud 同步", color: .blue, icon: "icloud.fill")
+                        PillTag(text: L("vault.icloud_tag"), color: .blue, icon: "icloud.fill")
                     }
                 }
             }
 
             VStack(spacing: 10) {
                 let canSubmitPassword = model.lockedEnvelope != nil
-                SecureField("", text: $password, prompt: Text(canSubmitPassword ? "输入主密码解锁…" : "配置文件损坏或版本不受支持，无法解锁"))
+                SecureField("", text: $password, prompt: Text(canSubmitPassword ? L("vault.password_placeholder") : L("vault.corrupt_placeholder")))
                     .labelsHidden()
                     .textFieldStyle(.plain)
                     .focused($passwordFocused)
@@ -70,10 +72,10 @@ struct LockedVaultPopoverView: View {
                         if isUnlocking {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini)
-                                Text("正在解锁…")
+                                Text(L("vault.unlocking"))
                             }
                         } else {
-                            Label("解锁配置", systemImage: "lock.open.fill")
+                            Label(L("vault.unlock_btn"), systemImage: "lock.open.fill")
                         }
                     }
                     .buttonStyle(AppButtonStyle(.primary, size: .regular, fullWidth: true))
@@ -90,7 +92,7 @@ struct LockedVaultPopoverView: View {
             Button {
                 onRestoreFromICloud()
             } label: {
-                Label("从 iCloud Drive 恢复其他设备的最新加密配置…", systemImage: "icloud.fill")
+                Label(L("vault.restore_link"), systemImage: "icloud.fill")
             }
             .buttonStyle(AppButtonStyle(.subtle, size: .compact))
             .disabled(isUnlocking)
@@ -168,6 +170,7 @@ struct LockedVaultPopoverView: View {
 
 struct EnableEncryptionSheet: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var password = ""
@@ -190,38 +193,39 @@ struct EnableEncryptionSheet: View {
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "lock.shield.fill",
                 tint: .accentColor,
-                title: "启用本地配置文件加密",
-                subtitle: "使用 PBKDF2-HMAC-SHA512 (600,000 轮) + AES-256-GCM 保护全部钱包与配置"
+                title: L("vault.enable_title"),
+                subtitle: L("vault.enable_sub")
             )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    SettingsSectionCard("设置主密码") {
+                    SettingsSectionCard(L("vault.set_password_section")) {
                         VStack(alignment: .leading, spacing: 10) {
                             AppSecureField(
-                                placeholder: "新主密码（至少 \(ConfigCrypto.minimumPasswordLength) 位）",
+                                placeholder: L("vault.new_password_placeholder", ConfigCrypto.minimumPasswordLength),
                                 text: $password
                             )
                             .disabled(isWorking)
 
                             AppSecureField(
-                                placeholder: "再次确认主密码",
+                                placeholder: L("vault.confirm_password_placeholder"),
                                 text: $confirmPassword
                             )
                             .disabled(isWorking)
 
                             if !password.isEmpty {
                                 HStack(spacing: 8) {
-                                    Text("密码强度")
+                                    Text(L("vault.strength"))
                                         .font(.system(size: 11.5))
                                         .foregroundColor(.secondary)
                                     PillTag(text: strength.label, color: strengthColor)
                                     if !confirmPassword.isEmpty && password != confirmPassword {
-                                        Text("两次输入不一致")
+                                        Text(L("vault.mismatch"))
                                             .font(.system(size: 11))
                                             .foregroundColor(.red)
                                     }
@@ -232,12 +236,12 @@ struct EnableEncryptionSheet: View {
                         .padding(14)
                     }
 
-                    SettingsSectionCard("解锁与自动锁定") {
+                    SettingsSectionCard(L("vault.unlock_autolock_section")) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Toggle("使用 \(model.biometryDisplayName) 记住解锁密钥（本机钥匙串）", isOn: $rememberInKeychain)
+                            Toggle(L("vault.remember_bio_toggle", model.biometryDisplayName), isOn: $rememberInKeychain)
                                 .toggleStyle(AppSwitchStyle())
                                 .disabled(isWorking)
-                            Text("开启后启动或解锁时可通过 \(model.biometryDisplayName) 快速验证；不会在云端或磁盘明文保存主密码。")
+                            Text(L("vault.remember_bio_sub", model.biometryDisplayName))
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -246,26 +250,30 @@ struct EnableEncryptionSheet: View {
 
                         SettingsDivider()
 
-                        SettingsRow("空闲自动锁定") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(L("settings.idle_auto_lock"))
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(.primary)
                             AppSegmentedControl(
                                 selection: $autoLockMinutes,
                                 options: [
-                                    .init(value: 0, label: "关闭", icon: "lock.open", tint: .secondary),
-                                    .init(value: 5, label: "5分", icon: "clock", tint: .accentColor),
-                                    .init(value: 15, label: "15分", icon: "clock", tint: .accentColor),
-                                    .init(value: 30, label: "30分", icon: "clock", tint: .accentColor),
-                                    .init(value: 60, label: "60分", icon: "clock", tint: .accentColor),
+                                    .init(value: 0, label: L("settings.autolock_off"), icon: "lock.open", tint: .secondary),
+                                    .init(value: 5, label: L("settings.autolock_5m"), icon: "clock", tint: .accentColor),
+                                    .init(value: 15, label: L("settings.autolock_15m"), icon: "clock", tint: .accentColor),
+                                    .init(value: 30, label: L("settings.autolock_30m"), icon: "clock", tint: .accentColor),
+                                    .init(value: 60, label: L("settings.autolock_60m"), icon: "clock", tint: .accentColor),
                                 ],
                                 compact: true
                             )
                             .disabled(isWorking)
                         }
+                        .padding(14)
                     }
 
                     BannerCard(
                         style: .warning,
-                        title: "请务必妥善离线保管主密码",
-                        message: "主密码采用单向派生，忘记后无法找回。启用整文件加密后，所有密钥将统一加密保存在 config.json 密文信封中（若之前开启了单字段钥匙串分离模式，将在回读自检通过后自动合并）。",
+                        title: L("vault.keep_password_title"),
+                        message: L("vault.keep_password_msg"),
                         selectable: false
                     )
                 }
@@ -286,7 +294,7 @@ struct EnableEncryptionSheet: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("取消") { dismiss() }
+                Button(L("common.cancel")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
@@ -296,10 +304,10 @@ struct EnableEncryptionSheet: View {
                     if isWorking {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
-                            Text("正在加密…")
+                            Text(L("vault.encrypting"))
                         }
                     } else {
-                        Text("启用加密")
+                        Text(L("vault.enable_btn"))
                     }
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -307,8 +315,8 @@ struct EnableEncryptionSheet: View {
                 .disabled(isWorking || password.count < ConfigCrypto.minimumPasswordLength || password != confirmPassword)
             }
         }
-        .frame(width: 500)
-        .frame(minHeight: 470, maxHeight: 580)
+        .frame(width: 520)
+        .frame(minHeight: 490, maxHeight: 600)
         .interactiveDismissDisabled(isWorking)
         .onDisappear {
             password = ""
@@ -323,7 +331,7 @@ struct EnableEncryptionSheet: View {
             return
         }
         guard password == confirmPassword else {
-            errorMessage = "两次输入的主密码不一致"
+            errorMessage = L("vault.err_mismatch")
             return
         }
         isWorking = true
@@ -349,6 +357,7 @@ struct EnableEncryptionSheet: View {
 
 struct ChangePasswordSheet: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var currentPassword = ""
@@ -370,36 +379,37 @@ struct ChangePasswordSheet: View {
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "key.fill",
                 tint: .orange,
-                title: "修改配置文件主密码",
-                subtitle: "将使用全新随机盐值重新加密配置，并通过回读自检后生效"
+                title: L("vault.change_title"),
+                subtitle: L("vault.change_sub")
             )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    SettingsSectionCard("验证与新密码") {
+                    SettingsSectionCard(L("vault.verify_new_section")) {
                         VStack(alignment: .leading, spacing: 10) {
-                            AppSecureField(placeholder: "当前主密码", text: $currentPassword)
+                            AppSecureField(placeholder: L("vault.current_password"), text: $currentPassword)
                                 .disabled(isWorking)
                             AppSecureField(
-                                placeholder: "新主密码（至少 \(ConfigCrypto.minimumPasswordLength) 位）",
+                                placeholder: L("vault.new_password_placeholder", ConfigCrypto.minimumPasswordLength),
                                 text: $newPassword
                             )
                             .disabled(isWorking)
-                            AppSecureField(placeholder: "再次确认新主密码", text: $confirmPassword)
+                            AppSecureField(placeholder: L("vault.confirm_new_password"), text: $confirmPassword)
                                 .disabled(isWorking)
 
                             if !newPassword.isEmpty {
                                 HStack(spacing: 8) {
-                                    Text("新密码强度")
+                                    Text(L("vault.new_strength"))
                                         .font(.system(size: 11.5))
                                         .foregroundColor(.secondary)
                                     PillTag(text: strength.label, color: strengthColor)
                                     if !confirmPassword.isEmpty && newPassword != confirmPassword {
-                                        Text("两次输入不一致")
+                                        Text(L("vault.mismatch"))
                                             .font(.system(size: 11))
                                             .foregroundColor(.red)
                                     }
@@ -413,7 +423,7 @@ struct ChangePasswordSheet: View {
                     if model.storageConfig.iCloudSyncEnabled {
                         BannerCard(
                             style: .info,
-                            message: "改密后会自动同步新密文到 iCloud Drive；其他已同步的 Mac 在拉取更新后将提示输入新主密码重新解锁。",
+                            message: L("vault.change_icloud_note"),
                             selectable: false
                         )
                     }
@@ -435,7 +445,7 @@ struct ChangePasswordSheet: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("取消") { dismiss() }
+                Button(L("common.cancel")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
@@ -445,10 +455,10 @@ struct ChangePasswordSheet: View {
                     if isWorking {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
-                            Text("正在重加密…")
+                            Text(L("vault.reencrypting"))
                         }
                     } else {
-                        Text("确认修改")
+                        Text(L("vault.confirm_change"))
                     }
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -494,6 +504,7 @@ struct ChangePasswordSheet: View {
 
 struct DisableEncryptionSheet: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var currentPassword = ""
@@ -502,19 +513,20 @@ struct DisableEncryptionSheet: View {
     @State private var errorMessage: String?
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "lock.open.fill",
                 tint: .orange,
-                title: "关闭本地加密（恢复明文）",
-                subtitle: "验证主密码后将把 config.json 恢复为本地 0600 明文 JSON"
+                title: L("vault.disable_title"),
+                subtitle: L("vault.disable_sub")
             )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    SettingsSectionCard("验证当前主密码") {
+                    SettingsSectionCard(L("vault.verify_current_section")) {
                         VStack(alignment: .leading, spacing: 12) {
-                            AppSecureField(placeholder: "输入当前主密码", text: $currentPassword) {
+                            AppSecureField(placeholder: L("vault.enter_current_password"), text: $currentPassword) {
                                 if !currentPassword.isEmpty && !isWorking {
                                     submit()
                                 }
@@ -522,7 +534,7 @@ struct DisableEncryptionSheet: View {
                             .disabled(isWorking)
 
                             if model.storageConfig.iCloudSyncEnabled {
-                                Toggle("同时删除 iCloud Drive 中的加密副本 (config.enc.json)", isOn: $deleteCloudCopy)
+                                Toggle(L("vault.delete_cloud_copy"), isOn: $deleteCloudCopy)
                                     .toggleStyle(AppSwitchStyle())
                                     .disabled(isWorking)
                             }
@@ -532,8 +544,8 @@ struct DisableEncryptionSheet: View {
 
                     BannerCard(
                         style: .warning,
-                        title: "安全提示",
-                        message: "关闭加密后，iCloud Drive 同步将自动关闭（绝不向 iCloud 上传明文私钥），本地 config.json 将以 0600 权限明文保存。",
+                        title: L("vault.security_tip"),
+                        message: L("vault.disable_warn"),
                         selectable: false
                     )
                 }
@@ -554,7 +566,7 @@ struct DisableEncryptionSheet: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("取消") { dismiss() }
+                Button(L("common.cancel")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
@@ -564,10 +576,10 @@ struct DisableEncryptionSheet: View {
                     if isWorking {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
-                            Text("正在恢复明文…")
+                            Text(L("vault.restoring_plain"))
                         }
                     } else {
-                        Text("确认关闭加密")
+                        Text(L("vault.confirm_disable"))
                     }
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular, accent: .orange))
@@ -606,6 +618,7 @@ struct DisableEncryptionSheet: View {
 
 struct RestoreFromICloudSheet: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     var onRestored: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
@@ -634,24 +647,25 @@ struct RestoreFromICloudSheet: View {
 
     private var cloudPathDisplay: String {
         if let err = customDirectoryValidationError {
-            return "所选目录无效：\(err)"
+            return L("vault.dir_invalid", err)
         }
         return CloudSyncService.syncFileURL(for: previewStorageConfig)?.path
-            ?? "未检测到默认 iCloud Drive 目录，请点击「选择目录…」指定"
+            ?? L("vault.dir_not_detected")
     }
 
     var body: some View {
+        let _ = localeState.revision
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "icloud.fill",
                 tint: .blue,
-                title: "从 iCloud Drive 恢复加密配置",
-                subtitle: "在新 Mac 上导入并解密已同步的 config.enc.json"
+                title: L("vault.restore_title"),
+                subtitle: L("vault.restore_sub")
             )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    SettingsSectionCard("iCloud 源文件") {
+                    SettingsSectionCard(L("vault.icloud_source_section")) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(cloudPathDisplay)
                                 .font(.system(size: 11, design: .monospaced))
@@ -659,7 +673,7 @@ struct RestoreFromICloudSheet: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                             HStack(spacing: 8) {
-                                Button("选择同步目录…") {
+                                Button(L("vault.choose_sync_dir")) {
                                     errorMessage = nil
                                     model.chooseDirectoryPanel { url in
                                         if let url {
@@ -675,7 +689,7 @@ struct RestoreFromICloudSheet: View {
                                 .disabled(isWorking)
 
                                 if !draftCustomDirectoryPath.isEmpty {
-                                    Button("恢复默认目录") {
+                                    Button(L("settings.reset_default_dir")) {
                                         errorMessage = nil
                                         draftCustomDirectoryPath = ""
                                     }
@@ -688,15 +702,15 @@ struct RestoreFromICloudSheet: View {
                         .padding(14)
                     }
 
-                    SettingsSectionCard("输入主密码解密") {
-                        AppSecureField(placeholder: "输入该 iCloud 加密配置的主密码", text: $password)
+                    SettingsSectionCard(L("vault.enter_decrypt_section")) {
+                        AppSecureField(placeholder: L("vault.enter_icloud_password"), text: $password)
                             .disabled(isWorking)
                             .padding(14)
                     }
 
                     BannerCard(
                         style: .info,
-                        message: "恢复前会自动备份本机现有配置文件。如果云端配置开启了自动转账总开关，恢复后本机将默认暂停自动转账以防双机并发，确认后可一键开启。",
+                        message: L("vault.restore_backup_note"),
                         selectable: false
                     )
                 }
@@ -717,7 +731,7 @@ struct RestoreFromICloudSheet: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("取消") { dismiss() }
+                Button(L("common.cancel")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
@@ -727,10 +741,10 @@ struct RestoreFromICloudSheet: View {
                     if isWorking {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
-                            Text("正在解密恢复…")
+                            Text(L("vault.decrypting_restore"))
                         }
                     } else {
-                        Text("恢复配置")
+                        Text(L("vault.restore_btn"))
                     }
                 }
                 .buttonStyle(AppButtonStyle(.primary, size: .regular))
@@ -770,21 +784,23 @@ struct RestoreFromICloudSheet: View {
 
 struct CloudConflictSheet: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localeState = AppLocaleState.shared
     @Environment(\.dismiss) private var dismiss
     @State private var remotePassword = ""
     @State private var isWorking = false
     @State private var errorMessage: String?
 
     var body: some View {
+        let _ = localeState.revision
         let needsRemotePassword = model.conflictRequiresRemotePassword
         VStack(spacing: 0) {
             SheetHeader(
                 icon: "exclamationmark.icloud",
                 tint: .orange,
-                title: "处理 iCloud 配置同步冲突",
+                title: L("vault.conflict_title"),
                 subtitle: needsRemotePassword
-                    ? "云端配置使用了不同的主密码或盐值；验证云端主密码后才可采用云端版本"
-                    : "检测到本机与另一台设备同时修改了加密配置，请选择要保留的版本"
+                    ? L("vault.conflict_sub_rekey")
+                    : L("vault.conflict_sub_same")
             )
 
             ScrollView {
@@ -792,14 +808,14 @@ struct CloudConflictSheet: View {
                     if let conflict = model.pendingCloudConflict {
                         HStack(spacing: 10) {
                             versionCard(
-                                title: "本机版本",
+                                title: L("vault.local_version"),
                                 revision: conflict.localRevision,
                                 updatedAt: conflict.localUpdatedAt,
                                 deviceID: conflict.localDeviceID,
                                 accent: .accentColor
                             )
                             versionCard(
-                                title: "iCloud 云端版本",
+                                title: L("vault.remote_version"),
                                 revision: conflict.remoteRevision,
                                 updatedAt: conflict.remoteUpdatedAt,
                                 deviceID: conflict.remoteDeviceID,
@@ -808,13 +824,13 @@ struct CloudConflictSheet: View {
                         }
 
                         if needsRemotePassword {
-                            SettingsSectionCard("验证云端版本主密码") {
+                            SettingsSectionCard(L("vault.verify_remote_title")) {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("另一台设备可能修改了主密码，或同步目录中存在另一份加密配置。为防止未鉴权文件覆盖本机，请输入云端配置的主密码进行解密验证：")
+                                    Text(L("vault.verify_remote_desc"))
                                         .font(.system(size: 11))
                                         .foregroundColor(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    AppSecureField(placeholder: "输入 iCloud 云端版本主密码", text: $remotePassword) {
+                                    AppSecureField(placeholder: L("vault.enter_remote_password"), text: $remotePassword) {
                                         if !remotePassword.isEmpty && !isWorking && !model.isTransferBusy {
                                             applyRemoteWithPassword()
                                         }
@@ -828,7 +844,7 @@ struct CloudConflictSheet: View {
                         if model.isTransferBusy {
                             BannerCard(
                                 style: .warning,
-                                message: "当前正在执行链上转账，请等待转账完成后再处理同步冲突。",
+                                message: L("vault.conflict_busy_transfer"),
                                 selectable: false
                             )
                         }
@@ -839,11 +855,11 @@ struct CloudConflictSheet: View {
 
                         BannerCard(
                             style: .info,
-                            message: "无论选择哪一方，被替换的旧版本都会先以加密副本（config.conflict-*.enc.json）自动备份保留，绝不丢数据。",
+                            message: L("vault.conflict_backup_note"),
                             selectable: false
                         )
                     } else {
-                        Text("当前已无待处理冲突。")
+                        Text(L("vault.no_pending_conflict"))
                             .font(.system(size: 12.5))
                             .foregroundColor(.secondary)
                             .padding(.vertical, 24)
@@ -854,13 +870,13 @@ struct CloudConflictSheet: View {
             .background(Color(nsColor: .windowBackgroundColor))
 
             SheetFooter {
-                Button("稍后决定") { dismiss() }
+                Button(L("vault.decide_later")) { dismiss() }
                     .buttonStyle(AppButtonStyle(.secondary, size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
                 Spacer(minLength: 8)
                 if model.pendingCloudConflict != nil {
-                    Button("用本机覆盖 iCloud") {
+                    Button(L("vault.use_local_overwrite")) {
                         if let err = model.resolveCloudConflict(useRemote: false) {
                             errorMessage = err
                         } else {
@@ -877,16 +893,16 @@ struct CloudConflictSheet: View {
                             if isWorking {
                                 HStack(spacing: 5) {
                                     ProgressView().controlSize(.mini)
-                                    Text("验证解密中…")
+                                    Text(L("vault.verifying_decrypt"))
                                 }
                             } else {
-                                Text("验证密码并采用 iCloud")
+                                Text(L("vault.verify_and_use_remote"))
                             }
                         }
                         .buttonStyle(AppButtonStyle(.primary, size: .regular))
                         .disabled(model.isTransferBusy || isWorking || remotePassword.isEmpty)
                     } else {
-                        Button("采用 iCloud 版本") {
+                        Button(L("vault.use_remote")) {
                             if let err = model.resolveCloudConflict(useRemote: true) {
                                 errorMessage = err
                             } else {
@@ -899,7 +915,7 @@ struct CloudConflictSheet: View {
                 }
             }
         }
-        .frame(width: 520)
+        .frame(width: 560)
         .frame(minHeight: needsRemotePassword ? 400 : 320, maxHeight: 520)
         .interactiveDismissDisabled(isWorking)
         .onDisappear {
@@ -932,11 +948,11 @@ struct CloudConflictSheet: View {
                 Spacer()
                 PillTag(text: "rev #\(revision)", color: accent)
             }
-            Text("更新时间：\(updatedAt)")
+            Text(L("vault.updated_time", updatedAt))
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundColor(.secondary)
                 .lineLimit(2)
-            Text("设备 ID：\(String(deviceID.prefix(8)))…")
+            Text(L("vault.device_id", String(deviceID.prefix(8))))
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundColor(.secondary)
         }

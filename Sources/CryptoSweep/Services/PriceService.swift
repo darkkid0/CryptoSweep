@@ -170,7 +170,7 @@ final class PriceService {
             URLQueryItem(name: "vs_currencies", value: "cny,usd"),
         ]
         guard let url = components?.url else {
-            throw NSError(domain: "PriceService", code: -1, userInfo: [NSLocalizedDescriptionKey: "价格 API URL 无效"])
+            throw NSError(domain: "PriceService", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.price.invalid_url")])
         }
         var headers: [String: String] = [:]
         let key = providers.priceApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -182,7 +182,7 @@ final class PriceService {
         }
         let data = try await HTTP.getJSON(url, headers: headers)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
-            throw NSError(domain: "PriceService", code: -1, userInfo: [NSLocalizedDescriptionKey: "价格响应解析失败"])
+            throw NSError(domain: "PriceService", code: -1, userInfo: [NSLocalizedDescriptionKey: L("api.price.parse_failed")])
         }
         var out: [String: (cny: Double?, usd: Double?)] = [:]
         for (id, value) in json {
