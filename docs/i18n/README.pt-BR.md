@@ -93,20 +93,7 @@ Um utilitário leve para a barra de menus do macOS, escrito em Swift puro e com 
 
 ---
 
-## Instalação e compilação
-
-### Opção 1: Baixar do GitHub Releases
-
-Acesse **Releases**, baixe `CryptoSweep-vX.Y.Z-macos-arm64.dmg` ou `.zip` e mova o aplicativo para `/Applications`.
-
-Como os pacotes distribuídos utilizam **assinatura local ad-hoc** (sem notarização paga de Apple Developer), caso o macOS exiba o aviso de desenvolvedor não verificado na primeira abertura, execute:
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### Opção 2: Compilar a partir do código-fonte
+## Compilar a partir do código-fonte
 
 Requisitos: macOS 13.0+, Xcode Command Line Tools (Swift 5.9+).
 

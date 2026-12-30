@@ -93,20 +93,7 @@ Công cụ thanh menu macOS gọn nhẹ bằng Swift thuần, **không phụ thu
 
 ---
 
-## Cài đặt & biên dịch
-
-### Cách 1: Tải từ GitHub Releases
-
-Truy cập mục **Releases**, tải `CryptoSweep-vX.Y.Z-macos-arm64.dmg` hoặc `.zip` và kéo vào `/Applications`.
-
-Do bản phát hành dùng **chữ ký cục bộ ad-hoc** (chưa công chứng bằng chứng chỉ Apple Developer trả phí), nếu lần mở đầu tiên macOS báo "không thể xác minh nhà phát triển", hãy chạy:
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### Cách 2: Biên dịch từ mã nguồn
+## Biên dịch từ mã nguồn
 
 Yêu cầu môi trường: macOS 13.0+, Xcode Command Line Tools (Swift 5.9+).
 

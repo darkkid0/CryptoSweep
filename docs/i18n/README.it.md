@@ -93,20 +93,7 @@ Strumento leggero in puro Swift, con **zero dipendenze di terze parti**, per la 
 
 ---
 
-## Installazione e compilazione
-
-### Metodo 1: Download da GitHub Releases
-
-Vai nella sezione **Releases**, scarica `CryptoSweep-vX.Y.Z-macos-arm64.dmg` oppure `.zip` e sposta l'app in `/Applications`.
-
-Poiché i pacchetti rilasciati usano una **firma locale ad-hoc** (non notarizzati con certificato Apple Developer a pagamento), se al primo avvio macOS mostra "Impossibile verificare lo sviluppatore", esegui:
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### Metodo 2: Compilazione dai sorgenti
+## Compilazione dai sorgenti
 
 Requisiti: macOS 13.0+, Xcode Command Line Tools (Swift 5.9+).
 

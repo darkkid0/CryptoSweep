@@ -93,20 +93,7 @@ A lightweight, **zero-dependency**, pure-Swift macOS menu bar app for crypto wal
 
 ---
 
-## Installation & Building
-
-### Option 1: Download from GitHub Releases
-
-Download `CryptoSweep-vX.Y.Z-macos-arm64.dmg` or `.zip` from **Releases** and copy `CryptoSweep.app` into `/Applications`.
-
-Because release builds use **local ad-hoc signing** (not notarized with a paid Apple Developer certificate), if macOS reports an unverified developer on first launch, run:
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### Option 2: Build from Source
+## Build from Source
 
 Requirements: macOS 13.0+ and Xcode Command Line Tools (Swift 5.9+).
 

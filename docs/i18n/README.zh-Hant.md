@@ -93,20 +93,7 @@
 
 ---
 
-## 安裝與建置
-
-### 方式一：從 GitHub Releases 下載
-
-前往 **Releases** 下載 `CryptoSweep-vX.Y.Z-macos-arm64.dmg` 或 `.zip`，拖放至 `/Applications`。
-
-由於發佈版本採用 **ad-hoc 本機簽章**（未使用付費 Apple Developer 憑證公證），首次開啟若顯示「無法驗證開發者」，可執行：
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### 方式二：從原始碼建置
+## 從原始碼建置
 
 環境需求：macOS 13.0+、Xcode Command Line Tools（Swift 5.9+）。
 

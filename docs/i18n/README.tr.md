@@ -93,20 +93,7 @@ Saf Swift ile yazılmış, **sıfır üçüncü taraf bağımlılıklı**, hafif
 
 ---
 
-## Kurulum ve Derleme
-
-### Yöntem 1: GitHub Releases Üzerinden İndirme
-
-**Releases** sayfasına gidip `CryptoSweep-vX.Y.Z-macos-arm64.dmg` veya `.zip` paketini indirin ve `/Applications` klasörüne taşıyın.
-
-Yayın paketleri **ad-hoc yerel imza** ile imzalandığından (ücretli Apple Developer sertifikasıyla noter onayı yapılmadığından), ilk açılışta "geliştirici doğrulanamıyor" uyarısı alırsanız şu komutları çalıştırın:
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### Yöntem 2: Kaynak Koddan Derleme
+## Kaynak Koddan Derleme
 
 Gereksinimler: macOS 13.0+, Xcode Command Line Tools (Swift 5.9+).
 

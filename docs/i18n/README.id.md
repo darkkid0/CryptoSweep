@@ -93,20 +93,7 @@ Aplikasi bilah menu macOS berbasis Swift murni yang ringan dan **tanpa dependens
 
 ---
 
-## Instalasi & Kompilasi
-
-### Metode 1: Unduh dari GitHub Releases
-
-Buka halaman **Releases**, unduh `CryptoSweep-vX.Y.Z-macos-arm64.dmg` atau `.zip`, lalu pindahkan ke `/Applications`.
-
-Karena paket rilis menggunakan **tanda tangan lokal ad-hoc** (tidak dinotarisasi dengan sertifikat Apple Developer berbayar), jika saat pertama kali dibuka muncul pesan "pengembang tidak dapat diverifikasi", jalankan:
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### Metode 2: Kompilasi dari Kode Sumber
+## Kompilasi dari Kode Sumber
 
 Persyaratan: macOS 13.0+, Xcode Command Line Tools (Swift 5.9+).
 

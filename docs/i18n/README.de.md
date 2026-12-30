@@ -93,20 +93,7 @@ Ein leichtgewichtiges, **abhängigkeitsfreies** macOS-Menüleisten-Tool in reine
 
 ---
 
-## Installation & Build
-
-### Option 1: Download über GitHub Releases
-
-Laden Sie `CryptoSweep-vX.Y.Z-macos-arm64.dmg` oder `.zip` aus **Releases** herunter und verschieben Sie die App nach `/Applications`.
-
-Da Release-Pakete lokal **ad-hoc signiert** sind (ohne kostenpflichtige Apple-Developer-Notarisierung), führen Sie bei einer Gatekeeper-Meldung beim ersten Start („Entwickler kann nicht verifiziert werden“) folgende Befehle aus:
-
-```bash
-xattr -cr /Applications/CryptoSweep.app
-open /Applications/CryptoSweep.app
-```
-
-### Option 2: Aus dem Quellcode bauen
+## Aus dem Quellcode bauen
 
 Voraussetzungen: macOS 13.0+, Xcode Command Line Tools (Swift 5.9+).
 
