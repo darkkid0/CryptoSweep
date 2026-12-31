@@ -31,12 +31,12 @@ Herramienta ligera de barra de menús para macOS escrita en Swift puro, con **ce
 ## Vista previa
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="Panel principal en la barra de menús de CryptoSweep v1.3.0" width="380" />
+  <img src="../screenshots/popover-es.jpg" alt="Panel principal en la barra de menús de CryptoSweep v1.3.0" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="Centro de ajustes nativo de dos columnas de CryptoSweep v1.3.0 (14 idiomas y actualizaciones)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="Acerca de CryptoSweep v1.3.0 y actualizaciones de GitHub" width="49%" />
+  <img src="../screenshots/settings-es.jpg" alt="Centro de ajustes nativo de dos columnas de CryptoSweep v1.3.0 (14 idiomas y actualizaciones)" width="49%" />
+  <img src="../screenshots/about-es.jpg" alt="Acerca de CryptoSweep v1.3.0 y actualizaciones de GitHub" width="49%" />
 </p>
 
 > Todas las capturas anteriores corresponden a demostraciones anonimizadas de `v1.3.0` (direcciones de ejemplo y activos simulados). El panel principal sigue el diseño nativo en tarjetas de macOS 13+, integrando en la barra superior el estado de sincronización de iCloud, bloqueo en un clic y aviso de nueva versión, junto con la valoración total (CNY / USD), barra de distribución multiactivo e interruptor de auto-envío; el centro de ajustes emplea una navegación nativa en dos columnas con cambio instantáneo de 14 idiomas, controles segmentados horizontales con iconos y actualización integrada en un clic desde GitHub.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml y release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 README traducidos (14 idiomas en total con el README principal)
-│   └── screenshots/                # Capturas anonimizadas v1.3.0 (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Capturas anonimizadas v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist y AppIcon.icns
 ├── LICENSE                         # Licencia MIT + NO CLAUDE (MITNC-1.0)
 ├── CHANGELOG.md                    # Registro de cambios por versión

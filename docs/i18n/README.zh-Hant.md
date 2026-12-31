@@ -31,12 +31,12 @@
 ## 介面預覽
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="CryptoSweep v1.3.0 選單列主面板" width="380" />
+  <img src="../screenshots/popover-zh-Hant.jpg" alt="CryptoSweep v1.3.0 選單列主面板" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="CryptoSweep v1.3.0 原生雙欄設定中心（14 種語言與更新設定）" width="49%" />
-  <img src="../screenshots/about.jpg" alt="CryptoSweep v1.3.0 關於與 GitHub 版本更新" width="49%" />
+  <img src="../screenshots/settings-zh-Hant.jpg" alt="CryptoSweep v1.3.0 原生雙欄設定中心（14 種語言與更新設定）" width="49%" />
+  <img src="../screenshots/about-zh-Hant.jpg" alt="CryptoSweep v1.3.0 關於與 GitHub 版本更新" width="49%" />
 </p>
 
 > 以上皆為 `v1.3.0` 去識別化展示截圖（範例地址與展示資產）。主面板遵循原生 macOS 13+ 卡片視覺規範，頂部整合 iCloud 同步狀態、一鍵鎖定與新版本提醒，呈現總資產估值（CNY / USD）、多幣種持倉佔比條與自動轉帳開關；設定中心採用原生雙欄導覽版面，支援 14 種語言即時熱切換、橫向圖示分段控制項與內建 GitHub 一鍵更新。
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml（macos-15 + Node 24 Actions）
 ├── docs/
 │   ├── i18n/                       # 13 份多語言 README（與主 README 共 14 種語言）
-│   └── screenshots/                # README v1.3.0 去識別化截圖（popover.jpg / settings.jpg / about.jpg）
+│   └── screenshots/                # README v1.3.0 去識別化截圖（14× popover / settings / about）
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # 版本更新日誌

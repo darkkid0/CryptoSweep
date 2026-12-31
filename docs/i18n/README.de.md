@@ -31,12 +31,12 @@ Ein leichtgewichtiges, **abhängigkeitsfreies** macOS-Menüleisten-Tool in reine
 ## Oberfläche
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="CryptoSweep v1.3.0 Hauptpanel in der Menüleiste" width="380" />
+  <img src="../screenshots/popover-de.jpg" alt="CryptoSweep v1.3.0 Hauptpanel in der Menüleiste" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="CryptoSweep v1.3.0 Natives zweispaltiges Einstellungsfenster (14 Sprachen und Update-Optionen)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="CryptoSweep v1.3.0 Über CryptoSweep und GitHub-Updates" width="49%" />
+  <img src="../screenshots/settings-de.jpg" alt="CryptoSweep v1.3.0 Natives zweispaltiges Einstellungsfenster (14 Sprachen und Update-Optionen)" width="49%" />
+  <img src="../screenshots/about-de.jpg" alt="CryptoSweep v1.3.0 Über CryptoSweep und GitHub-Updates" width="49%" />
 </p>
 
 > Alle Screenshots zeigen anonymisierte Demo-Ansichten von `v1.3.0` (Beispieladressen und Demo-Bestände). Das Hauptpanel folgt den nativen Kartenrichtlinien von macOS 13+, integriert oben iCloud-Sync-Status, Ein-Klick-Sperre und den Hinweis auf neue Versionen und zeigt Gesamtwert (CNY / USD), Multi-Asset-Anteilsleiste sowie den Auto-Transfer-Schalter. Das Einstellungsfenster bietet eine native zweispaltige Seitenleisten-Navigation mit sofortigem Sprachwechsel über 14 Sprachen, horizontalen Icon-Segmentsteuerungen und integriertem GitHub-Ein-Klick-Updater.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 lokalisierte READMEs (insgesamt 14 Sprachen inkl. Haupt-README)
-│   └── screenshots/                # Anonymisierte v1.3.0-Screenshots (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Anonymisierte v1.3.0-Screenshots (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Versions-Änderungsprotokoll

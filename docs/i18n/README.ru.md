@@ -31,12 +31,12 @@
 ## Обзор интерфейса
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="CryptoSweep v1.3.0 Главная панель в строке меню" width="380" />
+  <img src="../screenshots/popover-ru.jpg" alt="CryptoSweep v1.3.0 Главная панель в строке меню" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="CryptoSweep v1.3.0 Нативные двухколоночные Настройки (14 языков и обновления)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="CryptoSweep v1.3.0 О программе и обновления через GitHub" width="49%" />
+  <img src="../screenshots/settings-ru.jpg" alt="CryptoSweep v1.3.0 Нативные двухколоночные Настройки (14 языков и обновления)" width="49%" />
+  <img src="../screenshots/about-ru.jpg" alt="CryptoSweep v1.3.0 О программе и обновления через GitHub" width="49%" />
 </p>
 
 > Выше представлены обезличенные демонстрационные скриншоты `v1.3.0` (тестовые адреса и активы). Главная панель оформлена по нативным стандартам карточек macOS 13+, объединяет вверху статус синхронизации iCloud, блокировку в один клик и индикатор новой версии, отображает общую стоимость портфеля (CNY / USD), полосу долей активов и переключатель автоперевода. Окно настроек построено по нативной двухколоночной схеме навигации с мгновенным переключением 14 языков, горизонтальными сегментными переключателями с иконками и встроенным обновлением через GitHub в один клик.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml и release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 локализованных README (всего 14 языков вместе с основным README)
-│   └── screenshots/                # Обезличенные скриншоты v1.3.0 (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Обезличенные скриншоты v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist и AppIcon.icns
 ├── LICENSE                         # Лицензия MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Журнал изменений версий

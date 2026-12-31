@@ -31,12 +31,12 @@ Công cụ thanh menu macOS gọn nhẹ bằng Swift thuần, **không phụ thu
 ## Xem trước giao diện
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="Bảng điều khiển chính trên thanh menu của CryptoSweep v1.3.0" width="380" />
+  <img src="../screenshots/popover-vi.jpg" alt="Bảng điều khiển chính trên thanh menu của CryptoSweep v1.3.0" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="Trung tâm Cài đặt hai cột gốc của CryptoSweep v1.3.0 (14 ngôn ngữ và cập nhật)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="Giới thiệu và cập nhật phiên bản GitHub của CryptoSweep v1.3.0" width="49%" />
+  <img src="../screenshots/settings-vi.jpg" alt="Trung tâm Cài đặt hai cột gốc của CryptoSweep v1.3.0 (14 ngôn ngữ và cập nhật)" width="49%" />
+  <img src="../screenshots/about-vi.jpg" alt="Giới thiệu và cập nhật phiên bản GitHub của CryptoSweep v1.3.0" width="49%" />
 </p>
 
 > Tất cả ảnh chụp màn hình trên đều là ảnh minh họa đã ẩn danh của `v1.3.0` (địa chỉ mẫu và tài sản mô phỏng). Bảng điều khiển chính tuân theo chuẩn thẻ giao diện gốc macOS 13+, tích hợp trạng thái đồng bộ iCloud, khóa nhanh một chạm và thông báo phiên bản mới ở thanh trên cùng, hiển thị tổng định giá tài sản (CNY / USD), thanh tỷ trọng nắm giữ đa token và công tắc chuyển tự động; trung tâm Cài đặt sử dụng bố cục điều hướng hai cột gốc, hỗ trợ chuyển đổi nóng 14 ngôn ngữ ngay lập tức, bộ điều khiển phân đoạn ngang kèm biểu tượng và cập nhật GitHub một chạm tích hợp sẵn.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 tệp README đa ngôn ngữ (tổng cộng 14 ngôn ngữ cùng README chính)
-│   └── screenshots/                # Ảnh chụp màn hình ẩn danh v1.3.0 (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Ảnh chụp màn hình ẩn danh v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Nhật ký thay đổi phiên bản

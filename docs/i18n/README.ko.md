@@ -31,12 +31,12 @@
 ## 화면 미리보기
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="CryptoSweep v1.3.0 메뉴 막대 메인 패널" width="380" />
+  <img src="../screenshots/popover-ko.jpg" alt="CryptoSweep v1.3.0 메뉴 막대 메인 패널" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="CryptoSweep v1.3.0 네이티브 2단 설정 센터 (14개 언어 및 업데이트 설정)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="CryptoSweep v1.3.0 정보 및 GitHub 버전 업데이트" width="49%" />
+  <img src="../screenshots/settings-ko.jpg" alt="CryptoSweep v1.3.0 네이티브 2단 설정 센터 (14개 언어 및 업데이트 설정)" width="49%" />
+  <img src="../screenshots/about-ko.jpg" alt="CryptoSweep v1.3.0 정보 및 GitHub 버전 업데이트" width="49%" />
 </p>
 
 > 위 이미지는 모두 `v1.3.0`의 비식별화된 데모 스크린샷(예시 주소 및 데모 자산)입니다. 메인 패널은 네이티브 macOS 13+ 카드 디자인 규격을 따르며 상단에 iCloud 동기화 상태, 원클릭 잠금, 새 버전 알림을 통합해 총자산 평가액(CNY / USD), 멀티 토큰 보유 비중 막대 및 자동 송금 스위치를 표시합니다. 설정 센터는 네이티브 2단 사이드바 레이아웃을 적용해 14개 언어 즉시 전환, 가로 아이콘 세그먼트 컨트롤 및 내장 GitHub 원클릭 업데이트를 지원합니다.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 다국어 README 13종 (메인 README 포함 총 14개 언어)
-│   └── screenshots/                # README v1.3.0 비식별화 스크린샷 (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # README v1.3.0 비식별화 스크린샷 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # 버전 변경 로그

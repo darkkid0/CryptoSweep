@@ -31,12 +31,12 @@ Saf Swift ile yazılmış, **sıfır üçüncü taraf bağımlılıklı**, hafif
 ## Arayüz Önizlemesi
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="CryptoSweep v1.3.0 menü çubuğu ana paneli" width="380" />
+  <img src="../screenshots/popover-tr.jpg" alt="CryptoSweep v1.3.0 menü çubuğu ana paneli" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="CryptoSweep v1.3.0 yerel çift sütunlu Ayarlar merkezi (14 dil ve güncellemeler)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="CryptoSweep v1.3.0 Hakkında ve GitHub sürüm güncellemeleri" width="49%" />
+  <img src="../screenshots/settings-tr.jpg" alt="CryptoSweep v1.3.0 yerel çift sütunlu Ayarlar merkezi (14 dil ve güncellemeler)" width="49%" />
+  <img src="../screenshots/about-tr.jpg" alt="CryptoSweep v1.3.0 Hakkında ve GitHub sürüm güncellemeleri" width="49%" />
 </p>
 
 > Yukarıdaki tüm görseller `v1.3.0` için anonimleştirilmiş demo ekran görüntüleridir (örnek adresler ve tanıtım varlıkları). Ana panel yerel macOS 13+ kart tasarım dilini benimser; üst bölümde iCloud eşzamanlama durumu, tek tıkla kilitleme ve yeni sürüm uyarısı yer alırken toplam varlık değerini (CNY / USD), çoklu token dağılım çubuğunu ve otomatik transfer anahtarını gösterir. Ayarlar merkezi ise yerel çift sütunlu gezinme düzeniyle 14 dilde anında geçiş, yatay simgeli segmentli denetimler ve dahili tek tıkla GitHub güncellemesi sunar.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml ve release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 çok dilli README (ana README ile toplam 14 dil)
-│   └── screenshots/                # v1.3.0 anonimleştirilmiş ekran görüntüleri (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # v1.3.0 anonimleştirilmiş ekran görüntüleri (14× popover / settings / about)
 ├── Resources/                      # Info.plist ve AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Sürüm değişiklik günlüğü

@@ -31,12 +31,12 @@ Strumento leggero in puro Swift, con **zero dipendenze di terze parti**, per la 
 ## Anteprima dell'interfaccia
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="Pannello principale nella barra dei menu di CryptoSweep v1.3.0" width="380" />
+  <img src="../screenshots/popover-it.jpg" alt="Pannello principale nella barra dei menu di CryptoSweep v1.3.0" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="Centro Impostazioni nativo a due colonne di CryptoSweep v1.3.0 (14 lingue e aggiornamenti)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="Informazioni e aggiornamenti GitHub di CryptoSweep v1.3.0" width="49%" />
+  <img src="../screenshots/settings-it.jpg" alt="Centro Impostazioni nativo a due colonne di CryptoSweep v1.3.0 (14 lingue e aggiornamenti)" width="49%" />
+  <img src="../screenshots/about-it.jpg" alt="Informazioni e aggiornamenti GitHub di CryptoSweep v1.3.0" width="49%" />
 </p>
 
 > Tutti gli screenshot sopra sono anteprime anonimizzate di `v1.3.0` (con indirizzi di esempio e asset dimostrativi). Il pannello principale segue le linee guida visive a schede native di macOS 13+, integrando in alto stato di sincronizzazione iCloud, blocco in un clic e avvisi di nuove versioni, oltre a mostrare la valutazione totale degli asset (CNY / USD), la barra di ripartizione multi-token e l'interruttore dell'invio automatico; il centro Impostazioni adotta un layout nativo a due colonne con cambio lingua istantaneo tra 14 lingue, controlli segmentati orizzontali con icone e aggiornamento GitHub integrato in un clic.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 README multilingua (14 lingue totali con il README principale)
-│   └── screenshots/                # Screenshot anonimizzati v1.3.0 (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Screenshot anonimizzati v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Cronologia delle versioni

@@ -31,12 +31,12 @@ Um utilitário leve para a barra de menus do macOS, escrito em Swift puro e com 
 ## Prévia da interface
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="CryptoSweep v1.3.0 Painel principal na barra de menus" width="380" />
+  <img src="../screenshots/popover-pt-BR.jpg" alt="CryptoSweep v1.3.0 Painel principal na barra de menus" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="CryptoSweep v1.3.0 Ajustes nativos em duas colunas (14 idiomas e atualizações)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="CryptoSweep v1.3.0 Sobre e atualizações via GitHub" width="49%" />
+  <img src="../screenshots/settings-pt-BR.jpg" alt="CryptoSweep v1.3.0 Ajustes nativos em duas colunas (14 idiomas e atualizações)" width="49%" />
+  <img src="../screenshots/about-pt-BR.jpg" alt="CryptoSweep v1.3.0 Sobre e atualizações via GitHub" width="49%" />
 </p>
 
 > Todas as capturas acima são demonstrações anonimizadas da `v1.3.0` (endereços e ativos fictícios). O painel principal segue o design nativo em cards do macOS 13+, reúne no topo o status de sincronização do iCloud, bloqueio em um clique e aviso de nova versão, exibindo o patrimônio total (CNY / USD), barra de distribuição de ativos e chave geral de envio automático. A janela de Ajustes utiliza navegação lateral nativa em duas colunas, com troca instantânea entre 14 idiomas, controles segmentados horizontais com ícones e atualizador integrado do GitHub em um clique.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 READMEs multilíngues (14 idiomas no total com o README principal)
-│   └── screenshots/                # Capturas anonimizadas da v1.3.0 (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Capturas anonimizadas da v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Histórico de versões

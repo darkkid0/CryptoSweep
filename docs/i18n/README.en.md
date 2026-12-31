@@ -31,12 +31,12 @@ A lightweight, **zero-dependency**, pure-Swift macOS menu bar app for crypto wal
 ## Screenshots
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="CryptoSweep v1.3.0 Menu Bar Popover" width="380" />
+  <img src="../screenshots/popover-en.jpg" alt="CryptoSweep v1.3.0 Menu Bar Popover" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="CryptoSweep v1.3.0 Native Two-Column Settings (14 Languages & Updates)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="CryptoSweep v1.3.0 About & GitHub Updates" width="49%" />
+  <img src="../screenshots/settings-en.jpg" alt="CryptoSweep v1.3.0 Native Two-Column Settings (14 Languages & Updates)" width="49%" />
+  <img src="../screenshots/about-en.jpg" alt="CryptoSweep v1.3.0 About & GitHub Updates" width="49%" />
 </p>
 
 > All screenshots above are anonymized `v1.3.0` demos (sample addresses and demo balances). The main popover follows native macOS 13+ card design guidelines, featuring iCloud sync status, one-click lock, and new-release alerts at the top alongside total portfolio valuation (CNY / USD), a multi-asset allocation bar, and the auto-transfer master switch. The Settings window uses a native two-column sidebar layout with instant 14-language hot-switching, horizontal icon segmented controls, and built-in one-click GitHub updates.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 localized READMEs (14 languages total with root README)
-│   └── screenshots/                # Anonymized v1.3.0 README screenshots (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Anonymized v1.3.0 README screenshots (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Release changelog

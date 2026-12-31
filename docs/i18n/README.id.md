@@ -31,12 +31,12 @@ Aplikasi bilah menu macOS berbasis Swift murni yang ringan dan **tanpa dependens
 ## Pratinjau Antarmuka
 
 <p align="center">
-  <img src="../screenshots/popover.jpg" alt="Panel utama bilah menu CryptoSweep v1.3.0" width="380" />
+  <img src="../screenshots/popover-id.jpg" alt="Panel utama bilah menu CryptoSweep v1.3.0" width="380" />
 </p>
 
 <p align="center">
-  <img src="../screenshots/settings.jpg" alt="Pusat Pengaturan dua kolom native CryptoSweep v1.3.0 (14 bahasa dan pembaruan)" width="49%" />
-  <img src="../screenshots/about.jpg" alt="Tentang dan pembaruan rilis GitHub CryptoSweep v1.3.0" width="49%" />
+  <img src="../screenshots/settings-id.jpg" alt="Pusat Pengaturan dua kolom native CryptoSweep v1.3.0 (14 bahasa dan pembaruan)" width="49%" />
+  <img src="../screenshots/about-id.jpg" alt="Tentang dan pembaruan rilis GitHub CryptoSweep v1.3.0" width="49%" />
 </p>
 
 > Semua tangkapan layar di atas adalah pratinjau demo `v1.3.0` yang telah disamarkan (alamat contoh dan aset simulasi). Panel utama mengikuti standar desain kartu native macOS 13+, menyatukan status sinkronisasi iCloud, kunci sekali klik, dan pengingat versi baru di bagian atas, serta menampilkan total valuasi aset (CNY / USD), bilah alokasi multi-token, dan sakelar transfer otomatis; pusat Pengaturan memakai tata letak navigasi dua kolom native dengan pergantian instan 14 bahasa, kontrol segmen ikon horizontal, serta pembaruan GitHub sekali klik bawaan.
@@ -178,7 +178,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml (macos-15 + Node 24 Actions)
 ├── docs/
 │   ├── i18n/                       # 13 README multibahasa (total 14 bahasa bersama README utama)
-│   └── screenshots/                # Tangkapan layar samaran v1.3.0 (popover.jpg / settings.jpg / about.jpg)
+│   └── screenshots/                # Tangkapan layar samaran v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # Catatan perubahan versi

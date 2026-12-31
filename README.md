@@ -41,6 +41,18 @@
 
 > 以上均为 `v1.3.0` 脱敏演示截图（示例地址与演示资产）。主面板采用原生 macOS 13+ 卡片视觉规范，顶部集成 iCloud 同步状态、一键锁定与新版本提醒，展示总资产估值（CNY / USD）、多币种持仓占比条与自动转账开关；设置中心采用原生双栏导航布局，支持 14 种语言即时热切换、横向图标分段控件与内置 GitHub 一键更新。
 
+<details>
+<summary>🌐 英文界面预览（English UI Screenshots）</summary>
+<br />
+<p align="center">
+  <img src="./docs/screenshots/popover-en.jpg" alt="CryptoSweep v1.3.0 Menu Bar Popover (English)" width="380" />
+</p>
+<p align="center">
+  <img src="./docs/screenshots/settings-en.jpg" alt="CryptoSweep v1.3.0 Native Two-Column Settings (English)" width="49%" />
+  <img src="./docs/screenshots/about-en.jpg" alt="CryptoSweep v1.3.0 About & GitHub Updates (English)" width="49%" />
+</p>
+</details>
+
 ---
 
 <a id="core-features"></a>
@@ -178,7 +190,7 @@ git push origin v1.3.0
 ├── .github/workflows/              # ci.yml & release.yml（macos-15 + Node 24 Actions）
 ├── docs/
 │   ├── i18n/                       # 13 份多语言 README（与主 README 共 14 种语言）
-│   └── screenshots/                # README v1.3.0 脱敏截图（popover.jpg / settings.jpg / about.jpg）
+│   └── screenshots/                # README v1.3.0 脱敏截图（14 种语言 × popover / settings / about）
 ├── Resources/                      # Info.plist & AppIcon.icns
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── CHANGELOG.md                    # 版本更新日志
