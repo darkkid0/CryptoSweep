@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ open CryptoSweep.app
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): `v*` 태그를 푸시하거나 수동 실행 시 버전 번호를 자동 반영해 `.dmg` / `.zip` / `SHA256SUMS.txt`를 패키징하고 GitHub Release를 게시합니다.
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 다국어 README 13종 (메인 README 포함 총 14개 언어)
 │   └── screenshots/                # README v1.3.0 비식별화 스크린샷 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # 버전 변경 로그
 ├── build.sh                        # 원클릭 빌드, 아이콘 복사, 패키징 및 ad-hoc 서명
 ├── config.example.json             # 예시 설정 파일
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # 2단 네이티브 설정 센터 (일반/자동 송금/노드/주소록/암호화 동기화/정보)
     │   ├── VaultSheets.swift       # 잠금/해제 패널, 암호화 켜기/비밀번호 변경/끄기, iCloud 복원 및 충돌 해결 시트
     │   ├── EventsView.swift        # 로그 필터링, 내보내기 및 비우기
-    │   ├── AboutView.swift         # 정보 창, 버전 진단 정보 및 MITNC-1.0 라이선스 표시
+    │   ├── AboutView.swift         # 정보 창, 버전 진단 정보 및 MITNC-1.1 라이선스 표시
     │   ├── AppMain.swift           # 메뉴 막대 상태 피드백, 절전 해제 새로고침 및 포커스 이탈 시 자동 닫힘
     │   └── AppModel.swift          # 뷰 모델, 설정 감시 및 안전한 삭제 연동
     ├── CLI.swift                   # CLI 하위 명령 구현

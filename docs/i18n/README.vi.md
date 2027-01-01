@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ Các tệp cấu hình mặc định nằm trong thư mục chuẩn XDG (có th�
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): khi đẩy thẻ `v*` hoặc kích hoạt thủ công, tự động ghi số phiên bản, đóng gói `.dmg` / `.zip` / `SHA256SUMS.txt` và tạo GitHub Release.
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 tệp README đa ngôn ngữ (tổng cộng 14 ngôn ngữ cùng README chính)
 │   └── screenshots/                # Ảnh chụp màn hình ẩn danh v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # Nhật ký thay đổi phiên bản
 ├── build.sh                        # Biên dịch một lệnh, sao chép biểu tượng, đóng gói và ký ad-hoc
 ├── config.example.json             # Tệp cấu hình mẫu
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # Trung tâm Cài đặt hai cột gốc (Chung/Chuyển tự động/Node/Danh bạ/Mã hóa & Đồng bộ/Giới thiệu)
     │   ├── VaultSheets.swift       # Bảng khóa/mở khóa, bật/đổi mật khẩu/tắt mã hóa, khôi phục iCloud & hộp thoại xử lý xung đột
     │   ├── EventsView.swift        # Lọc, xuất và xóa nhật ký sự kiện
-    │   ├── AboutView.swift         # Cửa sổ Giới thiệu, thông tin chẩn đoán phiên bản & hiển thị giấy phép MITNC-1.0
+    │   ├── AboutView.swift         # Cửa sổ Giới thiệu, thông tin chẩn đoán phiên bản & hiển thị giấy phép MITNC-1.1
     │   ├── AppMain.swift           # Phản hồi trạng thái thanh menu, làm mới khi thức dậy từ ngủ & tự thu gọn khi mất tiêu điểm
     │   └── AppModel.swift          # View model, theo dõi cấu hình & đồng bộ xóa ví an toàn
     ├── CLI.swift                   # Triển khai các lệnh con CLI

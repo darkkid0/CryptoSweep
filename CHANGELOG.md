@@ -4,6 +4,16 @@
 
 ---
 
+## [v1.3.1] - 2027-01-01
+
+### 变更
+- **授权协议升级至 MIT + No Capture License (MITNC-1.1)**
+  - 将项目根目录 `LICENSE` 更新为官方 [`MITNC-1.1`](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`），由 `MITNC-1.0` 针对单一主体的命名排除升级为基于行为的「No Capture」通用规则（含安全港条款与 30 天纠正恢复机制，非受排除方可自由使用、修改、分发与商用）。
+  - 同步更新应用内「关于」窗口与「设置 → 关于与更新」中的协议短名、SPDX 标识、完整协议正文及 `Info.plist` 版权声明。
+  - 同步更新全部 **14 份多语言包**（`Sources/CryptoSweep/Resources/Locales/*.json`）中的协议描述与标题，以及全部 **14 份多语言 README**（主 `README.md` 与 `docs/i18n/README.*.md`）的协议徽标与文档说明。
+
+---
+
 ## [v1.3.0] - 2026-12-30
 
 ### 新增

@@ -36,7 +36,7 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.0</string>
+    <string>1.3.1</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -44,7 +44,7 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 CryptoSweep Contributors. MIT + NO CLAUDE License (MITNC-1.0).</string>
+    <string>Copyright © 2026 CryptoSweep Contributors. MIT + No Capture License (MITNC-1.1).</string>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
 </dict>

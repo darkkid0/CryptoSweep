@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ open CryptoSweep.app
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml)：`v*` タグのプッシュまたは手動トリガー時に、バージョン番号の埋め込み、`.dmg` / `.zip` / `SHA256SUMS.txt` のパッケージング、および GitHub Release の公開を自動実行します。
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 多言語 README 13 本（ルート README と合わせて計 14 言語）
 │   └── screenshots/                # README v1.3.0 マスク済みスクリーンショット（14× popover / settings / about）
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # バージョン変更履歴
 ├── build.sh                        # ワンクリックビルド・アイコン配置・パッケージング・ad-hoc 署名
 ├── config.example.json             # 設定ファイルのサンプル
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # 2 カラムネイティブ設定画面（一般／自動送金／ノード／アドレス帳／暗号化・同期／情報）
     │   ├── VaultSheets.swift       # ロック解除パネル、暗号化有効化・パスワード変更・無効化、iCloud 復元・競合解決シート
     │   ├── EventsView.swift        # ログ絞り込み・エクスポート・クリア
-    │   ├── AboutView.swift         # 情報ウィンドウ、バージョン診断情報、MITNC-1.0 ライセンス表示
+    │   ├── AboutView.swift         # 情報ウィンドウ、バージョン診断情報、MITNC-1.1 ライセンス表示
     │   ├── AppMain.swift           # メニューバー状態表示、スリープ復帰更新、フォーカス喪失時自動クローズ
     │   └── AppModel.swift          # ビューモデル、設定監視、安全な削除連動
     ├── CLI.swift                   # CLI サブコマンド実装

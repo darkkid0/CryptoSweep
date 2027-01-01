@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](CHANGELOG.md)
 
 <p align="center">
   <strong>简体中文</strong> ·
@@ -177,8 +177,8 @@ open CryptoSweep.app
 - [`.github/workflows/release.yml`](.github/workflows/release.yml)：推送 `v*` 标签或手动触发时，自动写入版本号、打包 `.dmg` / `.zip` / `SHA256SUMS.txt` 并发布 GitHub Release。
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -192,7 +192,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 份多语言 README（与主 README 共 14 种语言）
 │   └── screenshots/                # README v1.3.0 脱敏截图（14 种语言 × popover / settings / about）
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # 版本更新日志
 ├── build.sh                        # 一键构建、图标拷贝、打包与 ad-hoc 签名
 ├── config.example.json             # 示例配置
@@ -231,7 +231,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # 左右栏原生设置中心（通用/自动转账/节点/地址簿/加密同步/关于）
     │   ├── VaultSheets.swift       # 锁定解锁面板、启用/改密/关闭加密、iCloud 恢复与冲突解决弹窗
     │   ├── EventsView.swift        # 日志筛选、导出与清空
-    │   ├── AboutView.swift         # 关于窗口、版本诊断信息与 MITNC-1.0 协议展示
+    │   ├── AboutView.swift         # 关于窗口、版本诊断信息与 MITNC-1.1 协议展示
     │   ├── AppMain.swift           # 菜单栏状态反馈、休眠唤醒刷新与失焦自动收起
     │   └── AppModel.swift          # 视图模型、配置监听与安全删库联动
     ├── CLI.swift                   # CLI 子命令实现

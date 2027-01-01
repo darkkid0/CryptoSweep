@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ Configuration files live in the XDG directory by default (overridable via `XDG_C
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): Triggered on pushing a `v*` tag or manually via workflow dispatch; injects the version number, packages `.dmg` / `.zip` / `SHA256SUMS.txt`, and publishes a GitHub Release.
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 localized READMEs (14 languages total with root README)
 │   └── screenshots/                # Anonymized v1.3.0 README screenshots (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # Release changelog
 ├── build.sh                        # One-click build, icon bundling, packaging & ad-hoc signing
 ├── config.example.json             # Example configuration
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # Native two-column Settings (General / Auto-Transfer / Nodes / Address Book / Encryption & Sync / About)
     │   ├── VaultSheets.swift       # Lock/unlock sheet, enable/change/disable encryption, iCloud restore & conflict resolution sheets
     │   ├── EventsView.swift        # Event log filtering, export & clearing
-    │   ├── AboutView.swift         # About window, version diagnostics & MITNC-1.0 license display
+    │   ├── AboutView.swift         # About window, version diagnostics & MITNC-1.1 license display
     │   ├── AppMain.swift           # Menu bar status feedback, sleep/wake refresh & auto-dismiss on focus loss
     │   └── AppModel.swift          # View model, config observer & safe wallet-deletion linkage
     ├── CLI.swift                   # CLI subcommand implementations

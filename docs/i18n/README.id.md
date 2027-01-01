@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ Berkas konfigurasi secara bawaan berada di direktori standar XDG (dapat diubah m
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): saat mendorong tag `v*` atau dipicu manual, otomatis memperbarui nomor versi, mengemas `.dmg` / `.zip` / `SHA256SUMS.txt`, dan menerbitkan GitHub Release.
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 README multibahasa (total 14 bahasa bersama README utama)
 │   └── screenshots/                # Tangkapan layar samaran v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # Catatan perubahan versi
 ├── build.sh                        # Kompilasi satu perintah, penyalinan ikon, pengemasan & tanda tangan ad-hoc
 ├── config.example.json             # Contoh konfigurasi
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # Pusat Pengaturan dua kolom native (Umum/Transfer Auto/Node/Buku Alamat/Enkripsi & Sync/Tentang)
     │   ├── VaultSheets.swift       # Panel kunci/buka kunci, aktifkan/ubah sandi/matikan enkripsi, pemulihan iCloud & dialog resolusi konflik
     │   ├── EventsView.swift        # Penyaringan, ekspor & pembersihan log acara
-    │   ├── AboutView.swift         # Jendela Tentang, informasi diagnostik versi & tampilan lisensi MITNC-1.0
+    │   ├── AboutView.swift         # Jendela Tentang, informasi diagnostik versi & tampilan lisensi MITNC-1.1
     │   ├── AppMain.swift           # Umpan balik status bilah menu, segarkan saat bangun dari tidur & tutup otomatis saat lepas fokus
     │   └── AppModel.swift          # View model, pemantau konfigurasi & sinkronisasi penghapusan dompet aman
     ├── CLI.swift                   # Implementasi sub-perintah CLI

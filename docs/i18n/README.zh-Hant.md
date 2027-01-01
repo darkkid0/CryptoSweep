@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ open CryptoSweep.app
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml)：推送 `v*` 標籤或手動觸發時，自動寫入版本號、打包 `.dmg` / `.zip` / `SHA256SUMS.txt` 並發佈 GitHub Release。
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 份多語言 README（與主 README 共 14 種語言）
 │   └── screenshots/                # README v1.3.0 去識別化截圖（14× popover / settings / about）
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # 版本更新日誌
 ├── build.sh                        # 一鍵建置、圖示複製、打包與 ad-hoc 簽章
 ├── config.example.json             # 範例設定檔
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # 左右雙欄原生設定中心（一般／自動轉帳／節點／地址簿／加密同步／關於）
     │   ├── VaultSheets.swift       # 鎖定解鎖面板、啟用／變更密碼／停用加密、iCloud 還原與衝突解決彈窗
     │   ├── EventsView.swift        # 日誌篩選、匯出與清除
-    │   ├── AboutView.swift         # 關於視窗、版本診斷資訊與 MITNC-1.0 授權條款展示
+    │   ├── AboutView.swift         # 關於視窗、版本診斷資訊與 MITNC-1.1 授權條款展示
     │   ├── AppMain.swift           # 選單列狀態回饋、睡眠喚醒重新整理與失焦自動收合
     │   └── AppModel.swift          # 檢視模型、設定監聽與安全刪除聯動
     ├── CLI.swift                   # CLI 子命令實作

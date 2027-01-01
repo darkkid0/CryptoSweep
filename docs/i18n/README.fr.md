@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ Les fichiers de configuration résident par défaut dans le répertoire XDG (sur
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml) : lors d'un push d'étiquette `v*` ou d'un déclenchement manuel, injecte automatiquement le numéro de version, génère `.dmg` / `.zip` / `SHA256SUMS.txt` et publie la GitHub Release.
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 README multilingues (14 langues au total avec le README principal)
 │   └── screenshots/                # Captures anonymisées v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist & AppIcon.icns
-├── LICENSE                         # Licence MIT + NO CLAUDE (MITNC-1.0)
+├── LICENSE                         # Licence MIT + No Capture (MITNC-1.1)
 ├── CHANGELOG.md                    # Journal des versions
 ├── build.sh                        # Compilation tout-en-un, copie d'icône, empaquetage et signature ad-hoc
 ├── config.example.json             # Exemple de configuration
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # Centre de réglages natif à deux colonnes (Général/Transfert auto/Nœuds/Carnet/Chiffrement/À propos)
     │   ├── VaultSheets.swift       # Verrouillage/déverrouillage, activer/modifier/désactiver le chiffrement, restauration iCloud et conflits
     │   ├── EventsView.swift        # Filtrage, exportation et effacement du journal
-    │   ├── AboutView.swift         # Fenêtre À propos, informations de diagnostic et licence MITNC-1.0
+    │   ├── AboutView.swift         # Fenêtre À propos, informations de diagnostic et licence MITNC-1.1
     │   ├── AppMain.swift           # Retour d'état barre des menus, actualisation au réveil et fermeture hors focus
     │   └── AppModel.swift          # Modèle de vue, surveillance de configuration et dissociation sécurisée lors des suppressions
     ├── CLI.swift                   # Implémentation des sous-commandes CLI

@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ Yapılandırma dosyaları varsayılan olarak XDG standart dizininde saklanır (`
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): bir `v*` etiketi itildiğinde veya elle tetiklendiğinde sürüm numarasını otomatik yazar, `.dmg` / `.zip` / `SHA256SUMS.txt` dosyalarını paketler ve GitHub Release yayınlar.
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 çok dilli README (ana README ile toplam 14 dil)
 │   └── screenshots/                # v1.3.0 anonimleştirilmiş ekran görüntüleri (14× popover / settings / about)
 ├── Resources/                      # Info.plist ve AppIcon.icns
-├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # Sürüm değişiklik günlüğü
 ├── build.sh                        # Tek komutla derleme, simge kopyalama, paketleme ve ad-hoc imzalama
 ├── config.example.json             # Örnek yapılandırma
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # İki sütunlu yerel Ayarlar merkezi (Genel/Oto-Transfer/Düğüm/Adres Defteri/Şifreleme/Hakkında)
     │   ├── VaultSheets.swift       # Kilit/açma paneli, şifreleme açma/parola değiştirme/kapatma, iCloud kurtarma ve çakışma çözme ekranları
     │   ├── EventsView.swift        # Olay günlüğü filtreleme, dışa aktarma ve temizleme
-    │   ├── AboutView.swift         # Hakkında penceresi, sürüm tanılama bilgileri ve MITNC-1.0 lisans görünümü
+    │   ├── AboutView.swift         # Hakkında penceresi, sürüm tanılama bilgileri ve MITNC-1.1 lisans görünümü
     │   ├── AppMain.swift           # Menü çubuğu durum geri bildirimi, uykudan uyanınca yenileme ve odak kaybında otomatik kapanma
     │   └── AppModel.swift          # Görünüm modeli, yapılandırma izleme ve güvenli cüzdan silme bağlantıları
     ├── CLI.swift                   # CLI alt komut uygulamaları

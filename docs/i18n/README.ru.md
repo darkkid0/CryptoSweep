@@ -4,8 +4,8 @@
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org/)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](../../.github/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2EA44F)](#core-features)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](../../LICENSE)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.3.0-blue.svg)](../../CHANGELOG.md)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](../../LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-v1.3.1-blue.svg)](../../CHANGELOG.md)
 
 <p align="center">
   <a href="../../README.md">简体中文</a> ·
@@ -165,8 +165,8 @@ open CryptoSweep.app
 - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): при отправке тега `v*` или ручном запуске автоматически записывает номер версии, собирает `.dmg` / `.zip` / `SHA256SUMS.txt` и публикует GitHub Release.
 
 ```bash
-git tag -a v1.3.0 -m "CryptoSweep v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "CryptoSweep v1.3.1"
+git push origin v1.3.1
 ```
 
 ---
@@ -180,7 +180,7 @@ git push origin v1.3.0
 │   ├── i18n/                       # 13 локализованных README (всего 14 языков вместе с основным README)
 │   └── screenshots/                # Обезличенные скриншоты v1.3.0 (14× popover / settings / about)
 ├── Resources/                      # Info.plist и AppIcon.icns
-├── LICENSE                         # Лицензия MIT + NO CLAUDE License (MITNC-1.0)
+├── LICENSE                         # Лицензия MIT + No Capture License (MITNC-1.1)
 ├── CHANGELOG.md                    # Журнал изменений версий
 ├── build.sh                        # Сборка в один клик, копирование иконки, упаковка и ad-hoc-подпись
 ├── config.example.json             # Пример файла конфигурации
@@ -219,7 +219,7 @@ git push origin v1.3.0
     │   ├── SettingsView.swift      # Двухколоночные нативные Настройки (Основные / Автоперевод / Узлы / Контакты / Шифрование / О программе)
     │   ├── VaultSheets.swift       # Экран блокировки/разблокировки, включение/смена/отключение шифрования, восстановление iCloud и разрешение конфликтов
     │   ├── EventsView.swift        # Фильтрация, экспорт и очистка журнала
-    │   ├── AboutView.swift         # Окно «О программе», диагностика версии и текст лицензии MITNC-1.0
+    │   ├── AboutView.swift         # Окно «О программе», диагностика версии и текст лицензии MITNC-1.1
     │   ├── AppMain.swift           # Индикация в строке меню, обновление после сна и автоскрытие при потере фокуса
     │   └── AppModel.swift          # Модель представления, отслеживание конфигурации и безопасная очистка ссылок при удалении
     ├── CLI.swift                   # Реализация подкоманд CLI
